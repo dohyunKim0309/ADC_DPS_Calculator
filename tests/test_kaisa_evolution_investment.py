@@ -78,7 +78,7 @@ def test_e_evolution_counts_on_path_dagger_after_two_cores():
     assert result["current_value"] == 0.95795
     assert result["evolved"] is False
     assert result["possible"] is True
-    assert result["investment_gold"] == 400 + 1000 + 3000 + 3000 + 250
+    assert result["investment_gold"] == 400 + 1100 + 3000 + 3000 + 250
     assert result["evolution_core_tier"] == 3
     assert result["milestone_type"] == "component"
     assert result["components"] == ["단검"]
@@ -101,7 +101,7 @@ def test_e_evolution_does_not_buy_dagger_without_future_dagger_recipe():
     assert result["components"] != ["단검"]
     assert result["milestone_type"] == "core_complete"
     assert result["evolution_core_tier"] == 4
-    assert result["investment_gold"] == 400 + 1000 + 3000 + 3000 + 3500 + 3300
+    assert result["investment_gold"] == 400 + 1100 + 3000 + 3000 + 3500 + 3300
 
 
 def test_evolution_is_impossible_without_required_stat_by_four_cores():
@@ -129,9 +129,9 @@ def test_kaisa_report_meta_flattens_cumulative_evolution_gold_values():
     )
 
     assert set(meta["evolutions"]) == {"q", "w", "e"}
-    assert meta["q_evolution_gold"] == 6050
+    assert meta["q_evolution_gold"] == 6150   # 26.21 탐식 1000→1100
     assert meta["w_evolution_gold"] is None
-    assert meta["e_evolution_gold"] == 7400
+    assert meta["e_evolution_gold"] == 7500   # 26.21 탐식 1000→1100
     assert meta["q_evolved"] is True
     assert meta["e_evolved"] is True
     assert meta["e_evolution_possible"] is True
@@ -152,8 +152,8 @@ def test_evolution_summary_prints_timing_value_and_cumulative_gold():
         boots_key="berserker",
     )
 
-    # AD 값은 2026-08-11 성장 곡선 정정(선형 → 실 LoL)으로 109.0 → 105.8.
-    assert "Q: 2C 완성 · AD 105.8 · 7500g" in summary
+    # AD 값은 2026-08-11 성장 곡선 정정(선형 → 실 LoL)으로 109.0 → 105.8, 26.22 도란활 AD 8→7 로 104.8.
+    assert "Q: 2C 완성 · AD 104.8 · 7500g" in summary
     assert "W: 불가" in summary
     # AS 값은 광전사 공속(items_data)이 더해진 수치 — 2026-08-11 신발 버프(25%→30%)로 104.4→109.4.
     assert "E: 2C 재료(단검) · AS 107.1% · 4750g" in summary   # 성장 곡선 정정: 109.4 → 107.1

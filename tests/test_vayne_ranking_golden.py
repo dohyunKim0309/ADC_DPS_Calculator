@@ -10,13 +10,14 @@ PATHS = [CONTROL_PATH, ("kraken", "pd", "ie", "ldr"), ("yuntal25", "c44", "ie", 
 
 GOLDEN = {
     # (path 튜플): (rel_dpg_score, weighted_dpg)
-    ("yuntal25", "c44", "ie", "ldr"): (120.495580, 81.470230),
-    ("kraken", "pd", "ie", "ldr"): (110.024102, 74.111842),
-    ("kraken", "guinsoo", "ie", "pd"): (105.773041, 70.984633),
-    ("botrk", "guinsoo", "terminus", "pd"): (100.0, 67.528109),
+    # 2026-11-18 재캡처: 26.22 도란활 AD 8→7 · 26.21 탐식 1000→1100G
+    ("yuntal25", "c44", "ie", "ldr"): (120.087768, 79.969150),
+    ("kraken", "pd", "ie", "ldr"): (109.880620, 72.835545),
+    ("kraken", "guinsoo", "ie", "pd"): (105.696749, 69.780090),
+    ("botrk", "guinsoo", "terminus", "pd"): (100.0, 66.473163),
 }
 GOLDEN_N_ROWS = 4
-GOLDEN_CTRL_WDPG = 67.528109
+GOLDEN_CTRL_WDPG = 66.473163
 
 
 def test_vayne_rank_rows_golden():

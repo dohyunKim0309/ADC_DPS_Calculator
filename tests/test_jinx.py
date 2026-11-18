@@ -12,17 +12,17 @@ from adc_sim.data.items_data import ITEMS
 
 
 def test_jinx_base_stats():
-    """검증값(패치16.13): AD 59(+3.25), AS 0.625(ratio 0.625, +1%/lvl), 마나 260(+50), mp5 6.7(+1.0)."""
+    """검증값(패치16.13): AD 59(+3.0, 26.21 너프), AS 0.625(ratio 0.625, +1%/lvl), 마나 260(+50), mp5 6.7(+1.0)."""
     j = Jinx(level=1)
-    assert j.base_ad == 59 and abs(j.ad_growth - 3.25) < 1e-9   # 3.15(스테일) → 3.25
+    assert j.base_ad == 59 and abs(j.ad_growth - 3.0) < 1e-9   # 26.21: 3.25 → 3.0
     assert abs(j.base_as - 0.625) < 1e-9 and abs(j.as_ratio - 0.625) < 1e-9
     assert abs(j.as_growth - 1.0) < 1e-9                         # V26.01 너프(1.4→1.0)
     assert j.base_mana == 260.0 and j.mana_growth == 50.0
     assert abs(j.base_mp5 - 6.7) < 1e-9 and abs(j.mp5_growth - 1.0) < 1e-9
-    # 레벨 11 기본 AD = 59 + 3.25 × g(11) = 59 + 3.25 × 8.775 = 87.51875
+    # 레벨 11 기본 AD = 59 + 3.0 × g(11) = 59 + 3.0 × 8.775 = 85.325 (26.21 너프; 이전 3.25 → 87.51875)
     # 2026-08-11 성장 곡선 정정(선형 → 실 LoL g×(n-1)×(0.7025+0.0175(n-1)), adc_sim/growth.py).
     # 선형 근사였을 때의 91.5 대비 -4.35%.
-    assert abs(Jinx(level=11).base_attack_ad - 87.51875) < 1e-9
+    assert abs(Jinx(level=11).base_attack_ad - 85.325) < 1e-9
 
 
 def test_jinx_w_data():

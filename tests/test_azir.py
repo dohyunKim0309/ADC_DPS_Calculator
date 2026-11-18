@@ -19,12 +19,12 @@ def _azir(level=13, **kw):
 
 
 def test_azir_base_stats():
-    """AD 56(+3.5), AS 0.625(ratio 0.694, +5%/lvl), 사거리 525, 마나 320(+40), mp5 8(+0.8)."""
+    """AD 56(+3.5), AS 0.625(ratio 0.694, +5%/lvl), 사거리 550(26.23), 마나 320(+50, 26.21), mp5 8(+0.8)."""
     a = Azir(level=1)
     assert a.base_ad == 56 and abs(a.ad_growth - 3.5) < 1e-9
     assert abs(a.base_as - 0.625) < 1e-9 and abs(a.as_ratio - 0.694) < 1e-9 and abs(a.as_growth - 5.0) < 1e-9
-    assert a.range == 525
-    assert a.base_mana == 320 and a.mana_growth == 40
+    assert a.range == 550
+    assert a.base_mana == 320 and a.mana_growth == 50
     assert abs(a.base_mp5 - 8.0) < 1e-9 and abs(a.mp5_growth - 0.8) < 1e-9
 
 

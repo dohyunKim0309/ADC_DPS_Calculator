@@ -11,11 +11,11 @@ from adc_sim.growth import growth_at_level, stat_at_level
 ANIM_CANCEL_CLIP = 0.33
 
 # 루난의 허리케인 '바람의 분노' 볼트 AD 계수 (숫자의 단일 출처).
-# **0.65** — 2026-08-11 패치 버프(0.55 → 0.65, 이속 4%→5%). 사용자 재확인 2026-09-16.
+# **0.60** — 26.20 패치(2026-10-06) 너프 0.65 → 0.60(공식 패치노트). 그 전: 2026-08-11 버프 0.55 → 0.65.
 # ⚠️ `namu_wiki/item_legendary` §3.9 덤프는 "공격력 55%"로 적혀 있지만 **그 덤프가 버프 이전
 #    스냅샷**이다(같은 문서의 이동 속도가 4% = 버프 전 값). 위키 덤프를 근거로 이 상수를 내리지
 #    말 것 — 2026-09-16 에 한 번 그렇게 내렸다가 되돌렸다.
-RUNAAN_BOLT_AD_RATIO = 0.65
+RUNAAN_BOLT_AD_RATIO = 0.60
 
 # 유나라 Q(초월) 확산이 **루난 볼트에도 터져** 서브 타겟 → 메인 타겟으로 되돌아오는 비율
 # 사용자 확정 2026-09-16 (기본·온힛 둘 다 0.30).
@@ -575,8 +575,8 @@ class Champion:
 # 3. 개별 챔피언 구현 (예: 애쉬, 케이틀린)
 class Ashe(Champion):
     def __init__(self, level=1, q_level=5):
-        # 성장 공속 3.33% 적용, 성장 공격력 3.5 적용 (버프 반영)
-        super().__init__(name="Ashe", base_ad=59, base_as=0.658, as_ratio=0.658, as_growth=3.33, base_range=600, level=level, ad_growth=3.5)
+        # 성장 공속 3.33%, 성장 공격력 3.0 (26.20 너프 3.5 → 3)
+        super().__init__(name="Ashe", base_ad=59, base_as=0.658, as_ratio=0.658, as_growth=3.33, base_range=600, level=level, ad_growth=3.0)
 
         # 방어 스탯 (EHP 전용, DDragon 16.16.1) — 딜 계산 무관
         self.base_hp = 610; self.hp_growth = 101
@@ -714,11 +714,11 @@ class Jinx(Champion):
             as_growth=1.0,
             base_range=525,
             level=level,
-            ad_growth=3.25,
+            ad_growth=3.0,   # 26.21 너프 3.25 → 3
         )
 
         # 방어 스탯 (EHP 전용, DDragon 16.16.1) — 딜 계산 무관
-        self.base_hp = 630; self.hp_growth = 105
+        self.base_hp = 610; self.hp_growth = 105   # 26.21 체력 630 → 610
         self.base_armor = 26; self.armor_growth = 4.2
         self.base_mr = 33; self.mr_growth = 1.1
 
@@ -855,8 +855,9 @@ class Yunara(Champion):
         # Q 데이터 (레벨별)
         # 추가 공속: 20 / 30 / 40 / 50 / 60%
         self.q_as_amounts = [0.20, 0.30, 0.40, 0.50, 0.60]
-        # 적중 시 마법 피해: 5 / 10 / 15 / 20 / 25 (+0.1 AP)
-        self.q_onhit_base = [5, 10, 15, 20, 25]
+        # 적중 시 마법 피해: 3 / 8 / 13 / 18 / 23 (+0.2 AP) — 26.20 공식 패치노트(이전 5~25, +0.1 AP 는 나무위키 가설)
+        self.q_onhit_base = [3, 8, 13, 18, 23]
+        self.q_onhit_ap_ratio = 0.20
 
         # ---------------------------------------------------------
         # W: 심판의 궤적(기본) / 파멸의 궤적(궁 강화)
@@ -907,7 +908,7 @@ class Yunara(Champion):
     def get_champion_onhit(self, target):
         """유나라 Q 스킬 온힛 대미지 (구인수 적용)"""
         idx = self.q_level - 1
-        base_q_dmg = self.q_onhit_base[idx] + (0.1 * self.total_ap)
+        base_q_dmg = self.q_onhit_base[idx] + (self.q_onhit_ap_ratio * self.total_ap)
         
         # Q 활성화 시 추가 피해 적용 (기본 + 추가 = 2배)
         if self.q_active:
@@ -1600,7 +1601,7 @@ class Corki(Champion):
         # R: 미사일 폭격
         self.r_charge_cd = 20.0
         self.r_cast_cd = 2.0
-        self.r_base = [90.0, 170.0, 250.0]
+        self.r_base = [100.0, 190.0, 280.0]   # 26.22 버프 (90/170/250 → 100/190/280)
         self.r_initial_delay = 1.5
         self.r_charges = 4
         self.r_max_charges = 4
@@ -1674,9 +1675,9 @@ class Corki(Champion):
         is_big = (self.r_missile_count % 3 == 0)
 
         if is_big:
-            damage = (self.r_base[idx] * 2.0) + (1.7 * self._get_bonus_ad())
+            damage = (self.r_base[idx] * 2.0) + (1.8 * self._get_bonus_ad())   # 26.22: 170% → 180%
         else:
-            damage = self.r_base[idx] + (0.85 * self._get_bonus_ad())
+            damage = self.r_base[idx] + (0.90 * self._get_bonus_ad())   # 26.22: 85% → 90%
 
         self.r_charges -= 1
         if self.r_charges < self.r_max_charges and self.r_charge_remaining is None:
@@ -1887,8 +1888,8 @@ class Ezreal(Champion):
 
         self.w_cd = [8.0, 8.0, 8.0, 8.0, 8.0]
         self.w_base = [80.0, 135.0, 190.0, 245.0, 300.0]
-        self.w_bonus_ad_ratio = 1.0
-        self.w_ap_ratio = 0.9
+        self.w_bonus_ad_ratio = 1.15   # 26.23 버프 1.0 → 1.15
+        self.w_ap_ratio = 1.0          # 26.23 버프 0.9 → 1.0
 
         self.e_cd = [26.0, 23.0, 20.0, 17.0, 14.0]
         self.e_base = [80.0, 130.0, 180.0, 230.0, 280.0]
@@ -2702,7 +2703,7 @@ class Azir(Champion):
         정수면 항상 그 수의 병사가 있다고 가정(W 자동시전 끔 — 검증/AB용)."""
         super().__init__(
             name="Azir", base_ad=56, base_as=0.625, as_ratio=0.694,
-            as_growth=5.0, base_range=525, level=level, ad_growth=3.5,
+            as_growth=5.0, base_range=550, level=level, ad_growth=3.5,   # 26.23 사거리 525 → 550
         )
         # EHP 전용 방어 스탯 (bin+DDragon 16.17.1)
         self.base_hp = 575; self.hp_growth = 108
@@ -2710,7 +2711,7 @@ class Azir(Champion):
         self.base_mr = 30; self.mr_growth = 1.3
         self.base_move_speed = 330.0   # 신속행진 적응형 환산용
         # 마나 (bin primaryAbilityResource)
-        self.base_mana = 320; self.mana_growth = 40
+        self.base_mana = 320; self.mana_growth = 50   # 26.21: 40 → 50
         self.base_mp5 = 8.0; self.mp5_growth = 0.8
 
         self.q_level = q_level; self.w_level = w_level

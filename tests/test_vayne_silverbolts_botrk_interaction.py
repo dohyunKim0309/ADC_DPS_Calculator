@@ -95,9 +95,9 @@ def test_ctrl_new_vs_old_snapshot_bow_glut_with_cutdown():
     (OLD 는 은화살 픽스만 되돌리고 Q 픽스는 유지 — silverbolts 영향만 격리.)
     """
     EXPECT = {
-        2: (514.565, 513.935),
-        3: (728.361, 724.811),
-        4: (933.716, 974.980),
+        2: (513.260, 512.630),   # 2026-11-18 재캡처: 26.22 도란활 AD 8→7
+        3: (726.974, 723.424),
+        4: (932.002, 973.266),
     }
     for tier, (exp_old, exp_new) in EXPECT.items():
         old_dps = _run_ctrl_bow_glut(tier=tier, use_new=False)
@@ -118,13 +118,14 @@ def test_t3_delta_without_cutdown_no_longer_flips_sign():
     ⚠️ 2026-09-15: 성장 곡선 정정(`adc_sim/growth.py`) 이후 **옛 관측이 재현되지 않는다.**
       옛 실측(2026-07-14): T3 no-CutDown OLD=991.652, NEW=1033.191, Δ=+4.19% (부호 반전)
       현 실측(2026-09-15): T3 no-CutDown OLD=709.079, NEW=705.701, Δ=-0.48%
+      재캡처(2026-11-18, 도란활 AD 8→7): OLD=707.729, NEW=704.351 — 부호 동일
     즉 CutDown 유무로 부호가 갈리지 않는다(있을 때 -0.49%, 없을 때 -0.48%).
     "%증폭이 BotRK 손실을 확대한다"는 옛 결론은 현행 엔진에서 근거를 잃었다.
     원인은 미규명 — 이 테스트는 원인을 단정하지 않고 현행 관측만 회귀 고정한다. [Hypothesis]
     """
     old_dps = _run_ctrl_bow_glut(tier=3, use_new=False, with_cutdown=False)
     new_dps = _run_ctrl_bow_glut(tier=3, use_new=True, with_cutdown=False)
-    assert abs(old_dps - 709.079) < 1e-2, f"T3 no-CutDown OLD drift: {old_dps:.3f}"
-    assert abs(new_dps - 705.701) < 1e-2, f"T3 no-CutDown NEW drift: {new_dps:.3f}"
+    assert abs(old_dps - 707.729) < 1e-2, f"T3 no-CutDown OLD drift: {old_dps:.3f}"
+    assert abs(new_dps - 704.351) < 1e-2, f"T3 no-CutDown NEW drift: {new_dps:.3f}"
     assert new_dps < old_dps, (
         f"T3 CutDown 제거 시에도 NEW<OLD 유지 예상: OLD={old_dps:.3f} NEW={new_dps:.3f}")

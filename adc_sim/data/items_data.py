@@ -136,9 +136,9 @@ ITEMS = {
     "plated":      {"name": "Plated Steelcaps",         "cost": 1200, "behavior": "Plated_Steelcaps",    "stats": {}},
     # 광전사의 신발: 2026-08-11 패치 버프 공속 25% → 30% (+5%p). 이속 45 는 DPS 모델 무영향.
     "berserker":   {"name": "Berserker Greaves",        "cost": 1100, "behavior": "BerserkerGreaves",    "stats": {"as": 0.30}},
-    "glutton":     {"name": "Gluttonous Greaves",       "cost": 1000, "behavior": "GluttonousGreaves",   "stats": {"omnivamp": 0.04}},
+    "glutton":     {"name": "Gluttonous Greaves",       "cost": 1100, "behavior": "GluttonousGreaves",   "stats": {"omnivamp": 0.04}},  # 26.21: 1000 → 1100G
     "doranblade":  {"name": "Doran's Blade",            "cost": 450,  "behavior": "Doranblade",          "stats": {"ad": 10, "hp": 80, "omnivamp": 0.025}},
-    "doranbow":    {"name": "Doran's Bow",              "cost": 400,  "behavior": "DoransBow",           "stats": {"ad": 8, "as": 0.15, "omnivamp": 0.015}},
+    "doranbow":    {"name": "Doran's Bow",              "cost": 400,  "behavior": "DoransBow",           "stats": {"ad": 7, "as": 0.15, "omnivamp": 0.015}},  # 26.22: AD 8 → 7,
     "yuntal":      {"name": "Yun Tal Wildarrows",       "cost": 3000, "behavior": "YunTalWildarrows",    "stats": {"ad": 50, "as": 0.45}, "recipe": ("B.F. 대검", "정찰병의 새총", "롱소드"), "yuntal_default_crit": 0.25},  # [Patch 2026-07-26 buff: -100g, AS 40→45%]
     "yuntal25":    {"name": "Yun Tal Wildarrows",       "cost": 3000, "behavior": "YunTalWildarrows",    "stats": {"ad": 50, "as": 0.45}, "recipe": ("B.F. 대검", "정찰병의 새총", "롱소드"), "yuntal_default_crit": 0.25},  # [Patch 2026-07-26 buff: -100g, AS 40→45%]
     # 칠흑의 양날도끼 [H-CLEAVER-1] (사용자 제공 수치, 나무위키 × 최신 패치노트 교차검증 2026-08-11):
