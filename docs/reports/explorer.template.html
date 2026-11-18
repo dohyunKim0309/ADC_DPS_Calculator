@@ -409,12 +409,11 @@
 <script type="application/json" id="curves">__CURVES_JSON__</script>
 <script type="application/json" id="explorer">__EXPLORER_JSON__</script>
 <script>
-(function(){
+function explorerMain(EX){
   "use strict";
   var DATA = JSON.parse(document.getElementById("curves").textContent);
   // 곡선 JSON 은 선택 사항 — 없는 챔피언(카이사)은 탐색기·규칙·KPI 만 돈다.
   var HAS_CURVES = !!(DATA && DATA.builds && DATA.builds.length);
-  var EX = JSON.parse(document.getElementById("explorer").textContent);
   var ITEM = EX.items;
   // 1차 지표는 mDPG(이 한 칸의 골드 효율). 차이가 이 % 안쪽이면 동률로 보고 score 로 세운다.
   // rel 필드는 mDPG 1위 대비다.
@@ -1183,5 +1182,20 @@
     d.addEventListener("toggle", function(){ if (d.open) render(); });
   });
   render();
+}
+
+// 탐색기 데이터 로더 — 큰 데이터(유나라 ~50MB)는 빌드가 gzip+base64 로 넣는다
+// (Artifact 페이지 16MB 한도). 브라우저 내장 DecompressionStream 으로 풀어 같은 main 을 탄다.
+(function(){
+  var el = document.getElementById("explorer");
+  if (el.getAttribute("data-encoding") !== "gzip-base64"){
+    explorerMain(JSON.parse(el.textContent));
+    return;
+  }
+  var bin = atob(el.textContent.trim());
+  var bytes = new Uint8Array(bin.length);
+  for (var i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+  var stream = new Blob([bytes]).stream().pipeThrough(new DecompressionStream("gzip"));
+  new Response(stream).text().then(function(txt){ explorerMain(JSON.parse(txt)); });
 })();
 </script>

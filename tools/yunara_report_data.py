@@ -17,7 +17,15 @@ import json
 import sys
 
 from adc_sim.simulations import yunara as Y
-from adc_sim.simulations.yunara import SimCache, sim_half, SHARD_SCENARIOS
+from adc_sim.simulations import receding
+from adc_sim.simulations.yunara import SimCache, SHARD_SCENARIOS, build_spec
+
+# 2026-09 리팩터(33d0115)로 yunara.sim_half 가 공통 엔진 receding.select_half 로 옮겨졌다.
+_SPEC = build_spec()
+
+
+def sim_half(cache, done_tuple, next_key):
+    return receding.select_half(_SPEC, cache, done_tuple, next_key)
 from adc_sim.data.items_data import ADC_PACKAGES_VIABLE
 
 PKG = [p for p in ADC_PACKAGES_VIABLE if p["label"] == "Bow+Glut"][0]  # 도란활+탐욕+민첩함
