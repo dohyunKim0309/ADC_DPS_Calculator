@@ -36,6 +36,7 @@ TEMPLATE = REPORTS_DIR / "explorer.template.html"
 REPORTS = {
     "yunara": ("yunara_explorer.json", "yunara_curves.json", "yunara_report.html"),
     "kaisa": ("kaisa_explorer.json", None, "kaisa_report.html"),
+    "tristana": ("tristana_explorer.json", None, "tristana_report.html"),
 }
 
 CURVES_PLACEHOLDER = "__CURVES_JSON__"

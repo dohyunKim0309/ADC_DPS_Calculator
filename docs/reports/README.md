@@ -12,7 +12,8 @@
 | `<champ>_curves.json` | 고정 비교 트리들의 구간별 DPS/DPG — **선택 사항**(없으면 곡선·막대·수치 표 섹션이 숨는다) | 추적 |
 | `<champ>_report.html` | 위를 합친 **배포용 결과물** | 제외(생성물) |
 
-현재: 유나라(탐색기 + 곡선), 카이사(탐색기만 — 단일 대상이라 시나리오 축도 없다).
+현재: 유나라(탐색기 + 곡선), 카이사(탐색기만 — 단일 대상이라 시나리오 축도 없다),
+트리스타나(탐색기만 — 단일 대상, 시나리오 축 = 시작 패키지 4종, 메타 빌드 2경로 강제 전개).
 
 ## 지표 세 축
 | 지표 | 뜻 | 비고 |
@@ -34,11 +35,13 @@
 python -m tools.yunara_report_data     docs/reports/yunara_curves.json
 python -m tools.yunara_explorer_data   docs/reports/yunara_explorer.json
 python -m tools.kaisa_explorer_data    docs/reports/kaisa_explorer.json
+python -m tools.tristana_explorer_data docs/reports/tristana_explorer.json
 python -m tools.yunara_explorer_data --verify    # DP 점수 == 원본 greedy 인지 검사
 python -m tools.kaisa_explorer_data  --verify
+python -m tools.tristana_explorer_data --verify
 
 # 2) 템플릿 + 데이터 → 배포 파일
-python -m tools.build_explorer_report all        # 또는 yunara / kaisa
+python -m tools.build_explorer_report all        # 또는 yunara / kaisa / tristana
 ```
 문구·레이아웃만 고칠 때는 2번만 다시 돌리면 된다(데이터 재생성 불필요).
 

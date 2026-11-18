@@ -14,13 +14,29 @@ from pathlib import Path
 import pytest
 
 from tools import kaisa_explorer_data as K
+from tools import tristana_explorer_data as TR
 from tools import yunara_explorer_data as Y
 
 REPORTS = Path(__file__).resolve().parent.parent / "docs" / "reports"
 CASES = [
     ("yunara", REPORTS / "yunara_explorer.json", Y.PINNED_BY_SLOT),
     ("kaisa", REPORTS / "kaisa_explorer.json", K.PINNED_BY_SLOT),
+    ("tristana", REPORTS / "tristana_explorer.json", TR.PINNED_BY_SLOT),
 ]
+
+
+def test_tristana_meta_paths_fully_expanded():
+    """트리스타나 메타 빌드 경로(FORCED_PATHS)는 각 상황에서 끝까지 노드가 있다."""
+    data = _load(REPORTS / "tristana_explorer.json")
+    misses = []
+    for situation, nodes in data["nodes"].items():
+        for path in TR.FORCED_PATHS:
+            for depth in range(len(path)):
+                prefix = "-".join(path[:depth])
+                row = nodes.get(prefix, {}).get(path[depth])
+                if row is None or row["tier"] != "main":
+                    misses.append(f"{situation} [{prefix}] {path[depth]}")
+    assert not misses, "메타 경로 전개 누락: " + ", ".join(misses[:10])
 
 
 def _load(path):

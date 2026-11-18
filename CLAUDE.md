@@ -24,6 +24,8 @@
   - `… adc_sim.simulations.vayne_rune_compare [top_n]` — LT vs PtA 룬 비교(top_n 기본 10 + 컨트롤, 코어 타이밍별 DPS/DPG 나열). 두 룬 전수 랭킹 소요 ≈1분.
   - `… adc_sim.simulations.jinx` — 징크스 4코어 랭킹(미니건+W, Get Excited OFF, Ashe 크리풀·컨트롤 kraken-pd-ie-ldr 재사용)
   - `… adc_sim.simulations.azir [gamma | legacy-ranking]` — **아지르**(미드 AP) 1~5코어 receding-horizon(기본, PtA·LT 룬별 궤적 + 컨트롤 레퍼런스) / `legacy-ranking` 4코어 전수(집합 메모이즈, 룬별 표 2개). 표만 출력(헤드리스 안전). 전수 ≈ 98k 경로지만 고유 집합 시뮬만 돌아 수 분.
+  - `… adc_sim.simulations.tristana [target=dealer|bruiser|tank] [gamma]` — **트리스타나** 1~5코어 receding-horizon(하프 포함, 단일 대상),
+    시작 패키지 4종(ADC_PACKAGES_VIABLE)별 궤적 + 메타 빌드 2종 표. 표만 출력(헤드리스 안전), 아키타입 1개 ≈40초.
   - `… adc_sim.simulations.power_compare` — 챔피언 간 Top1/Basic 비교
   - `… adc_sim.simulations.case_ranking ["케이스필터"]` — **애쉬 케이스 기반 빌드 랭킹**(비-방어 전 아이템 전수조사, 14케이스). 표만 출력(그래프/`plt.show()` 없음)이라 **헤드리스 안전**. 인자로 케이스명 부분일치 필터(예: `"alldps/nohc"`). 전체 ~45초.
 - 각 시뮬 모듈은 `if __name__ == "__main__"` 진입점을 가진다. (`case_ranking` 제외) 실행 끝에 `plt.show()`가 **블로킹**으로 창을 띄운다(헤드리스/자동화 시 유의). import만으로는 안 뜸 — 실행 코드가 main 가드 안에 있어 import 스모크 테스트는 안전.
@@ -43,7 +45,7 @@ adc_sim/                  ← 소스 패키지 (코어 모듈끼리는 서로 im
   champion.py ─ Target(더미), Champion 베이스(데미지 모델·스탯·이벤트 인터페이스) + 챔피언 서브클래스
   engine.py   ─ run_simulation(): 이벤트 루프 / calculate_mitigation(): 방저·관통 적용
   simulations/
-    ashe.py · yunara.py · kaisa.py · corki.py · ezreal.py · cogmaw.py · vayne.py · jinx.py · azir.py ─ 빌드 탐색·랭킹·리포트·그래프 (챔피언별)
+    ashe.py · yunara.py · kaisa.py · corki.py · ezreal.py · cogmaw.py · vayne.py · jinx.py · azir.py · tristana.py ─ 빌드 탐색·랭킹·리포트·그래프 (챔피언별)
     power_compare.py ─ 각 챔피언 Top1을 모아 교차 비교 (simulations만 `adc_sim.*` import)
     sim_settings.py ─ 케이스랭킹 '모델' 설정 데이터(가중 프로파일/축/제약/풀 제외세트/컨트롤 오프닝). 순수 설정·헬퍼(코어 import 안 함)
     case_ranking.py ─ 케이스 기반 빌드 랭킹 엔진(집합 메모이즈 시뮬 + 14케이스 전수). 현재 Ashe 전용(레벨표/타깃은 ashe.py 재사용)
@@ -56,7 +58,7 @@ adc_sim/                  ← 소스 패키지 (코어 모듈끼리는 서로 im
     cdragon.py ─ Community Dragon에서 패치 데이터 받아오기(소스 연동만; 계수→sim 매핑은 추후)
 tools/ ─ 리포트·데이터 생성 도구(`python -m tools.<모듈>`, repo 루트에서 실행)
   yunara_report_data.py ─ 곡선 데이터 생성(시뮬 ≈2분) → docs/reports/yunara_curves.json
-  yunara_explorer_data.py · kaisa_explorer_data.py ─ 탐색기 노드 JSON(+챔피언 문구 `COPY`).
+  yunara_explorer_data.py · kaisa_explorer_data.py · tristana_explorer_data.py ─ 탐색기 노드 JSON(+챔피언 문구 `COPY`).
       **지표 3종 = mDPG · score · m생존**(생존성 = (물리 EHP + 마법 EHP + 체력)/3, 피흡은
       축별 (100+저항)/100 로 환산해 가산 — `simulations/ehp.py`, 사용자 확정 2026-09-28).
       순위는 리포트 정렬 스위치가 고른 지표 1차·0.5% 동률이면 다음 지표.
@@ -73,7 +75,7 @@ tools/ ─ 리포트·데이터 생성 도구(`python -m tools.<모듈>`, repo �
       편향 없는 근거는 챔피언별 피해 타입 프로파일(2단계, 미착수).
       ⚠️ **탐색기 JSON 은 추적하지 않는다**(생성물 — 유나라 50MB / 노드 22,979). 로컬에서
       `python -m tools.<champ>_explorer_data docs/reports/<champ>_explorer.json` 으로 만든다
-  build_explorer_report.py ─ 공용 템플릿+JSON → 배포용 HTML(`all|yunara|kaisa`, 산출물 git 제외)
+  build_explorer_report.py ─ 공용 템플릿+JSON → 배포용 HTML(`all|yunara|kaisa|tristana`, 산출물 git 제외)
 docs/reports/ ─ 코어 결정 탐색기 리포트: **챔피언 중립 템플릿**(explorer.template.html) +
   챔피언별 데이터(<champ>_explorer.json, 선택적 <champ>_curves.json). **편집 대상은 템플릿**,
   챔피언 이름·문구는 데이터의 `copy` 블록에만 둔다(README.md 참조)
@@ -281,6 +283,26 @@ _to_delete/ ─ 교체돼 쓰이지 않는 코드 보관(어디서도 import 안
   (온힛·진화 스케일이라 구인수-윤탈 연계가 그 칸에서 바로 값을 낸다). 딜러 1코어는 무한이
   mDPG 92.8 로 1위지만 score 는 775 로 윤탈 1079·구인수 1071 에 크게 밀린다.
 
+### Tristana (`champion.py` Tristana + `simulations/tristana.py` + `tools/tristana_explorer_data.py`) [2026-11-19 신규]
+- **수치 3소스 교차검증**(패치 26.23): CDragon latest `tristana.bin` · LoL Wiki(V26.21) · DDragon 16.23.1.
+  AD 60(**+3.4** — DDragon 0 은 데이터 버그, bin `damagePerLevel` 채택), AS 0.656 / ratio 0.694 / +1.5%,
+  사거리 550, 마나 300(+32) / mp5 7.2(+0.45). Q 마나는 bin `manaValues` 15~35(`mana` 필드 30~50 은 구값).
+  Meraki 는 26.01 이전 값이라 기각.
+- **킷 모델**(사용자 확정 2026-11-19): **Q 속사** 쿨마다(7초 추가 공속 40~120%, 시전 0) · **E 폭발 화약** 쿨마다 —
+  평타 **온힛 적용 횟수**만큼 스택(구인수 팬텀히트=2, [H-TRIST-E-STACK]), 4스택 즉시 폭발/아니면 4초 뒤.
+  피해 = (60~160 + 80%추가AD + 50%AP) × (1+25%×스택) × (1 + 0.4×치확×(치피배수−1)) — bin `ActiveDamage` 식,
+  물리, **대미지증폭 적용 · 크리/C44 미적용**. E 시전 = 평타 윈드업(0.14801/공속)을 **가산형** 지연 [H-TRIST-E-CAST].
+  **W·R 미사용**, E 패시브(처치 폭발)·사거리 패시브 미모델. 나보리 쿨감은 `on_basic_attack`(Q·E).
+  스킬 오더 E>Q>W(E5@9, Q5@13) [H-TRIST-SKILL].
+- **시뮬**: 유나라/카이사 규약 — 아키타입 타깃, 하프 코어 RH(5코어 하프 생략), γ 0.8, **단일 대상만**.
+  시작 패키지 = `ADC_PACKAGES_VIABLE` 4종(op.gg 실전 1위 도란활+광전사+민첩함은 피흡 0 규칙으로 제외 — 사용자 확정).
+  풀 = AD 15종(AP 제외, 나보리·징수 추가). 메타 빌드 `CONTROL_PATHS` = 윤탈/크라켄-나보리-무한-도미닉.
+  나보리 조합식(단검+열정의 검+단검, CDragon id6675)을 items_data 에 추가했다(하프 코어용).
+- **탐색기**: 시나리오 축 = 패키지 A~D. 메타 경로 2종은 `FORCED_PATHS` 로 항상 끝까지 전개(`tests/test_explorer_pins.py`).
+  ⚠️ 전투가 수 초라 Q 는 사실상 상시, E 는 한두 번 — 나보리 쿨감 가치가 덜 잡힌다. 징수 처형 미모델. power_compare 미연동
+  (타 챔피언은 옛 고정 타깃표라 섞으면 비교가 무의미).
+  리포트 배포 URL: https://claude.ai/artifact/LCc5PCP74nEsZpy2hQSZAJ — 갱신은 이 URL 에 publish(새로 만들지 말 것).
+
 ### Jinx (`champion.py` Jinx + `simulations/jinx.py`) [수치 3소스 교차검증 patch16.13·가설 태그]
 - **미니건 크리 평타 캐리 + W 넛지**. Q 스위쳐루=미니건(평타 최대 3스택 +130% 공속, 2.5s 감쇠)/로켓 토글 —
   **단일 더미선 로켓 전략적 열세(미니건 스택 상실 + 20마나/발)라 미니건 고정**. base AD 59(**+3.0**, 26.21 너프 3.25→3),
@@ -340,7 +362,7 @@ _to_delete/ ─ 교체돼 쓰이지 않는 코드 보관(어디서도 import 안
 - **방어구 관통**은 `add_item`에서 곱연산으로 합치지만 주석상 "단순화" 영역 — 정밀화하려면 모델 가정부터 합의.
 - **가설은 가설로 표시**: 새 메커니즘은 `AGENTS.md` 4장대로 `Hypothesis/Experimental/Unsupported`로 명시하고 단정하지 말 것. (유나라 SF 재귀 증폭은 2026-08-02 사용자 확정으로 가설→확정 승격됨.)
 - **Jinx 전용 시뮬 `simulations/jinx.py` 있음**(미니건+W, §Jinx 참조). `ashe.py` 안의 옛 `simulate_jinx_reference_path`(Ashe 대비 그래프용)도 잔존하나, 랭킹/파워비교 정본은 `jinx.py`.
-- 정의돼 있는 챔피언: Ashe / Jinx / Yunara / KaiSa / Corki / Ezreal / Cog'Maw / Vayne / **Azir**(미드 AP, §Azir). 룬: LethalTempo / PressTheAttack / CoupDeGrace / CutDown / Conqueror. **LT·PtA 온힛 보너스는 적응형**(`runes._adaptive_split`: bonus AP>bonus AD 면 마법, 아니면 물리) — AP 빌드(코그모 등)는 마법으로 들어가 마저 경감·마관(공허/그불)·Shadowflame 증폭 경로를 탄다. 물리 ADC는 그대로 물리.
+- 정의돼 있는 챔피언: Ashe / Jinx / Yunara / KaiSa / Corki / Ezreal / Cog'Maw / Vayne / **Azir**(미드 AP, §Azir) / **Tristana**(§Tristana). 룬: LethalTempo / PressTheAttack / CoupDeGrace / CutDown / Conqueror. **LT·PtA 온힛 보너스는 적응형**(`runes._adaptive_split`: bonus AP>bonus AD 면 마법, 아니면 물리) — AP 빌드(코그모 등)는 마법으로 들어가 마저 경감·마관(공허/그불)·Shadowflame 증폭 경로를 탄다. 물리 ADC는 그대로 물리.
 
 ## 거버넌스
 - 변경 절차·승인은 **`AGENTS.md`** 가 정본(특히: 최소 변경·무단 리팩터 금지, 가정/구조 변경 시 사전 승인).

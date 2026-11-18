@@ -126,7 +126,7 @@ ITEMS = {
     # 마법사의 최후: 공속50%/MR45(보존,DPS무영향) + 온힛 45마법(클래스). 인내20%는 미모델.
     "wit":         {"name": "Wit's End",               "cost": 2800, "behavior": "WitsEnd",            "stats": {"as": 0.50, "mr": 45}, "recipe": ("곡궁", "음전자 망토", "곡궁")},
     # 나보리: 공속40%/치확25% + 패시브(평타마다 Q/W/E 쿨 15%↓, CogMaw.on_basic_attack에서 처리). 이속4%는 미모델.
-    "navori":      {"name": "Navori Flickerblade",     "cost": 2650, "behavior": "NavoriFlickerblade",  "stats": {"as": 0.40, "crit": 0.25}},
+    "navori":      {"name": "Navori Flickerblade",     "cost": 2650, "behavior": "NavoriFlickerblade",  "stats": {"as": 0.40, "crit": 0.25}, "recipe": ("단검", "열정의 검", "단검")},  # 조합식 CDragon id6675 (2026-11-19)
     "collector":   {"name": "The Collector",            "cost": 3000, "behavior": "TheCollector",        "stats": {"ad": 50, "crit": 0.25, "lethality": 10}, "recipe": ("곡괭이", "톱날 단검", "민첩성의 망토")},
     # 그림자 검: 암전(시야 제거)은 DPS 무관. 밤의 추적자 고정 피해는 UmbralGlaive가 처리.
     "umbral":      {"name": "Umbral Glaive",            "cost": 2800, "behavior": "UmbralGlaive",        "stats": {"ad": 60, "lethality": 18, "cdr": 15}, "recipe": ("톱날 단검", "콜필드의 전투 망치")},
