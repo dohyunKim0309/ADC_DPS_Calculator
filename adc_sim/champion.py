@@ -575,8 +575,9 @@ class Champion:
 # 3. 개별 챔피언 구현 (예: 애쉬, 케이틀린)
 class Ashe(Champion):
     def __init__(self, level=1, q_level=5):
-        # 성장 공속 3.33%, 성장 공격력 3.0 (26.20 너프 3.5 → 3)
-        super().__init__(name="Ashe", base_ad=59, base_as=0.658, as_ratio=0.658, as_growth=3.33, base_range=600, level=level, ad_growth=3.0)
+        # 성장 공속 3% (26.01 너프 3.33 → 3), 성장 공격력 3.0 (26.20 너프 3.5 → 3)
+        # [검증: LoL Wiki 패치이력 · riftpatchnotes · DDragon 16.23.1 attackspeedperlevel=3]
+        super().__init__(name="Ashe", base_ad=59, base_as=0.658, as_ratio=0.658, as_growth=3.0, base_range=600, level=level, ad_growth=3.0)
 
         # 방어 스탯 (EHP 전용, DDragon 16.16.1) — 딜 계산 무관
         self.base_hp = 610; self.hp_growth = 101
@@ -687,9 +688,9 @@ class Ashe(Champion):
             
     def cast_w(self, target):
         # W: 일제 사격 (단순 대미지 계산용)
-        # 200 (+1.1 추가 AD) - 5레벨 기준
+        # 200 (+1.0 추가 AD) - 5레벨 기준 (26.01 너프 1.1 → 1.0)
         base_dmg = 200
-        scaling = 1.1 * self.bonus_ad
+        scaling = 1.0 * self.bonus_ad
         
         # 주문검 활성화 (정수 약탈자)
         self.cast_spell(0) # time 인자가 없으므로 0 전달 (단순 활성화용)
