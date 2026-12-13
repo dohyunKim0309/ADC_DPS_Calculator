@@ -1,0 +1,150 @@
+{
+  "v": 1,
+  "mode": "live",
+  "game_time": 872.5,
+  "icon_base": "file:///Users/<u>/.lolcoach/icons/16.24.1/",
+  "buy": {
+    "target": {
+      "id": 3124,
+      "name": "구인수의 격노검"
+    },
+    "now": [
+      {
+        "id": 1043
+      }
+    ],
+    "cost": 700,
+    "gold": 1180,
+    "affordable": true,
+    "to_complete": 2300,
+    "mdpg": 78.2
+  },
+  "timers": [
+    {
+      "key": "cannon",
+      "label": "대포 웨이브",
+      "seconds": 17.5
+    },
+    {
+      "key": "dragon",
+      "label": "드래곤 · 화염",
+      "seconds": 147.9
+    },
+    {
+      "key": "herald",
+      "label": "협곡의 전령",
+      "seconds": 27.5
+    },
+    {
+      "key": "baron",
+      "label": "내셔 남작",
+      "seconds": 327.5
+    }
+  ],
+  "alert": {
+    "text": "대포 웨이브 20초 전",
+    "at": 860.0
+  },
+  "enemies": [
+    {
+      "id": "Player1#TEST",
+      "champion": "Darius",
+      "name": "다리우스",
+      "position": "탑",
+      "spells": [
+        {
+          "key": "SummonerFlash",
+          "phase": "maybe",
+          "remaining": 30.0,
+          "total": 45.8
+        },
+        {
+          "key": "SummonerTeleport",
+          "phase": "ready",
+          "remaining": 0.0,
+          "total": 0.0
+        }
+      ]
+    },
+    {
+      "id": "Player2#TEST",
+      "champion": "Nocturne",
+      "name": "녹턴",
+      "position": "정글",
+      "spells": [
+        {
+          "key": "SummonerFlash",
+          "phase": "ready",
+          "remaining": 0.0,
+          "total": 0.0
+        },
+        {
+          "key": "SummonerSmite",
+          "phase": "ready",
+          "remaining": 0.0,
+          "total": 0.0
+        }
+      ]
+    },
+    {
+      "id": "Player3#TEST",
+      "champion": "Zed",
+      "name": "제드",
+      "position": "미드",
+      "spells": [
+        {
+          "key": "SummonerFlash",
+          "phase": "ready",
+          "remaining": 0.0,
+          "total": 0.0
+        },
+        {
+          "key": "SummonerDot",
+          "phase": "ready",
+          "remaining": 0.0,
+          "total": 0.0
+        }
+      ]
+    },
+    {
+      "id": "Player4#TEST",
+      "champion": "Jinx",
+      "name": "징크스",
+      "position": "원딜",
+      "spells": [
+        {
+          "key": "SummonerFlash",
+          "phase": "cooldown",
+          "remaining": 200.0,
+          "total": 300.0
+        },
+        {
+          "key": "SummonerBarrier",
+          "phase": "ready",
+          "remaining": 0.0,
+          "total": 0.0
+        }
+      ]
+    },
+    {
+      "id": "Player5#TEST",
+      "champion": "Thresh",
+      "name": "쓰레쉬",
+      "position": "서폿",
+      "spells": [
+        {
+          "key": "SummonerFlash",
+          "phase": "ready",
+          "remaining": 0.0,
+          "total": 0.0
+        },
+        {
+          "key": "SummonerExhaust",
+          "phase": "cooldown",
+          "remaining": 157.5,
+          "total": 187.5
+        }
+      ]
+    }
+  ]
+}

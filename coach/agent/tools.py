@@ -426,6 +426,52 @@ class CoachHub:
                     "spell": SPELL_KO.get(key, key), "at": _summary.mmss(now),
                     "back_in": _summary.mmss(getattr(st, "remaining", None))}
 
+    def spell_click(self, player: str, spell: str) -> dict:
+        """오버레이 적 주문 칸 클릭(스펙 §6.3 클릭 규칙) → ``{"status": ..., "label": ...}``.
+
+        player: 오버레이 상태의 적 ``id``(riot_id). spell: 주문 키(변형 키도 정규화).
+        status: ``"used"``(준비 상태에서 기록) | ``"reused"``(? 구간 — 직전 사용이 돌아와 있었다고 보고
+        통찰을 추론한 뒤 새로 기록) | ``"cancelled"``(숫자 카운트다운 중 = 잘못 누름 → 취소) |
+        ``"unavailable"``(추적기·게임 상태 없음, 모르는 플레이어, 그 플레이어에게 없는 주문).
+        label: 받기 문장 몸통(한국어, 짧은 구어) — used/reused ``"케이틀린 노플"``, cancelled ``"케이틀린 플 취소"``,
+        unavailable ``""``. 앱은 이것을 그대로 받기("오케이, …")에 쓴다.
+        기록·취소는 ``mark_spell`` 과 같은 멱등·취소 장부(``_recent_marks``/``_mark_log``)에도 반영해
+        /undo·LLM 중복 표시가 클릭과 어긋나지 않게 한다.
+        """
+        unavailable = {"status": "unavailable", "label": ""}
+        tr = self.spells
+        s = self.state
+        if tr is None or s is None or not hasattr(tr, "click"):
+            return unavailable
+        try:
+            from coach.live.spells import SPELL_SHORT_KO, normalize_spell
+        except Exception:
+            return unavailable
+        key = normalize_spell(spell) if spell else None
+        p = s.find_player(player) if player else None
+        if p is None or not key:
+            return unavailable
+        if p.summoner_spells and any(p.summoner_spells) and key not in p.summoner_spells:
+            return unavailable
+        now = s.game_time
+        k = (p.riot_id, key)
+        with self._lock:
+            if hasattr(tr, "update_state"):
+                tr.update_state(s)          # 아이템 가속·라벨 최신화(handle_command 와 같은 규약)
+            status = tr.click(p.riot_id, key, now)
+            if status == "cancelled":
+                self._recent_marks.pop(k, None)
+                if k in self._mark_log:
+                    # 가장 최근 같은 기록 하나만 뺀다(그 앞의 기록은 기존 undo 장부 그대로)
+                    del self._mark_log[len(self._mark_log) - 1 - self._mark_log[::-1].index(k)]
+            else:
+                self._recent_marks[k] = now
+                self._mark_log.append(k)
+        short = SPELL_SHORT_KO.get(key, key)
+        if status == "cancelled":
+            return {"status": status, "label": f"{p.champion} {short} 취소"}
+        return {"status": status, "label": f"{p.champion} 노{short}"}
+
     # ── 규칙 ──
     def list_rules(self) -> Any:
         """규칙 목록(짧은 dict 리스트: id, enabled, when, say, priority, cooldown, 오류가 있으면 errors)."""

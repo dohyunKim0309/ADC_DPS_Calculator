@@ -10,7 +10,7 @@ Riot 원본 필드 참고(공식 문서 + 실 응답 관찰):
               summonerSpells{summonerSpellOne{displayName, rawDisplayName}, summonerSpellTwo{...}},
               runes{keystone{displayName}}, scores{kills,deaths,assists,creepScore}, isDead, respawnTimer}]
   events{Events[{EventID, EventName, EventTime, ...}]}
-  gameData{gameTime, gameMode, mapNumber}
+  gameData{gameTime, gameMode, mapNumber, mapTerrain}
 """
 from __future__ import annotations
 
@@ -117,6 +117,9 @@ class GameState:
     players: tuple
     events: tuple
     schema_version: int = SCHEMA_VERSION
+    # (DESIGN §2 외 추가 필드 — 기본값이 있어 계약 호환) gameData.mapTerrain: "Default" 또는 용 영혼 지형
+    # (예 "Chemtech", "Mountain" — research.md §3). 없으면 "". 오버레이 드래곤 라벨 속성에 쓴다(스펙 §6.8).
+    map_terrain: str = ""
 
     def allies(self) -> tuple:
         """아군 플레이어(나 포함)."""
@@ -402,6 +405,7 @@ def parse_allgamedata(
         me=me,
         players=tuple(players),
         events=tuple(events),
+        map_terrain=str(gd.get("mapTerrain") or ""),
     )
 
 
