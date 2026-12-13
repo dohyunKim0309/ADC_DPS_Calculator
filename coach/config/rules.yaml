@@ -65,13 +65,22 @@ rules:
 - id: can_complete_item
   enabled: true
   description: >-
-    reco 가 extra 로 can_complete_item=True 를 주면(완성템 골드 확보) 귀환 고려 알림.
-    reco 연결 전에는 기본값 False 라 발화하지 않는다.
+    1순위 추천 목표 완성템을 지금 골드로 완성할 수 있게 된 순간 1회(완성 시 끊김 없이 귀환 고려).
+    reco 가 없거나 미지원 챔피언이면 can_complete_item 이 False 라 발화하지 않는다.
   when: can_complete_item and not is_dead
-  say: 완성 아이템을 살 골드가 모였습니다. 안전할 때 귀환을 고려하세요.
+  say: '{reco_target_name} 완성 골드가 모였습니다. 안전할 때 귀환을 고려하세요.'
   priority: 2
   cooldown: 90
   tags: [items, recall]
+- id: shop_while_dead
+  enabled: true
+  description: >-
+    내가 죽은 순간(상점 이용 가능) 지금 살 것을 알려 준다. 저축 권고면 buy_now 가 비어 발화하지 않는다.
+  when: is_dead and can_afford_component and reco_buy_now_name != null
+  say: '부활 대기 중입니다. {reco_buy_now_name} 구매를 추천합니다({reco_buy_now_cost}골드).'
+  priority: 2
+  cooldown: 30
+  tags: [items, shop]
 - id: level6_spike
   enabled: true
   description: 내가 6레벨에 도달한 순간 1회(궁극기 파워 스파이크).

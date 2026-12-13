@@ -73,12 +73,32 @@ def lower_priority() -> None:
         pass
 
 
+_SD = None
+
+
+def _static_data():
+    """워커 프로세스 안에서 쓸 StaticData(커밋된 스냅샷, 네트워크 없음). 한 번만 읽는다.
+
+    없으면 None — 추천은 되지만 아이템 id 가 -1 이고 지불액은 시뮬 가격이 된다. 앱의 규칙 변수
+    (완성 판정 등)가 id 에 의존하므로 반드시 넘겨야 한다(통합 리플레이에서 발견, 2026-12-13).
+    """
+    global _SD
+    if _SD is None:
+        try:
+            from coach.data.static import StaticData
+            _SD = StaticData.load(allow_fetch=False)
+        except Exception:
+            _SD = False
+    return _SD or None
+
+
 def _compute(inp: RecoInput, config: dict | None, digest: tuple) -> WorkerResult:
     """한 입력을 계산한다(프로세스·인라인 공통). 미지원 챔피언은 [미지원] 한 줄."""
     from coach.reco import adapter, recommender
     t0 = time.perf_counter()
     try:
-        res = recommender.recommend_detailed(inp, recommender.RecoConfig.from_mapping(config))
+        res = recommender.recommend_detailed(inp, recommender.RecoConfig.from_mapping(config),
+                                             sd=_static_data())
         return WorkerResult(digest, res.recommendations, res.defense, res.seconds, res.sims,
                             res.partial, None, time.time())
     except adapter.UnsupportedChampion:

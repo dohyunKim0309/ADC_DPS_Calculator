@@ -47,11 +47,32 @@ def test_replay_with_fake_agent_death_briefing():
 
 
 def test_fight_detector_on_fixture():
+    """빠른 체력 하락은 교전, 죽어 있는 동안은 교전이 아니다(부활 대기 = 상점·브리핑 시간).
+
+    픽스처 스냅샷은 10초 간격이라(체력 하락 창 3초보다 넓음) 0.5초 간격 폴링을 흉내 낸 사본을 만든다.
+    """
+    import copy
     from coach.live.client import ReplaySource
     from coach.live.state import parse_allgamedata
+    snaps = [s.data for s in ReplaySource(str(FIX), speed=0)]
+    base = snaps[0]
     fd = FightDetector()
-    flags = [fd.update(parse_allgamedata(s.data)) for s in ReplaySource(str(FIX), speed=0)]
-    assert flags[0] is False and any(flags)
+
+    def at(t, hp_frac, dead=False):
+        d = copy.deepcopy(base)
+        cs = d["activePlayer"]["championStats"]
+        cs["currentHealth"] = cs["maxHealth"] * hp_frac
+        d["gameData"]["gameTime"] = t
+        if dead:
+            for p in d["allPlayers"]:
+                if p.get("riotId") == d["activePlayer"].get("riotId"):
+                    p["isDead"] = True
+        return parse_allgamedata(d)
+
+    t0 = base["gameData"]["gameTime"]
+    assert fd.update(at(t0, 1.0)) is False
+    assert fd.update(at(t0 + 0.5, 0.8)) is True          # 0.5초에 20% 하락
+    assert fd.update(at(t0 + 1.0, 0.0, dead=True)) is False  # 사망 → 교전 아님
 
 
 def test_main_cli_replay(capsys):

@@ -96,6 +96,12 @@ class FightDetector:
             self._hp.clear()
             self._until = -1.0
         me = state.me
+        mp0 = state.me_player()
+        if (mp0 is not None and mp0.is_dead) or (me is not None and me.max_health > 0 and me.current_health <= 0):
+            # 죽어 있는 동안은 교전이 아니다(부활 대기 = 상점·브리핑 시간). 체력 기록도 끊는다.
+            self._hp.clear()
+            self._until = -1.0
+            return False
         if me is not None and me.max_health > 0:
             self._hp.append((t, me.current_health, me.max_health))
             self._hp = [h for h in self._hp if t - h[0] <= self.window]
@@ -307,6 +313,9 @@ class CoachApp:
         self._resolver = None
         self._purchase_times: dict = {}
         self._reco_disabled = False
+        self._threat_summary = None      # (state) -> dict | None, 규칙 변수용(스로틀)
+        self._threat_at = -1e9
+        self._threat_vars: dict = {}
 
     # ── 구성 ──
     def build(self) -> list:
@@ -333,6 +342,7 @@ class CoachApp:
         self.reco_worker, reco_get, f = _probe_reco(self.cfg, self.sd, self.opts)
         F.append(f)
         threat_fn, threat_summ, f = _probe_threat(self.sd)
+        self._threat_summary = threat_summ
         F.append(f)
         F.append(fv)
         self.hub = CoachHub(timers=timers, spells=spells, rules=self.rules, reco_get=reco_get,
@@ -460,10 +470,11 @@ class CoachApp:
             self.speech.set_in_fight(in_fight)
         self.hub.flags["fight"] = in_fight
         vis = self.hub.vision() if self.vision_worker is not None else None
+        extra = self._rule_extra(state, vis)
         for sub in self.subscribers:
             try:
-                if sub is self.rules and isinstance(vis, dict):
-                    alerts = sub.on_state(state, extra=vis) or []
+                if sub is self.rules:
+                    alerts = sub.on_state(state, extra=extra) or []
                 else:
                     alerts = sub.on_state(state) or []
             except Exception as e:
@@ -489,6 +500,42 @@ class CoachApp:
                 self.print(f"[app] agent.on_state error: {e}")
         if not self.opts.threaded_speech:
             self.speech.speak_pending()
+
+    #: 킬각 요약(적 콤보 근사)을 다시 계산하는 최소 간격(게임 초). 산술만이라 가볍지만 매 폴은 낭비다.
+    THREAT_INTERVAL = 5.0
+
+    def _rule_extra(self, state, vis) -> dict:
+        """규칙 엔진에 넘길 extra 변수: vision(있으면) + reco 최신 결과 + 킬각 요약(스로틀).
+
+        각 제공자가 없거나 실패해도 해당 변수는 기본값(None/False)으로 남고 규칙은 거짓으로 평가된다.
+        """
+        extra: dict = dict(vis) if isinstance(vis, dict) else {}
+        try:
+            from coach.reco.variables import rule_variables
+            recs = []
+            if self.reco_worker is not None and not self._reco_disabled:
+                r = self.reco_worker.latest()
+                if r is not None and not getattr(r, "error", None):
+                    recs = list(r.recommendations or [])
+            gold = state.me.current_gold if state.me is not None else None
+            extra.update(rule_variables(recs, gold))
+        except Exception as e:
+            self.print(f"[app] reco 변수 오류: {type(e).__name__}: {e}")
+        if self._threat_summary is not None and state.me is not None:
+            t = float(state.game_time)
+            if t - self._threat_at >= self.THREAT_INTERVAL or t < self._threat_at:
+                self._threat_at = t
+                try:
+                    s = self._threat_summary(state) or {}
+                    self._threat_vars = {
+                        "most_dangerous_enemy": s.get("most_dangerous_enemy"),
+                        "enemy_combo_pct_max": s.get("enemy_combo_pct_max"),
+                        "enemy_danger_count": s.get("danger_count"),
+                    }
+                except Exception:
+                    self._threat_vars = {}
+            extra.update(self._threat_vars)
+        return extra
 
     def _feed_reco(self, state) -> None:
         """GameState → RecoInput(coach.reco.recommender.input_from_state) → 워커 submit(digest 같으면 무시).

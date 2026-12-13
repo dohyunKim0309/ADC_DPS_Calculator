@@ -703,7 +703,11 @@ def _make_rec(r, inp, cache, champ, targets, ctx, dps_now, gold_now, snap_now, t
     x = r["item"]
     pricer = ShopPricer(resolver.sd)
     opts = buy_now_options(inp, cache, x, dps_now, gold_now, cfg, pricer)
-    best = max(opts, key=lambda o: o["step_mdpg"]) if opts else None
+    # 지금 살 것 = 골드 안에서 **DPS 증가량(절대값) 최대**, 동률이면 싼 쪽.
+    # 상점에 들른 순간 남는 골드는 다음 귀환까지 가치를 내지 못하므로, 비율(step mDPG) 최대로 고르면
+    # 1850G 를 들고 단검 250G 만 사라는 식의 과소 지출이 나온다(통합 리플레이에서 발견, 2026-12-13).
+    # step_mdpg 는 표시·점수용으로 그대로 계산한다.
+    best = max(opts, key=lambda o: (round(o["dps"], 9), -o["pay"])) if opts else None
     if best is not None and best["step_mdpg"] <= 0:
         best = None
     tags = list(tags)

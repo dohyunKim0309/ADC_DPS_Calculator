@@ -63,6 +63,10 @@ EXTRA_VARIABLE_DEFAULTS = {
     "gold_to_next_item": None,          # reco: 다음 목표 완성템까지 필요한 골드
     "can_afford_component": False,      # reco: 추천 하위템을 지금 살 수 있음
     "can_complete_item": False,         # reco: 완성템을 지금 완성할 수 있음
+    "reco_target_name": None,           # reco: 1순위 목표 완성템 이름
+    "reco_buy_now_name": None,          # reco: 지금 살 것 이름
+    "reco_buy_now_cost": None,          # reco: 지금 살 것 상점 지불액
+    "reco_age": None,                   # reco: 추천 계산 후 경과 초
     "enemy_jungle_last_seen_zone": None,  # vision: 적 정글 마지막 목격 구역
     "enemy_jungle_last_seen_age": None,   # (구 이름, enemy_jungle_seen_ago 와 같은 값으로 채움)
     "enemy_jungle_last_seen_zone_ko": None,
@@ -81,6 +85,10 @@ EXTRA_VARIABLES = {
     "gold_to_next_item": "다음 목표 아이템까지 필요한 골드(reco)",
     "can_afford_component": "추천 하위템 구매 가능(reco)",
     "can_complete_item": "완성템 구매 가능(reco)",
+    "reco_target_name": "1순위 목표 완성템 이름(reco)",
+    "reco_buy_now_name": "지금 살 것 이름(reco)",
+    "reco_buy_now_cost": "지금 살 것 상점 지불액(reco)",
+    "reco_age": "추천 계산 후 경과 초(reco)",
     "enemy_jungle_last_seen_zone": "적 정글 마지막 목격 구역 코드(vision)",
     "enemy_jungle_last_seen_zone_ko": "적 정글 마지막 목격 구역 한국어 이름(vision)",
     "enemy_jungle_seen_ago": "적 정글 마지막 목격 후 초(vision)",
