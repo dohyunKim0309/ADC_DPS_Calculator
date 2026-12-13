@@ -32,7 +32,8 @@
   산출물은 git 제외이고, 배포는 Artifact 로 **기존 URL 에 publish**(새로 만들지 말 것).
   데이터는 `target_archetypes` 표를 그대로 읽으므로 시뮬과 리포트가 갈라지지 않는다.
   가독성·레이아웃 수정은 **템플릿 파일**에서 한다(데이터가 안 섞여 diff 가 읽힌다).
-- **실시간 원딜 코치(`coach/`)**: `python -m coach --live`(게임 중, Windows) / `--replay <jsonl.gz> --speed 0 --no-llm --text-only`
+- **실시간 원딜 코치(`coach/`)**: `python -m coach --live`(게임 중, Windows·macOS — mac 설치·권한은 `docs/coach/README.md` §2-1)
+  / `python -m coach.vision.capture`(캡처 진단: 권한·Retina 배율·창 목록·game.cfg 위치) / `--replay <jsonl.gz> --speed 0 --no-llm --text-only`
   (녹화 재생). 의존성은 `requirements-coach.txt`. 테스트 `python -m pytest tests/coach -q`(게임·네트워크 없이 동작).
   사용 안내 `docs/coach/README.md`, 모듈 계약 정본 `docs/coach/DESIGN.md`, 조사 근거 `docs/coach/research.md`.
   §실시간 코치 참조.
@@ -76,7 +77,7 @@ results/{ashe,yunara}/ ─ 결과 PNG(생성물, git 제외)    reports/ ─ exp
 coach/ ─ 실시간 원딜 코치(adc_sim 을 읽기 전용으로 재사용; adc_sim 쪽은 coach 를 import 하지 않음)
   data/ (DDragon/CDragon 정적 데이터 + 커밋된 정규화 스냅샷) · live/ (Live Client 상태·타이머·주문·규칙)
   reco/ (라이브 상태용 시뮬 어댑터 + 하위템 단위 추천) · threat/ (킬각) · vision/ (미니맵, [Experimental])
-  agent/ (Claude 도구 루프) · io/ (음성·명령) · app.py · config/*.yaml (설정·규칙·패치 타이밍)
+  agent/ (Claude 도구 루프) · io/ (음성·명령·핫키 — Windows/macOS) · app.py · config/*.yaml (설정·규칙·패치 타이밍)
 experiments/ ─ 비패키지 스크래치(옛 테스트)   Archive/ ─ 수동 보관용   docs/ ─ superpowers 스펙·플랜 문서
 _to_delete/ ─ 교체돼 쓰이지 않는 코드 보관(어디서도 import 안 함; 지우기 전 근거를 남기는 용도)
 ```
@@ -327,6 +328,11 @@ _to_delete/ ─ 교체돼 쓰이지 않는 코드 보관(어디서도 import 안
 ### 실시간 코치 (`coach/`) [2026-12-13 신설]
 - **경계(사용자 합의)**: 화면에 보이는 정보 + 공식 Live Client Data API 만. 메모리 읽기·입력 자동화 금지.
   Riot 서드파티 정책상 제재 위험은 사용자가 감수.
+- **플랫폼**: Windows·macOS(사용자 실사용 환경은 맥북). 플랫폼별 부분은 `io/speech.py`(Windows pyttsx3 / mac `say`,
+  `voice.tts_engine: auto`), `io/input.py`(Windows `keyboard` / mac `pynput`, 기본 핫키 `voice.hotkey: auto` = Windows
+  ctrl+alt+space, mac ctrl+shift+space — mac 은 ⌃Space·⌃⌥Space 가 한/영 전환), `vision/capture.py`(Windows dxcam/mss /
+  mac Quartz+mss). 캡처 좌표·ROI 는 **캡처 프레임 픽셀**(Retina 배율 반영) 규약. mac 창 이름·game.cfg 경로·권한 동작은
+  [Hypothesis](실기 미확인). 테스트 `tests/coach/test_platform_mac.py`(가짜 모듈로 Linux 에서 동작).
 - **adc_sim 은 읽기 전용**. `coach/reco/adapter.py` 가 챔피언 서브클래스·아이템·`Target` 을 직접 만들어
   `engine.run_simulation(K=2)` 를 부른다(챔피언 sim 의 `simulate_*_core_path` 는 레벨·타깃·룬이 고정이라 못 씀).
   어댑터는 `simulate_yunara_core_path`/`simulate_kaisa_core_path` 와 비트 단위로 같은 DPS 를 낸다(골든 테스트).

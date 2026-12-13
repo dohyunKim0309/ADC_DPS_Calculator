@@ -1,4 +1,4 @@
-"""발화 큐 + 출력 싱크(콘솔 / TTS).
+"""발화 큐 + 출력 싱크(콘솔 / TTS: Windows pyttsx3, macOS ``say``).
 
 DESIGN §2 의 ``Alert`` 를 받아 말할 순서를 정한다.
 
@@ -20,6 +20,9 @@ from __future__ import annotations
 
 import heapq
 import itertools
+import re
+import shutil
+import subprocess
 import sys
 import threading
 from dataclasses import replace
@@ -123,13 +126,153 @@ class TTSSink:
                 pass
 
 
+class SaySink:
+    """macOS 내장 ``say`` 명령 음성 싱크(의존성 없음). 콘솔에도 같은 문장을 찍는다.
+
+    한 번에 한 문장: ``say`` 하위 프로세스를 띄우고 끝날 때까지 기다린다(발화 큐 워커 스레드에서
+    호출되므로 메인 루프는 막히지 않는다). ``stop()`` 은 진행 중인 프로세스를 끝내 priority 0 끼어들기를
+    지원한다. 목소리가 설치돼 있지 않아 ``say`` 가 실패하면 한 번 기본 목소리로 다시 말하고 이후 목소리
+    지정을 끈다. ``say`` 실행 자체가 안 되면 콘솔만 쓴다.
+
+    Parameters
+    ----------
+    voice : ``say -v`` 목소리 이름(예 "Yuna" = 한국어 여성). None/"" 이면 시스템 기본 목소리.
+    rate : ``say -r`` 분당 단어 수(None 이면 기본, 보통 175~200).
+    popen : 테스트 주입용 ``subprocess.Popen`` 대체.
+    """
+
+    name = "say"
+
+    def __init__(self, voice: Optional[str] = "Yuna", rate: Optional[int] = None,
+                 console: Optional[ConsoleSink] = None, popen: Optional[Callable] = None):
+        self.voice = voice or None
+        self.rate = rate
+        self.console = console or ConsoleSink()
+        self._popen = popen or subprocess.Popen
+        self._proc = None
+        self._lock = threading.Lock()
+        self._stopped = False
+        self._broken = False
+
+    @staticmethod
+    def available(which: Optional[Callable[[str], Optional[str]]] = None) -> tuple[bool, str]:
+        """macOS 이고 ``say`` 가 PATH 에 있으면 (True, 경로). which 는 테스트 주입용(기본 shutil.which)."""
+        which = which or shutil.which
+        if sys.platform != "darwin":
+            return False, f"say 는 macOS 전용(platform={sys.platform})"
+        path = which("say")
+        return (True, path) if path else (False, "say 명령 없음")
+
+    @staticmethod
+    def voices(run: Optional[Callable] = None) -> list[tuple[str, str]]:
+        """설치된 목소리 [(이름, 로캘)] — ``say -v '?'`` 출력 파싱. 실패하면 []. run 은 테스트 주입용."""
+        run = run or subprocess.run
+        try:
+            out = run(["say", "-v", "?"], capture_output=True, text=True, timeout=5).stdout or ""
+        except Exception:
+            return []
+        return parse_say_voices(out)
+
+    def command(self, text: str, voice: Optional[str] = "__self__") -> list[str]:
+        """``say`` 인자 리스트. 문장이 '-' 로 시작하면 옵션으로 읽히지 않게 앞에 공백을 붙인다."""
+        v = self.voice if voice == "__self__" else voice
+        cmd = ["say"]
+        if v:
+            cmd += ["-v", v]
+        if self.rate:
+            cmd += ["-r", str(int(self.rate))]
+        cmd.append(" " + text if text.startswith("-") else text)
+        return cmd
+
+    def _run(self, cmd: list[str]) -> Optional[int]:
+        """프로세스를 띄우고 끝날 때까지 기다린다. stop() 으로 끊겼으면 None."""
+        with self._lock:
+            if self._proc is not None and self._proc.poll() is None:
+                self._proc.terminate()     # 혹시 남은 이전 발화(정상 경로에선 없음)
+            self._stopped = False
+            self._proc = self._popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            proc = self._proc
+        rc = proc.wait()
+        with self._lock:
+            stopped = self._stopped
+            if self._proc is proc:
+                self._proc = None
+        return None if stopped else rc
+
+    def say(self, text: str, alert=None) -> None:
+        """콘솔에 찍고 ``say`` 로 읽는다(블로킹 — 발화 큐 워커에서 호출)."""
+        self.console.say(text, alert)
+        if self._broken:
+            return
+        try:
+            rc = self._run(self.command(text))
+            if rc not in (None, 0) and self.voice:
+                self.console.say(f"(목소리 '{self.voice}' 로 말하기 실패 → 기본 목소리 사용. "
+                                 "`say -v '?' | grep ko` 로 한국어 목소리를 확인하세요)")
+                self.voice = None
+                self._run(self.command(text))
+        except Exception as e:
+            self._broken = True
+            self.console.say(f"(say 실행 실패 → 콘솔만 사용: {type(e).__name__})")
+
+    def stop(self) -> None:
+        """진행 중인 발화를 끊는다(say 프로세스 종료)."""
+        with self._lock:
+            proc = self._proc
+            if proc is not None and proc.poll() is None:
+                self._stopped = True
+                try:
+                    proc.terminate()
+                except Exception:
+                    pass
+
+
+_SAY_VOICE_RE = re.compile(r"^(?P<name>.+?)\s+(?P<loc>[a-z]{2,3}_[A-Za-z0-9]{2,4})\s+#")
+
+
+def parse_say_voices(text: str) -> list[tuple[str, str]]:
+    """``say -v '?'`` 출력 → [(이름, 로캘)]. 예: "Yuna  ko_KR  # 안녕하세요…" → ("Yuna", "ko_KR")."""
+    out = []
+    for line in text.splitlines():
+        m = _SAY_VOICE_RE.match(line.strip())
+        if m:
+            out.append((m.group("name").strip(), m.group("loc")))
+    return out
+
+
+def pick_say_voice(wanted: Optional[str], voices: list[tuple[str, str]]) -> tuple[Optional[str], str]:
+    """원하는 목소리가 있으면 그것, 없으면 첫 한국어(ko_*) 목소리, 그것도 없으면 None(기본 목소리).
+
+    목소리 목록을 못 얻었으면(빈 리스트) 원하는 이름을 그대로 쓴다(실패 시 SaySink 가 기본으로 내려감).
+    Returns (목소리 이름 또는 None, 자기 점검용 설명).
+    """
+    if not voices:
+        return wanted, (f"{wanted}(목록 확인 불가)" if wanted else "기본 목소리")
+    names = {n.lower(): n for n, _ in voices}
+    if wanted and wanted.lower() in names:
+        return names[wanted.lower()], names[wanted.lower()]
+    ko = [n for n, loc in voices if loc.lower().startswith("ko")]
+    if ko:
+        return ko[0], f"{ko[0]}({wanted} 없음)" if wanted else ko[0]
+    return None, "한국어 목소리 없음 → 기본 목소리(시스템 설정 → 손쉬운 사용 → 읽기 및 말하기에서 추가)"
+
+
+def default_tts_engine(platform: Optional[str] = None) -> str:
+    """tts_engine "auto" 의 실제 엔진: macOS → "say", 그 외 → "pyttsx3"(기존 동작)."""
+    return "say" if (platform or sys.platform) == "darwin" else "pyttsx3"
+
+
 def make_sink(text_only: bool = False, tts_cfg: dict | None = None,
               print_fn: Callable[[str], None] | None = None):
     """설정에 맞는 싱크를 만든다.
 
+    tts_cfg 키: enabled(bool), engine("auto"|"say"|"pyttsx3"|"console"), voice(say 목소리 이름 /
+    pyttsx3 부분 일치 힌트), rate(말 속도), voice_hint(pyttsx3 전용, 기본 "ko").
+    "auto" 는 macOS 에서 say, Windows(그 외)에서 pyttsx3.
+
     Returns
     -------
-    (sink, reason) — reason 은 자기 점검 출력용 한 줄("TTS: pyttsx3" / "콘솔: --text-only" …).
+    (sink, reason) — reason 은 자기 점검 출력용 한 줄("TTS(pyttsx3)" / "TTS(say -v Yuna)" / "콘솔: --text-only" …).
     """
     console = ConsoleSink(print_fn)
     if text_only:
@@ -137,10 +280,23 @@ def make_sink(text_only: bool = False, tts_cfg: dict | None = None,
     tts_cfg = tts_cfg or {}
     if not tts_cfg.get("enabled", True):
         return console, "콘솔(설정 io.tts.enabled=false)"
+    engine = str(tts_cfg.get("engine") or "auto").lower()
+    if engine == "console":
+        return console, "콘솔(설정 voice.tts_engine=console)"
+    if engine == "auto":
+        engine = default_tts_engine()
+    if engine == "say":
+        ok, why = SaySink.available()
+        if not ok:
+            return console, f"콘솔({why})"
+        voice, vwhy = pick_say_voice(tts_cfg.get("voice") or "Yuna", SaySink.voices())
+        return SaySink(voice=voice, rate=tts_cfg.get("rate"), console=console), f"TTS(say, 목소리 {vwhy})"
+    if engine != "pyttsx3":
+        return console, f"콘솔(알 수 없는 voice.tts_engine={engine!r})"
     ok, why = TTSSink.available()
     if not ok:
         return console, f"콘솔({why})"
-    return TTSSink(rate=tts_cfg.get("rate", 190), voice_hint=tts_cfg.get("voice_hint", "ko"),
+    return TTSSink(rate=tts_cfg.get("rate", 190), voice_hint=tts_cfg.get("voice_hint") or tts_cfg.get("voice") or "ko",
                    console=console), "TTS(pyttsx3)"
 
 

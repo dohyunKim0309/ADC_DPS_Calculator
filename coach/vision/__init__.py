@@ -10,7 +10,7 @@
 - ``coords``   : 미니맵 픽셀 ↔ 협곡 맵 좌표(0~14870) 변환
 - ``config``   : 팀 링 색(HSV)·아이콘 크기 비율 등 조정 가능한 파라미터
 - ``assets``   : 미니맵 배경·챔피언 원형 아이콘 다운로드/캐시 + 템플릿 생성
-- ``capture``  : Windows 화면 캡처(dxcam/mss), 게임 창·미니맵 ROI, 보정 루틴
+- ``capture``  : 화면 캡처(Windows: dxcam/mss, macOS: Quartz+mss), 게임 창·미니맵 ROI, 보정 루틴
 - ``minimap``  : 검출기(링 색 매치드 필터 → 팀별 템플릿 매칭 → 최적 할당)
 - ``zones``    : 맵 좌표 → 구역 이름(아군/적 기준, 한국어 라벨)
 - ``tracker``  : 시간축 추적, 규칙 변수, Alert 형태 dict

@@ -1,4 +1,4 @@
-"""입력: 콘솔 텍스트 스레드 + 푸시투토크 핫키(`keyboard`) + 선택적 한국어 STT(`faster-whisper`).
+"""입력: 콘솔 텍스트 스레드 + 푸시투토크 핫키(Windows `keyboard` / macOS `pynput`) + 선택적 한국어 STT(`faster-whisper`).
 
 모두 선택적이다. 의존 패키지가 없으면 ``available()`` 이 (False, 사유)를 돌려주고 앱은 콘솔 입력만 쓴다.
 
@@ -6,6 +6,11 @@
 · PushToTalk: ``keyboard`` 전역 핫키. 누르고 있는 동안 녹음(``sounddevice``), 떼면 STT → ``on_text(text)``.
   STT 가 없으면 핫키를 "질문 입력 프롬프트 열기" 대신 **브리핑 요청**으로 쓴다(``on_press_no_stt``).
   [Experimental] 게임 소리와 섞이면 정확도가 낮다(DESIGN §6). Windows 에서 `keyboard` 는 관리자 권한이 필요할 수 있다.
+  macOS 는 `keyboard` 가 root 를 요구하므로 `pynput`(`PynputHotkeys`)을 쓴다 — 실행한 앱(터미널 등)에
+  **손쉬운 사용**(+ 최근 macOS 는 **입력 모니터링**) 권한이 있어야 키 이벤트가 들어온다.
+  마이크 녹음(sounddevice)은 처음 녹음할 때 macOS 가 마이크 권한을 묻는다.
+· 기본 핫키(voice.hotkey: "auto"): Windows ``ctrl+alt+space``, macOS ``ctrl+shift+space`` —
+  macOS 는 ⌃Space / ⌃⌥Space 가 기본 "입력 소스(한/영) 전환" 단축키라 겹치지 않게 바꿨다.
 · approve 핫키(선택): 누르면 ``on_approve()`` — 사용자 확인 경로(규칙 변경 적용).
 """
 from __future__ import annotations
@@ -13,6 +18,170 @@ from __future__ import annotations
 import sys
 import threading
 from typing import Callable, Optional
+
+DEFAULT_HOTKEYS = {"win32": "ctrl+alt+space", "darwin": "ctrl+shift+space"}
+ACCESSIBILITY_HELP = (
+    "macOS 전역 핫키에는 권한이 필요합니다. 시스템 설정 → 개인정보 보호 및 보안 → 손쉬운 사용(그리고 입력 모니터링)에서 "
+    "코치를 실행한 앱(터미널, iTerm, PyCharm 등)을 켠 뒤 그 앱을 다시 실행하세요."
+)
+MIC_HELP_MAC = "시스템 설정 → 개인정보 보호 및 보안 → 마이크에서 코치를 실행한 앱을 켜세요."
+
+
+def resolve_hotkey(value, platform: Optional[str] = None) -> str:
+    """설정 값 → 실제 핫키 문자열. "auto" 는 플랫폼 기본(`DEFAULT_HOTKEYS`), None/"" 은 비활성("")."""
+    v = str(value or "").strip()
+    if v.lower() == "auto":
+        return DEFAULT_HOTKEYS.get(platform or sys.platform, DEFAULT_HOTKEYS["win32"])
+    return v
+
+
+# pynput 특수 키 이름(keyboard 패키지 표기 → pynput HotKey.parse 표기)
+_PYNPUT_NAMES = {
+    "ctrl": "<ctrl>", "control": "<ctrl>", "alt": "<alt>", "option": "<alt>", "opt": "<alt>",
+    "shift": "<shift>", "cmd": "<cmd>", "command": "<cmd>", "win": "<cmd>", "super": "<cmd>",
+    "space": "<space>", "enter": "<enter>", "return": "<enter>", "tab": "<tab>", "esc": "<esc>",
+    "escape": "<esc>", "backspace": "<backspace>", "up": "<up>", "down": "<down>", "left": "<left>",
+    "right": "<right>", **{f"f{i}": f"<f{i}>" for i in range(1, 21)},
+}
+# macOS ANSI 가상 키코드. ⌥(alt) 를 누르면 문자가 바뀌므로(⌥V → '√') 글자 키는 문자 대신 키코드로 맞춘다.
+MAC_VK = {
+    "a": 0, "s": 1, "d": 2, "f": 3, "h": 4, "g": 5, "z": 6, "x": 7, "c": 8, "v": 9, "b": 11, "q": 12,
+    "w": 13, "e": 14, "r": 15, "y": 16, "t": 17, "1": 18, "2": 19, "3": 20, "4": 21, "6": 22, "5": 23,
+    "9": 25, "7": 26, "8": 28, "0": 29, "o": 31, "u": 32, "i": 34, "p": 35, "l": 37, "j": 38, "k": 40,
+    "n": 45, "m": 46,
+}
+_MAC_VK_CODES = frozenset(MAC_VK.values())
+
+
+def to_pynput_combo(hotkey: str, platform: Optional[str] = None) -> str:
+    """"ctrl+alt+space" → "<ctrl>+<alt>+<space>"(pynput `HotKey.parse` 형식).
+
+    macOS 에서는 글자·숫자 키를 가상 키코드 표기 ``<vk>`` 로 바꾼다(예 "ctrl+alt+v" → "<ctrl>+<alt>+<9>") —
+    ⌥ 를 누른 채면 이벤트 문자가 바뀌어(⌥V → '√') 문자 비교가 실패하기 때문이다. 그 외 플랫폼은 글자 그대로.
+    """
+    mac = (platform or sys.platform) == "darwin"
+    out = []
+    for p in (x.strip().lower() for x in hotkey.split("+")):
+        if not p:
+            continue
+        if p in _PYNPUT_NAMES:
+            out.append(_PYNPUT_NAMES[p])
+        elif mac and p in MAC_VK:
+            out.append(f"<{MAC_VK[p]}>")
+        else:
+            out.append(p)
+    return "+".join(out)
+
+
+def pynput_keys(hotkey: str, kb, platform: Optional[str] = None) -> list:
+    """핫키 문자열 → pynput 키 객체 리스트(`kb.HotKey.parse`)."""
+    return kb.HotKey.parse(to_pynput_combo(hotkey, platform))
+
+
+def mac_accessibility_trusted() -> Optional[bool]:
+    """macOS 손쉬운 사용 권한(`AXIsProcessTrusted`). 확인할 수 없으면 None."""
+    try:
+        import HIServices  # type: ignore  # pyobjc-framework-ApplicationServices(pynput 의존성)
+        return bool(HIServices.AXIsProcessTrusted())
+    except Exception:
+        return None
+
+
+class PynputHotkeys:
+    """`keyboard` 모듈의 일부 API(add_hotkey / on_release_key / remove_hotkey)를 pynput 으로 흉내 낸다.
+
+    pynput 리스너 하나(데몬 스레드)가 모든 핫키를 처리한다. 첫 등록 때 리스너를 띄운다.
+    콜백은 리스너 스레드에서 불리므로 오래 걸리는 일은 하지 말 것(PushToTalk 는 STT 를 별도 스레드로 돌린다).
+
+    Parameters
+    ----------
+    kb : ``pynput.keyboard`` 모듈(테스트에서는 가짜 모듈 주입).
+    """
+
+    def __init__(self, kb, platform: Optional[str] = None):
+        self.kb = kb
+        self.platform = platform or sys.platform
+        self._hotkeys: dict = {}        # handle → HotKey
+        self._releases: dict = {}       # handle → (key, callback)
+        self._next = 0
+        self._listener = None
+        self._lock = threading.Lock()
+
+    def _handle(self) -> int:
+        self._next += 1
+        return self._next
+
+    def _ensure_listener(self) -> None:
+        if self._listener is None:
+            self._listener = self.kb.Listener(on_press=self._on_press, on_release=self._on_release)
+            self._listener.start()
+
+    def _canonical(self, key):
+        """리스너 canonical 형태. macOS 글자 키는 문자 대신 가상 키코드(`KeyCode.from_vk`)로 맞춘다."""
+        if self.platform == "darwin" and getattr(key, "char", None) is not None \
+                and getattr(key, "vk", None) in _MAC_VK_CODES:
+            return self.kb.KeyCode.from_vk(key.vk)
+        lst = self._listener
+        try:
+            return lst.canonical(key) if lst is not None else key
+        except Exception:
+            return key
+
+    def add_hotkey(self, hotkey: str, callback: Callable[[], None], trigger_on_release: bool = False) -> int:
+        """조합이 모두 눌리는 순간 callback. 핸들 반환. (trigger_on_release 는 호환용 — 누를 때만 지원)"""
+        hk = self.kb.HotKey(pynput_keys(hotkey, self.kb, self.platform), callback)
+        with self._lock:
+            h = self._handle()
+            self._hotkeys[h] = hk
+        self._ensure_listener()
+        return h
+
+    def on_release_key(self, key: str, callback: Callable) -> int:
+        """키 하나를 뗄 때 callback(evt). 핸들 반환."""
+        k = pynput_keys(key, self.kb, self.platform)[0]
+        with self._lock:
+            h = self._handle()
+            self._releases[h] = (k, callback)
+        self._ensure_listener()
+        return h
+
+    def remove_hotkey(self, handle) -> None:
+        """핫키/떼기 콜백 해제. 남은 것이 없으면 리스너를 멈춘다."""
+        with self._lock:
+            self._hotkeys.pop(handle, None)
+            self._releases.pop(handle, None)
+            empty = not self._hotkeys and not self._releases
+        if empty:
+            self.stop()
+
+    unhook = remove_hotkey
+
+    def stop(self) -> None:
+        """리스너 정지."""
+        lst, self._listener = self._listener, None
+        if lst is not None:
+            try:
+                lst.stop()
+            except Exception:
+                pass
+
+    def _on_press(self, key) -> None:
+        k = self._canonical(key)
+        with self._lock:
+            hks = list(self._hotkeys.values())
+        for hk in hks:
+            hk.press(k)
+
+    def _on_release(self, key) -> None:
+        k = self._canonical(key)
+        with self._lock:
+            hks = list(self._hotkeys.values())
+            rels = list(self._releases.values())
+        for hk in hks:
+            hk.release(k)
+        for target, cb in rels:
+            if k == target:
+                cb(key)
 
 
 class ConsoleInput:
@@ -119,7 +288,7 @@ class PushToTalk:
 
     Parameters
     ----------
-    hotkey : 예 "ctrl+alt+space"(설정 voice.hotkey). 빈 문자열이면 비활성.
+    hotkey : 예 "ctrl+alt+space"(설정 voice.hotkey, "auto" 면 `resolve_hotkey` 로 플랫폼 기본). 빈 문자열이면 비활성.
     on_text : STT 결과 텍스트 콜백(질문으로 라우팅).
     on_press_no_stt : STT 가 없을 때 핫키를 누르면 부를 콜백(예: 상점 브리핑 요청).
     approve_hotkey : 승인 핫키(빈 문자열이면 없음).
@@ -132,10 +301,10 @@ class PushToTalk:
                  approve_hotkey: str = "", on_approve: Optional[Callable[[], None]] = None,
                  use_stt: bool = False, stt: Optional[STT] = None,
                  log: Callable[[str], None] = lambda m: print(m, flush=True)):
-        self.hotkey = hotkey
+        self.hotkey = resolve_hotkey(hotkey)
         self.on_text = on_text
         self.on_press_no_stt = on_press_no_stt
-        self.approve_hotkey = approve_hotkey
+        self.approve_hotkey = resolve_hotkey(approve_hotkey)
         self.on_approve = on_approve
         self.use_stt = use_stt
         self.stt = stt
@@ -143,22 +312,40 @@ class PushToTalk:
         self._rec = None
         self._handles: list = []
         self._recording = False
+        self._kb = None
 
     @staticmethod
     def available() -> tuple[bool, str]:
-        """keyboard 패키지 사용 가능 여부."""
+        """핫키 백엔드 사용 가능 여부: macOS 는 pynput, 그 외는 keyboard 패키지."""
+        if sys.platform == "darwin":
+            try:
+                import pynput.keyboard  # noqa: F401
+            except Exception as e:
+                return False, f"pynput 없음({type(e).__name__}) — `pip install pynput`"
+            return True, "pynput"
         try:
             import keyboard  # noqa: F401
         except Exception as e:
             return False, f"keyboard 없음({type(e).__name__}) — `pip install keyboard`"
         return True, "keyboard"
 
+    @staticmethod
+    def _backend():
+        """keyboard 호환 객체: macOS → PynputHotkeys(pynput.keyboard), 그 외 → keyboard 모듈."""
+        if sys.platform == "darwin":
+            from pynput import keyboard as kb
+            return PynputHotkeys(kb)
+        import keyboard
+        return keyboard
+
     def start(self) -> tuple[bool, str]:
-        """핫키 등록. (성공, 사유)."""
+        """핫키 등록. (성공, 사유). macOS 에서 손쉬운 사용 권한이 확실히 없으면 등록하지 않고 안내를 돌려준다."""
         ok, why = self.available()
         if not ok:
             return False, why
-        import keyboard
+        if sys.platform == "darwin" and mac_accessibility_trusted() is False:
+            return False, "손쉬운 사용 권한 없음 — " + ACCESSIBILITY_HELP
+        keyboard = self._kb = self._backend()
         stt_ok = False
         if self.use_stt:
             stt_ok, stt_why = STT.available()
@@ -178,7 +365,8 @@ class PushToTalk:
             if self.approve_hotkey and self.on_approve is not None:
                 self._handles.append(keyboard.add_hotkey(self.approve_hotkey, self.on_approve))
         except Exception as e:  # 권한 부족 등
-            return False, f"핫키 등록 실패({type(e).__name__}: {e}) — 관리자 권한으로 실행해 보세요"
+            hint = ACCESSIBILITY_HELP if sys.platform == "darwin" else "관리자 권한으로 실행해 보세요"
+            return False, f"핫키 등록 실패({type(e).__name__}: {e}) — {hint}"
         mode = "STT" if stt_ok else "브리핑 요청"
         return True, f"핫키 {self.hotkey}({mode})" + (f", 승인 {self.approve_hotkey}" if self.approve_hotkey else "")
 
@@ -189,7 +377,8 @@ class PushToTalk:
             self._rec.start()
             self._recording = True
         except Exception as e:
-            self.log(f"[input] 녹음 시작 실패: {e}")
+            hint = f" — {MIC_HELP_MAC}" if sys.platform == "darwin" else ""
+            self.log(f"[input] 녹음 시작 실패: {e}{hint}")
 
     def _release(self, _evt=None) -> None:
         if not self._recording:
@@ -215,7 +404,7 @@ class PushToTalk:
         if not self._handles:
             return
         try:
-            import keyboard
+            keyboard = self._kb if self._kb is not None else self._backend()
             for h in self._handles:
                 try:
                     keyboard.remove_hotkey(h)
