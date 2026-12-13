@@ -1,5 +1,7 @@
 # adc_sim 스킬 상수 vs CDragon 16.24 대조표
 
+> **적용 상태(2026-12-13)**: 사용자 승인으로 이 표에서 "현재 시뮬 결과에 영향 있음"으로 판정한 항목은 `adc_sim` 에 반영했다(커밋 f5355c5). 아래 "adc_sim 값" 열은 **반영 전** 값이다. 반영하지 않은 것은 시뮬 무영향 항목(하위템 카탈로그, 판금 장화 방어력 등)과 비교 불가 항목뿐이다.
+
 - 작성: 2026-12-13 (threat 담당 G). 읽기 전용 대조이며, `adc_sim/` 은 수정하지 않았다.
 - adc_sim 값은 `adc_sim/champion.py` 에 실제로 쓰인 상수다(줄 번호는 작성 시점 기준).
 - CDragon 값은 `raw.communitydragon.org/latest`(content `16.24.8469498`) 챔피언 bin 의 `mSpell.DataValues` / `mSpellCalculations` / `mEffectAmount` / `mana` / `cooldownTime` 에서 읽었다.

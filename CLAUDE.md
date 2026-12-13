@@ -109,9 +109,9 @@ _to_delete/ ─ 교체돼 쓰이지 않는 코드 보관(어디서도 import 안
 - 챔프별 `base_mana/mana_growth/base_mp5/mp5_growth/mana_cost{skill}`는 각 서브클래스(`champion.py`, DDragon 16.13.1 교차검증). 캐스트형(KaiSa/Corki/Ezreal/CogMaw/Jinx)=`mana_cost` 게이트, 버프형(Ashe/Yunara)=`activate_q` 게이트.
 
 ### Cog'Maw (`champion.py` CogMaw + `simulations/cogmaw.py`) [수치 4소스 교차검증·가설은 spec 참조]
-- **W 바이오아케인**(쿨관리 버프 8s/17s/마나40): 활성 중 평타가 **대상 최대체력 `[3,3.75,4.5,5.25,6]%` + 0.00015·AP 마법 온힛**(`get_champion_onhit`→구인수 2배·증폭·Shadowflame 적용). **Q 패시브**=공속 상수, **Q 액티브**=마법넛지+방/마저 %셔레드(Corki E식), **E**=마법넛지, **R**=`(base+0.75추가AD+apMin·AP)×잃은체력배율`(≤40%HP ×2) + 마나램프(40→400)로 자연 스로틀. ad_growth=3.11.
+- **W 바이오아케인**(쿨관리 버프 8s/17s/마나40): 활성 중 평타가 **대상 최대체력 `[3,3.75,4.5,5.25,6]%` + 0.00015·AP 마법 온힛**(`get_champion_onhit`→구인수 2배·증폭·Shadowflame 적용). **Q 패시브**=공속 상수, **Q 액티브**=마법넛지+방/마저 %셔레드(Corki E식), **E**=마법넛지, **R**=`(base+0.75추가AD+apMin·AP)×잃은체력배율`(≤40%HP ×2) + 마나램프(40→400)로 자연 스로틀. ad_growth=3.1(16.24, 옛 3.11).
 - **전용 sim**: kaisa.py 미러(4코어 전수→`rel_dpg`(설정 파생 가중)). 컨트롤 `guinsoo-navori-terminus-wit`(실전 메타 빌드 — RelDPG를 '메타 대비'로 측정; 풀에 존재해야 함). 풀=온힛+AP(guinsoo/kraken/nashor/terminus/bot/rfc/pd/ie/yuntal/statikk/storm + 4코어 rabadon/shadowflame; **shadowflame은 1~4코어 전부**, **void 2~4코어**, **황혼과 새벽(`dawn`)·나보리(`navori`)·마법사의최후(`wit`)·**C44(`c44`)** 1~4코어 전부**; c44는 26.13 버프(확대: 500거리부터 최대 10% 증폭, `items.py` 반영) 편입). 후보 풀은 `COGMAW_CORE_CANDIDATES` 상수로 중앙화(top1·`__main__` 공유). 랭킹 표 뒤에 **패키지 A/B(도란검+광전사+핏빛길 vs 도란활+피흡신발+민첩함) RelDPG 비교표**(상위 10+컨트롤)를 룬별로 출력. 크리 레퍼런스 `[CTRL2]`=c44-pd-ldr-ie(표시 전용, baseline 아님)도 표·A/B 비교에 항상 표시. **룬 2종 평가**: `__main__`이 `_run_cogmaw_ranking`을 **치명적속도(LethalTempo)·집중공격(PressTheAttack)** 두 keystone으로 각각 호출(룬별 표 2개; `simulate_cogmaw_core_path(keystone_cls=...)`, 보조룬 CutDown 고정). **power_compare 연동 완료**: top1=룬무관 최강(`get_cogmaw_powercompare_builds` — LT·PtA top1 중 절대 weighted-DPG 우위), basic=메타빌드(치속). skill-level 튜닝은 미완(todo).
-- **황혼과 새벽(`dawn`, 주문검)** [H-DAWN-1, 나무위키/LoL Wiki V26.09/CDragon id2510 교차검증]: 3100G·AP60/AS20%/AH20(체력300은 STAT_KEYS 미포함→DPS 미반영, 가격엔 포함). 스킬 시전 후 다음 평타에 **(기본AD75%+AP10%) 마법 버스트**(`DuskAndDawn.on_hit`, 1회 소비) + **온힛 효과 1회 추가**(`get_extra_onhit_applications`=가산 → 코그모 W 최대체력%·나셔 온힛 시너지). 쿨2s는 시전시각 기준(EssenceReaver와 동일), 회복은 DPS 모델 무시. Q/E/R/W 시전 모두 `cast_spell`→`on_spell_cast`로 arm. 테스트 `tests/test_dusk_dawn.py`.
+- **황혼과 새벽(`dawn`, 주문검)** [H-DAWN-1, 나무위키/LoL Wiki V26.09/CDragon id2510 교차검증]: 3100G·AP60/AS20%/AH20 + 체력300(16.24 갱신으로 `hp` 스탯에 보존 — 생존·EHP 지표 전용, DPS 무영향). 스킬 시전 후 다음 평타에 **(기본AD75%+AP10%) 마법 버스트**(`DuskAndDawn.on_hit`, 1회 소비) + **온힛 효과 1회 추가**(`get_extra_onhit_applications`=가산 → 코그모 W 최대체력%·나셔 온힛 시너지). 쿨2s는 시전시각 기준(EssenceReaver와 동일), 회복은 DPS 모델 무시. Q/E/R/W 시전 모두 `cast_spell`→`on_spell_cast`로 arm. 테스트 `tests/test_dusk_dawn.py`.
 - **나보리(`navori`) / 마법사의최후(`wit`)** [H-NAVORI-1, LoL Wiki/CDragon 교차검증]: **navori** 2650G·AS40%/치확25%(이속4% 미모델) — 패시브 **평타마다 기본스킬 Q/W/E 남은 쿨 ×0.85**(궁 R 제외, 치명타 무관). `on_hit` 이 아니라 **엔진 평타훅 `champion.on_basic_attack(time)`**(base=no-op, `CogMaw`만 적용)에서 **평타당 1회** — 구인수 proc_count 에 안 곱해지도록. **wit** 2800G·AS50%/MR45(보존,DPS무영향)/인내20%(미모델) — 온힛 **45 마법**(`WitsEnd.on_hit`, 구인수×2·dawn 가산 적용). 테스트 `tests/test_navori_witend.py`.
 - **순차 최적 빌드 탐색**(`simulations/cogmaw_sequential.py`, 파일럿): 매 코어 시점에서 다음
   아이템을 "미래 코어 파워의 γ-할인합(γ=0.8, 5코어 호라이즌)" 최대화로 선택하는 DP.
@@ -121,9 +121,9 @@ _to_delete/ ─ 교체돼 쓰이지 않는 코드 보관(어디서도 import 안
 
 ### Vayne (`champion.py` Vayne + `simulations/vayne.py`) [수치 3소스 교차검증·가설은 spec §9]
 - **물리 온힛/크리 하이퍼캐리**. 킷: 평타 + **W 은화살**(3번째 연속 타격마다 `max(floor, %최대체력)`
-  **고정(true)피해**; %maxHP 6/7/8/9/10, floor 50~110) + **Q 구르기**(다음 평타 **총AD** 75~115% 추가
-  물리·치명·평타리셋) + **R 결전**(고정 추가AD 35/50/65 + Q쿨감 30/40/50%, 지속 8/10/12s).
-  base AD 60(**+2.35**, DDragon raw=0 은 데이터버그 → bin+Wiki 채택), AS 0.658(ratio 0.658).
+  **고정(true)피해**; %maxHP 4/5.5/7/8.5/10, floor 40~100 — 16.24) + **Q 구르기**(다음 평타 **총AD** 85~125%
+  + 0.5 AP 추가 물리(AP 몫도 물리로 넣음 [Hypothesis])·평타리셋 — 16.24) + **R 결전**(고정 추가AD 35/50/65 + Q쿨감 30/40/50%, 지속 8/10/12s).
+  base AD 60(**+2.35**, DDragon raw=0 은 데이터버그 → bin+Wiki 채택), AS 0.658(ratio **0.67**, 성장 **2.8** — 16.24), 체력 580(+98).
 - **은화살 배치(핵심)** [H-VAYNE-W][H-VAYNE-W-GUI]: `get_one_hit_damage` 오버라이드에서 **proc 루프 바깥** `true_onhit`
   채널에 베인 전용 3타 카운터(`sb_stacks`)로 가산 — 스택은 **이번 평타의 총 온힛 적용 횟수만큼 소비**
   (베이스가 stash 한 `_last_onhit_applications`; 구인수 풀스택 후 3평마다 apps=2 → 팬텀히트가 스택 가속).
@@ -140,6 +140,12 @@ _to_delete/ ─ 교체돼 쓰이지 않는 코드 보관(어디서도 import 안
   재현되지 않는다(옛 +4.19% → 현 −0.48%, CutDown 있을 때 −0.49% 와 사실상 동일). 즉 "%증폭이 BotRK
   손실을 확대한다"는 옛 결론은 현행 엔진에서 근거를 잃었다. 원인 미규명 — 위 반작용 서술을 인용하기
   전에 재확인할 것. [Hypothesis]
+  ⚠️ **2026-12-13 16.24 갱신 후 재측정**: 위 "재현되지 않는다"가 다시 뒤집혔다. CutDown 있음 T3 **+3.03%**,
+  없음 **−0.47%** — 부호 반전이 되살아났지만 **2026-07-14 관측과 반대 방향**(이번엔 CutDown 이 있을 때 NEW>OLD).
+  16.24 변경을 하나씩 켜 본 결과 **Q 총AD 계수 75~115%→85~125% 하나**가 반전을 만든다(Q AP 항·공속·W·도란활은 무관).
+  CutDown 60% 체력 문턱 위/아래로 떨어지는 타격 배분이 바뀐 탓으로 추정 [Hypothesis]. 관계식은
+  `tests/test_vayne_silverbolts_botrk_interaction.py` 에 반영(T2 NEW<OLD, T3·T4 NEW>OLD). "%증폭이 BotRK 손실을
+  확대한다"는 여전히 근거 없음.
 - **Q/R 엔진 모델**: Q 는 스킬 이벤트(무직접피해)로 `q_empowered` arm + `q_reset_pending` +
   마나30 게이트. **베인 DPS 기본 설정은 첫 Q에서만 벽 평캔 `ANIM_CANCEL_CLIP=0.33s`를 1회 적용한다.
   이후 Q 쿨 완료 시 직전 평타가 0.1초 이내면 즉시 Q, 아니면 다음 일반 평타 직후 Q를 사용하며,
@@ -151,7 +157,7 @@ _to_delete/ ─ 교체돼 쓰이지 않는 코드 보관(어디서도 import 안
   저수준 오픈 필드는 가산형(`cast_delay_pending`) 순수 손실, 벽 상황과 DPS 기본 설정에서는 소멸(미반영).
   **강화 평타 Q 추가딜은 크리·C44 둘 다 미반영**([H-VAYNE-Q-1],
   사용자 확인 2026-07-14) — 평타 본체 `p_base` 는 크리 기대값·C44 증폭 포함이지만 Q 추가딜은
-  `total_ad × ratio × _last_damage_amp` 로 별도 가산(**대미지증가는 적용, 크리·C44 는 미적용 = 실 LoL 동작**).
+  `(total_ad × ratio + 0.5 × AP) × _last_damage_amp` 로 별도 가산(16.24 AP 항 추가)(**대미지증가는 적용, 크리·C44 는 미적용 = 실 LoL 동작**).
   온힛은 미증폭(강화평타도 온힛 1회). R 은 t=0 매뉴얼 시전(마나80): `bonus_ad += R_BONUS_AD`,
   Q쿨 `×(1-R_Q_CDR)`, 지속 만료 시 원복(짧은 버스트라 상시).
 - **전용 sim**: cogmaw.py 이중-키스톤(치속·집공) 미러. 온힛+크리 풀, 컨트롤 **`botrk-guinsoo-terminus-pd`**
@@ -243,7 +249,7 @@ _to_delete/ ─ 교체돼 쓰이지 않는 코드 보관(어디서도 import 안
   **5코어 그림자불꽃 3회·내셔 1회**가 들어온다(값싼 마지막 칸 효율). 1코어 DPG로
   ※ 퍼센트 차를 적을 때는 **분자 기준을 함께 적을 것** — 2026-09-16 교차검증에서
     C44 기준과 루난 기준을 섞어 적은 사례가 실제로 걸렸다(같은 비교인데 −32.5% / +48.0%).
-  라바돈 50.6 vs 구인수 80.3. 유나라의 평타당 AP 채널이 Q 온힛 `+0.10 AP` 하나뿐이라 구조적으로
+  라바돈 50.6 vs 구인수 80.3. 유나라의 평타당 AP 채널이 Q 온힛 AP 계수 하나뿐이라(16.24 에서 `+0.10 AP`→`+0.20 AP`, 기본 5~25→3~23) 구조적으로
   나오는 결과지만, **그 계수 자체가 나무위키 출처 `[Hypothesis]`(CDragon 미검증)** 이므로 결론의
   신뢰도는 계수 신뢰도를 못 넘는다. 풀에서 빼지는 않는다 — "AP 저가치"를 시뮬로 보이는 게 목적.
 - **신뢰도 주의**: 1코어 선택은 2위와 중앙 1.1%(최소 0.10%) 차라 가정 변화에 쉽게 뒤집힌다.
@@ -273,9 +279,9 @@ _to_delete/ ─ 교체돼 쓰이지 않는 코드 보관(어디서도 import 안
 
 ### Jinx (`champion.py` Jinx + `simulations/jinx.py`) [수치 3소스 교차검증 patch16.13·가설 태그]
 - **미니건 크리 평타 캐리 + W 넛지**. Q 스위쳐루=미니건(평타 최대 3스택 +130% 공속, 2.5s 감쇠)/로켓 토글 —
-  **단일 더미선 로켓 전략적 열세(미니건 스택 상실 + 20마나/발)라 미니건 고정**. base AD 59(**+3.25**, CDragon+Wiki+Meraki),
+  **단일 더미선 로켓 전략적 열세(미니건 스택 상실 + 20마나/발)라 미니건 고정**. base AD 59(**+3.0** — 16.24, 옛 3.25),
   AS 0.625(ratio 0.625, +1%/lvl — V26.01 너프). 마나 260(+50)/mp5 6.7(+1.0). 공속캡은 엔진 3.0(의도된 값 — 건드리지 말 것).
-- **W(Zap!) 엔진 스킬 넛지**(Ezreal 미러): 마나[40~60]+쿨[8~4] 게이트, **base[10~210] + 140% *추가*AD 순수 물리**
+- **W(Zap!) 엔진 스킬 넛지**(Ezreal 미러): 마나[45~65]+쿨[8~4] 게이트, **base[10~210] + 140% *총*AD 순수 물리**(16.24 bin `ADRatio` = 총 AD로 판독 [Hypothesis]; 옛 모델은 추가 AD)
   (크리·평타온힛 미적용 = `get_on_skill_hit_damage` 미오버라이드; manamune류 스킬훅만 base가 처리). `_cast_w`. 테스트 `tests/test_jinx.py`.
 - **Get Excited! 패시브 미모델(OFF, 사용자 합의)** — 처치 조건이라 더미 시뮬엔 안 뜸 + 타 챔프 조건부 스틸과 일관.
   → **Jinx 저평가**(리셋/AoE/궁 강점이 모델 밖; Vayne 사거리 캐비엇의 거울상). E·R 미모델.
@@ -285,8 +291,8 @@ _to_delete/ ─ 교체돼 쓰이지 않는 코드 보관(어디서도 import 안
 ### Azir (`champion.py` Azir + `simulations/azir.py`) [수치 3소스 일치(나무위키 2026-08-27·LoL Wiki V26.16·CDragon bin)·가설은 spec 2026-08-27 §9]
 - **모래 병사(W) 평타 대체형 AP 지속딜러**. `get_one_hit_damage` **완전 오버라이드**: `phys_base=0`,
   `magic_base = W(50~110 + lv≥10 부터 +8/lv(0~72) + 0.35~0.65AP) × (1+0.25(n−1))`(병사 n, bin `SubsequentDamageMod`),
-  **아이템 온힛(내셔·리치베인) ×0.5, 치속 풀스택 온힛 ×0.5, 집중공격 3타 폭발 ×1.0 — 사용자 확정 2026-08-27**(bin `OnHitMultiplier`; 구인수 팬텀히트·황혼 가산도 0.5, `RUNE_ONHIT_FACTOR`). **온힛·스킬효과(루덴/리안드리)는 병사 수와 무관하게 공격당 1회** — 병사 배율은 W 기본 피해에만.
-  치명타 없음. base AD 56(+3.5, DDragon raw=0 은 데이터버그), AS 0.625(**ratio 0.694**, +5%/lvl), 마나 320(+40)/mp5 8(+0.8).
+  **아이템 온힛(내셔·리치베인) ×0.67, 치속 풀스택 온힛 ×0.67, 집중공격 3타 폭발 ×1.0**(bin `OnHitMultiplier`, 16.24 에서 0.5→0.67 — 사용자 확인 2026-12-13; 구인수 팬텀히트·황혼 가산도 같은 배율, `RUNE_ONHIT_FACTOR`의 치속 = `W_ONHIT_MULT`). **온힛·스킬효과(루덴/리안드리)는 병사 수와 무관하게 공격당 1회** — 병사 배율은 W 기본 피해에만.
+  치명타 없음. base AD 56(+3.5, DDragon raw=0 은 데이터버그), AS 0.625(**ratio 0.694**, +5%/lvl), 마나 320(+50 — 16.24)/mp5 8(+0.8). 사거리 550(16.24, 병사 모델이라 DPS 무관).
 - **병사 이벤트 모델**(사용자 확정): W 2충전·재충전 12→6s(**스킬가속 적용** [H-AZIR-1])·수명 10s 를 상태이벤트로 추적.
   W(0) → E(0.25, 항상 챔피언 충돌 가정 → 충전 +1 [H-AZIR-3]) → R(0.55) → Q(1.05) **시전 락아웃 순차**(동시 시전 금지), 이후 쿨마다; 충전 생기는 대로 W(병사 최대 유지). 마나 하드 바운드.
   시전 시간 Q/W 0.25s, R 0.5s, E 돌진 0.3s = 전부 **흡수형** `cast_lockout_until`. `fixed_soldiers=n` 으로 상수 병사(검증용).
@@ -314,8 +320,10 @@ _to_delete/ ─ 교체돼 쓰이지 않는 코드 보관(어디서도 import 안
   "지금 살 것"은 골드 안에서 ΔDPS 최대, 지불액은 **현재 패치 상점가**(mDPG 분모는 adc_sim 가격).
 - **정적 데이터 함정**: DDragon 16.24.1 은 전 챔피언 `attackdamageperlevel=0`(데이터 버그) → 스냅샷은 CDragon
   챔피언 레코드 사용. 아이템 스탯도 DDragon `stats` 에 치명타 피해·관통 등이 없어 설명문 `<stats>` 블록에서 파싱.
-- **adc_sim 수치 ≠ 16.24.1**(핏빛 저주 가격, 애쉬·유나라·징크스·베인 성장 등): `python -m coach.data.item_map` 으로
-  diff 확인. 갱신은 사용자 승인 사항(아직 미승인). 징크스 W 계수(총AD vs 추가AD)도 미결 [Hypothesis].
+- **adc_sim 은 16.24 수치로 갱신됨**(사용자 승인 2026-12-13, 커밋 f5355c5): 시뮬 결과에 영향 있는 챔피언 스탯·스킬 계수·
+  마나·아이템만. `items_data.PATCH = "26.24"` 표기로 coach 가 패치 불일치를 경고한다. **패치를 올릴 때 PATCH 도 같이 올릴 것.**
+  남은 차이(현재 시뮬 무영향): 하위템 카탈로그(티아맷·억겁의 카탈리스트·도란의 투구·룬 나침반), 판금 장화 방어력 —
+  `python -m coach.data.item_map` 으로 확인. 근거 표 `docs/coach/patch_diff*.md`.
 - 새 패치: `python -m coach.data.fetch --build-snapshot` → `python -m coach.threat.build_spell_table` →
   `coach/config/timings.yaml` 점검.
 
