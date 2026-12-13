@@ -334,3 +334,128 @@ def test_push_to_talk_passes_model_and_device(quartz, monkeypatch):
     assert ptt.start()[0]
     assert (ptt.stt.model_size, ptt.stt.device) == ("medium", "mps")
     ptt.stop()
+
+
+# ─────────────────── 시작 때 마이크 확인(최종 리뷰: 게임 중 권한 대화상자 방지) ───────────────────
+def fake_sounddevice(peak=0.2, no_device=False, open_error=None, block=None):
+    """sounddevice 가짜 모듈(실제 마이크를 열지 않는다). 연/닫은 스트림을 기록한다.
+
+    peak : start() 때 콜백에 넣을 표본 값(0 = 무음 — macOS 가 권한 없을 때 주는 것과 같은 모양).
+    no_device : 기본 입력 장치 없음(query_devices(kind="input") 가 PortAudioError).
+    open_error : InputStream 생성 때 던질 예외. block : start() 가 이 Event 가 설정될 때까지 멈춘다(응답 없음 흉내).
+    """
+    sd = types.ModuleType("sounddevice")
+    sd.opened, sd.closed = [], []
+
+    class PortAudioError(Exception):
+        pass
+
+    def query_devices(device=None, kind=None):
+        if no_device:
+            raise PortAudioError("Error querying device -1")
+        return {"name": "가짜 마이크", "max_input_channels": 1}
+
+    class InputStream:
+        def __init__(self, samplerate=None, channels=None, dtype=None, callback=None):
+            if open_error is not None:
+                raise open_error
+            self.callback = callback
+            sd.opened.append(self)
+
+        def start(self):
+            if block is not None:
+                block.wait(5.0)
+            self.callback(np.full((160, 1), peak, dtype="float32"), 160, None, None)
+
+        def stop(self):
+            pass
+
+        def close(self):
+            sd.closed.append(self)
+
+    sd.PortAudioError = PortAudioError
+    sd.query_devices = query_devices
+    sd.InputStream = InputStream
+    return sd
+
+
+def test_probe_microphone_reports_ok_denied_no_device(monkeypatch):
+    """probe_microphone: 기본 입력 장치를 잠깐 열었다 닫는다 → ok / denied(전부 0) / no_device / error."""
+    from coach.io import input as inp
+    monkeypatch.setattr(sys, "platform", "darwin")                  # 거부 문구의 macOS 안내(LoLCoach)까지 본다
+    sd = fake_sounddevice(peak=0.2)
+    monkeypatch.setitem(sys.modules, "sounddevice", sd)
+    status, text = inp.probe_microphone(seconds=0.01)
+    assert status == "ok" and "마이크 OK" in text
+    assert len(sd.opened) == 1 and sd.closed == sd.opened          # 열었으면 반드시 닫는다
+
+    sd = fake_sounddevice(peak=0.0)
+    monkeypatch.setitem(sys.modules, "sounddevice", sd)
+    status, text = inp.probe_microphone(seconds=0.01)
+    assert status == "denied" and "권한" in text and "LoLCoach" in text
+    assert sd.closed == sd.opened
+
+    sd = fake_sounddevice(no_device=True)
+    monkeypatch.setitem(sys.modules, "sounddevice", sd)
+    status, text = inp.probe_microphone(seconds=0.01)
+    assert status == "no_device" and "입력 장치" in text and sd.opened == []
+
+    sd = fake_sounddevice(open_error=RuntimeError("busy"))
+    monkeypatch.setitem(sys.modules, "sounddevice", sd)
+    status, text = inp.probe_microphone(seconds=0.01)
+    assert status == "error" and "RuntimeError" in text
+
+
+def test_probe_microphone_does_not_hang(monkeypatch):
+    """스트림 시작이 멈춰도(권한 대화상자 대기 등) 시간 안에 돌아온다 — 시작이 막히지 않게."""
+    from coach.io import input as inp
+    gate = threading.Event()
+    monkeypatch.setitem(sys.modules, "sounddevice", fake_sounddevice(block=gate))
+    t0 = time.monotonic()
+    status, text = inp.probe_microphone(seconds=0.01, timeout=0.2)
+    gate.set()
+    assert time.monotonic() - t0 < 2.0
+    assert status == "error" and "응답 없음" in text
+
+
+def test_push_to_talk_mic_check_opens_mic_at_start(quartz, monkeypatch):
+    """mic_check=True: STT 가 켜진 PTT 시작 때 마이크를 한 번 열었다 닫고(권한 대화상자를 게임 전에), 결과를 시작 문구에.
+    기본(mic_check=False)은 예전처럼 첫 누름 전에는 마이크를 열지 않는다."""
+    from coach.io import input as inp
+    quartz()
+    monkeypatch.setattr(inp, "MIC_PROBE_S", 0.01)
+    monkeypatch.setattr(inp.STT, "available", staticmethod(lambda: (True, "fake")))
+    sd = fake_sounddevice(peak=0.2)
+    monkeypatch.setitem(sys.modules, "sounddevice", sd)
+    ptt = inp.PushToTalk("", on_text=lambda t: None, ptt="mouse4", use_stt=True, stt=FakeSTT(),
+                         enabled_fn=lambda: True, log=lambda m: None, mic_check=True)
+    ok, why = ptt.start()
+    assert ok and "마이크 OK" in why and "STT" in why
+    assert len(sd.opened) == 1 and sd.closed == sd.opened          # 누르기 전에 열었다 닫았다
+    ptt.stop()
+
+    sd = fake_sounddevice(peak=0.0)
+    monkeypatch.setitem(sys.modules, "sounddevice", sd)
+    logs = []
+    ptt = inp.PushToTalk("", on_text=lambda t: None, ptt="mouse4", use_stt=True, stt=FakeSTT(),
+                         enabled_fn=lambda: True, log=logs.append, mic_check=True)
+    ok, why = ptt.start()
+    assert ok and "권한" in why                                     # 거부(무음)도 PTT 는 켜 두고 이유를 알린다
+    ptt.stop()
+
+    sd = fake_sounddevice(peak=0.2)
+    monkeypatch.setitem(sys.modules, "sounddevice", sd)
+    ptt = inp.PushToTalk("", on_text=lambda t: None, ptt="mouse4", use_stt=True, stt=FakeSTT(),
+                         enabled_fn=lambda: True, log=lambda m: None)
+    ok, why = ptt.start()
+    assert ok and "마이크" not in why and sd.opened == []           # 기본은 기존 동작
+    ptt.stop()
+
+    # STT 가 없으면(브리핑 요청 모드) 마이크를 쓸 일이 없으니 열지 않는다
+    monkeypatch.setattr(inp.STT, "available", staticmethod(lambda: (False, "없음")))
+    sd = fake_sounddevice(peak=0.2)
+    monkeypatch.setitem(sys.modules, "sounddevice", sd)
+    ptt = inp.PushToTalk("", on_text=lambda t: None, ptt="mouse4", use_stt=True, on_press_no_stt=lambda: None,
+                         log=lambda m: None, mic_check=True)
+    assert ptt.start()[0] and sd.opened == []
+    ptt.stop()

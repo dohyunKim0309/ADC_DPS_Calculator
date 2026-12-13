@@ -26,6 +26,7 @@
   var SILENT_MS = 2000;     // 쿨이 끝났는데 갱신이 이만큼 없으면(호스트 멈춤) 준비로 본다
   var FLASH_LEFT_S = 2;     // 남은 시간이 이 이하에서 준비로 바뀌어야 '자연히 돌아옴'(반짝)으로 본다
   var PRESS_MIN_MS = 90;    // 빠른 클릭도 눌림이 보이도록 최소 유지
+  var DOUBLE_MS = 300;      // 같은 주문 칸을 이 안에 다시 누르면 무시(습관적 더블클릭이 기록 직후 취소가 되지 않게)
   var STALE_ALERT_S = 30;   // 알림이 이 초보다 오래되면 흐리게
   var ICON_RETRY_MS = 3000; // 아이콘이 아직 안 받아졌을 수 있다(호스트가 뒤에서 받는다) → 다시 시도 간격
   var ICON_RETRY_MAX = 40;
@@ -288,12 +289,15 @@
   }
 
   /** 클릭 = 호스트에 spell_click(뜻은 호스트가 정한다: 준비→사용, 숫자→취소, ?→다시 씀).
-   *  호스트 갱신(최대 0.5초)을 기다리지 않도록 예상 모양을 먼저 보여 준다. */
+   *  호스트 갱신(최대 0.5초)을 기다리지 않도록 예상 모양을 먼저 보여 준다.
+   *  같은 칸의 두 번째 누름이 DOUBLE_MS 안이면 무시한다(메시지·미리 바꾼 모양·눌림 없음). 창은 받아들인 클릭부터 재므로
+   *  연타해도 300ms 뒤의 누름은 받는다(잘못 누른 걸 바로 취소할 수 있게). */
   function bindSpell(m) {
     m.el.addEventListener("mousedown", function (ev) {
       if (ev.button !== 0) return;
       ev.preventDefault();
       var t = now();
+      if (t - m.lastClick < DOUBLE_MS) return;
       press(m.el);
       if (m.look === "cd" || m.look === "used") m.override = {look: "ready", expect: "ready", until: t + HOLD_MS};
       else m.override = {look: "used", expect: "cooldown", until: t + HOLD_MS};
@@ -311,7 +315,8 @@
   var timerSig = null, timerRows = [];
   var alertSig = null, alertAt = null, hasAlert = false, alertStale = true;
 
-  /** 지금 구매: 아이콘 구조가 바뀔 때만 다시 만들고, 골드·비용·메타 글자는 제자리에서 바꾼다. */
+  /** 지금 구매: 아이콘 구조가 바뀔 때만 다시 만들고, 골드·비용·메타 글자는 제자리에서 바꾼다.
+   *  저축 추천(계약: buy.now 가 비어 있음, cost 0)이면 동전·"0" 대신 '골드 모으기'를 쓴다. */
   function coachBuy(st) {
     var b = st.buy;
     var base = st.icon_base || "";
@@ -322,6 +327,7 @@
       buyEl.textContent = "";
       buyParts = null;
       if (!ok) { buyEl.appendChild(el("div", "idle", "추천 대기 중")); return; }
+      var saving = !(b.now && b.now.length);   // now 는 구조 서명에 들어 있으므로 저축↔구매가 바뀌면 다시 만든다
       var wrap = el("div", "buy");
       var target = iconBox("target", iconUrl(base, "item", b.target.id), letters(b.target.name));
       target.appendChild(el("span", "tag", "목표"));
@@ -329,6 +335,7 @@
       var info = el("div", "binfo");
       info.appendChild(el("div", "name", b.target.name || ""));
       var row = el("div", "now");
+      if (saving) row.appendChild(el("span", "save", "골드 모으기"));
       (b.now || []).forEach(function (it, i) {
         if (i) row.appendChild(el("span", "plus", "+"));
         row.appendChild(iconBox("it", iconUrl(base, "item", it.id), it.name ? letters(it.name) : "?"));
@@ -342,10 +349,10 @@
       info.appendChild(meta);
       wrap.appendChild(info);
       buyEl.appendChild(wrap);
-      buyParts = {coin: coin, cost: cost, meta: meta, metaSig: null};
+      buyParts = {coin: coin, cost: cost, meta: meta, metaSig: null, saving: saving};
     }
     if (!buyParts) return;
-    var hasCost = isNum(b.cost);
+    var hasCost = !buyParts.saving && isNum(b.cost);
     buyParts.coin.style.display = hasCost ? "" : "none";
     buyParts.cost.textContent = hasCost ? comma(b.cost) : "";
     var metaSig = [b.gold, b.affordable, b.to_complete, b.mdpg].join("|");

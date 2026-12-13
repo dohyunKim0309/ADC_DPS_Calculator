@@ -423,6 +423,51 @@ def mac_screen_recording_allowed(quartz=None, windows: list[MacWindow] | None = 
     return True if any(w.name for w in others) else None
 
 
+SCREEN_RECORDING_REQUESTED = (
+    "화면 기록 권한을 요청했습니다 — 대화상자에서 허용하거나 시스템 설정 → 개인정보 보호 및 보안 → 화면 기록에서 "
+    "LoLCoach(앱 묶음이 아니면 터미널)를 켠 뒤 코치를 다시 켜세요"
+)
+
+
+def request_mac_screen_recording(quartz=None) -> tuple[bool, str]:
+    """시작 때 화면 기록 권한 확인 → 없으면 **한 번** 요청 → ``(권한 있음, 자기 점검 문구)``. 예외를 던지지 않는다.
+
+    목적(최종 리뷰): 채팅 읽기 캡처는 게임 중(롤이 맨 앞)에만 돈다. 확인만 하고 묻지 않으면 권한 대화상자가 게임 중
+    첫 캡처에 뜨거나 아예 안 뜬다(목록에 앱이 없어 손으로 추가해야 함). 그래서 시작할 때
+    ``CGPreflightScreenCaptureAccess()`` 가 False 면 ``CGRequestScreenCaptureAccess()`` 를 한 번 불러 대화상자를 게임 전에
+    띄운다(오버레이 모드면 LoLCoach 이름으로). macOS 는 허용해도 **앱을 다시 켜야** 캡처가 된다.
+
+    반환: 이미 있음 → (True, "화면 기록 권한 있음"). 요청 → 요청이 곧바로 True 면 (True, …), 아니면
+    (False, ``SCREEN_RECORDING_REQUESTED``). macOS 아님·Quartz 없음·확인 함수 없음(10.15 미만)·요청 함수 없음 → (False, 사유).
+    quartz : 테스트용 Quartz 대체(None 이면 지연 import).
+    [Hypothesis] 이전에 거부한 앱에는 macOS 가 대화상자를 다시 띄우지 않는다 — 문구가 시스템 설정 경로도 함께 안내한다.
+    """
+    if sys.platform != "darwin":
+        return False, f"화면 기록 권한 요청은 macOS 전용(platform={sys.platform})"
+    try:
+        q = quartz or _quartz()
+    except CaptureUnavailable as e:
+        return False, str(e)
+    preflight = getattr(q, "CGPreflightScreenCaptureAccess", None)
+    if preflight is None:
+        return False, "화면 기록 권한 확인 함수 없음(macOS 10.15 이상 필요)"
+    try:
+        if bool(preflight()):
+            return True, "화면 기록 권한 있음"
+    except Exception as e:  # noqa: BLE001
+        return False, f"화면 기록 권한 확인 실패({type(e).__name__})"
+    request = getattr(q, "CGRequestScreenCaptureAccess", None)
+    if request is None:
+        return False, "화면 기록 권한 없음 — " + SCREEN_RECORDING_HELP
+    try:
+        granted = bool(request())
+    except Exception as e:  # noqa: BLE001
+        return False, f"화면 기록 권한 요청 실패({type(e).__name__}) — " + SCREEN_RECORDING_HELP
+    if granted:
+        return True, "화면 기록 권한 있음(방금 허용)"
+    return False, SCREEN_RECORDING_REQUESTED
+
+
 def _require_mac_screen_recording(quartz=None) -> None:
     """권한이 확실히 없을 때만 ScreenRecordingPermissionMissing(판단 불가는 통과)."""
     if mac_screen_recording_allowed(quartz) is False:

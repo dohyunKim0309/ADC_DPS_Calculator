@@ -187,6 +187,40 @@ def test_capture_support_other_platforms(monkeypatch):
         cap.find_game_window()
 
 
+def test_request_screen_recording_once_before_game(mac):
+    """채팅 읽기용 화면 기록 권한(최종 리뷰): 채팅 캡처는 게임 중에만 돌므로 시작 때 확인하고, 없으면 한 번 요청해
+    macOS 대화상자를 게임 전에 띄운다. 있으면 요청하지 않는다."""
+    calls = []
+    q, _ = mac([GAME], preflight=True)
+    q.CGRequestScreenCaptureAccess = lambda: calls.append("req") or False
+    ok, why = cap.request_mac_screen_recording()
+    assert ok and "권한 있음" in why and calls == []
+    q, _ = mac([GAME], preflight=False)
+    q.CGRequestScreenCaptureAccess = lambda: calls.append("req") or False
+    ok, why = cap.request_mac_screen_recording()
+    assert not ok and calls == ["req"]
+    assert "요청" in why and "다시" in why and "LoLCoach" in why           # 허용한 뒤 다시 켜라는 안내
+    q.CGRequestScreenCaptureAccess = lambda: True                           # 요청 즉시 허용된 경우
+    ok, why = cap.request_mac_screen_recording()
+    assert ok and "권한 있음" in why
+
+
+def test_request_screen_recording_fallbacks(monkeypatch):
+    """macOS 아님·Quartz 없음·구버전(확인/요청 함수 없음)이면 (False, 사유) — 예외 없음, 요청도 없음."""
+    monkeypatch.setattr(sys, "platform", "linux")
+    ok, why = cap.request_mac_screen_recording()
+    assert not ok and "macOS" in why
+    monkeypatch.setattr(sys, "platform", "darwin")
+    monkeypatch.setitem(sys.modules, "Quartz", None)                        # import 실패
+    ok, why = cap.request_mac_screen_recording()
+    assert not ok and "Quartz" in why
+    ok, why = cap.request_mac_screen_recording(fake_quartz([GAME], preflight=None))
+    assert not ok and "10.15" in why
+    q = fake_quartz([GAME], preflight=False)                                # 확인은 되는데 요청 함수가 없음
+    ok, why = cap.request_mac_screen_recording(q)
+    assert not ok and "화면 기록" in why
+
+
 def test_app_vision_probe_reports_mac_permission(mac):
     from coach.app import _probe_vision
     mac([GAME], preflight=False)

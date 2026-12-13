@@ -60,7 +60,9 @@ CHAT_FRESH_S = 30.0
 # 하한: '지금'은 마지막 폴 시각(최대 폴 간격만큼 과거)이고 타임스탬프는 초 단위라, 방금 찍힌 줄이 지금보다 조금 '미래'로
 # 보일 수 있다 — 그 줄을 버리면 중복 제거 때문에 다시 오지 않는다. 이만큼 미래까지는 받는다(더 먼 미래 = OCR 오독, 버림).
 CHAT_FUTURE_TOL_S = 2.0
-CHAT_SAME_TOL_S = 3.0         # 복귀 시각 차가 이 이내면 이미 같은 기록(내 기록·OCR 재방출) → 말하지 않는다
+# 이미 쿨 중인 주문은 채팅 복귀 시각이 지금 기록보다 이 초 넘게 늦을 때만 새 소식(다시 썼다)으로 말한다.
+# 그보다 이르거나 이 안이면 같은 사용(내가 늦게 기록·OCR 재방출·타임스탬프 반올림) → 시각만 조용히 고친다(§6.9).
+CHAT_SAME_TOL_S = 3.0
 CHAT_ANNOUNCE_PRIORITY = 0    # 채팅 소식 발화 우선순위(계획 Task 7: 받기와 같이 0 — 팀원 주문 소식은 교전 중에 가장 중요)
 WORKER_JOIN_S = 5.0           # 오버레이를 닫은 뒤 폴링 스레드를 기다리는 시간
 RESET_USAGE_HINT = "초기화: 코치를 끈 뒤 python -m coach --reset-usage"
@@ -184,6 +186,29 @@ def _cfg_get(cfg, dotted: str, default=None):
         return cfg.get(dotted, default)
     except Exception:
         return default
+
+
+def _cfg_user_set(cfg, dotted: str) -> bool:
+    """사용자 오버라이드 파일(내장 default.yaml 말고)에 이 키를 직접 적었는지. 설정이 없거나 읽기 실패면 False.
+
+    ``Config.sources`` 의 첫 항목은 내장 기본값, 나머지가 사용자 파일이다(``coach.config.load_config``).
+    기본값과 같은 값을 적어도(예 stt_model: medium) '직접 정함'으로 본다.
+    """
+    if cfg is None:
+        return False
+    try:
+        from coach.config import load_yaml
+        for src in tuple(getattr(cfg, "sources", ()) or ())[1:]:
+            cur: Any = load_yaml(src)
+            for part in dotted.split("."):
+                if not isinstance(cur, dict) or part not in cur:
+                    break
+                cur = cur[part]
+            else:
+                return True
+    except Exception:
+        return False
+    return False
 
 
 def _probe_static(cfg):
@@ -617,6 +642,9 @@ class CoachApp:
 
         auto = 실게임(--live) + macOS Vision·화면 기록 권한이 있을 때. 리플레이는 롤 화면이 없어 auto 에서 끈다
         (true 로 켜면 리플레이에서도 바탕화면의 그 영역을 읽는다). 캡처는 ``_should_show()`` 일 때만(§6.7).
+        실게임 + macOS 면 시작 때 화면 기록 권한을 확인하고 없으면 한 번 요청한다(``request_mac_screen_recording`` —
+        캡처가 게임 중에만 돌아 대화상자가 게임 위에 뜨지 않게). 요청했으면 이번 실행은 끄고 '허용 뒤 다시 켜기'를 찍는다.
+        리플레이는 캡처가 시작 즉시 돌아 대화상자가 어차피 게임 전에 뜨므로 요청하지 않는다.
         """
         name = "채팅 읽기"
         if self.opts.no_chat:
@@ -631,10 +659,23 @@ class CoachApp:
             return
         try:
             from coach.vision import chat_ocr
+            granted = ""
+            if self.opts.mode == "live" and sys.platform == "darwin":
+                vok, vwhy = chat_ocr.vision_support()
+                if not vok:                     # 문자 인식이 안 되면 화면 기록 권한을 물을 이유가 없다
+                    self.features.append(Feature(name, False, vwhy))
+                    return
+                from coach.vision.capture import request_mac_screen_recording
+                sok, swhy = request_mac_screen_recording()
+                if not sok:
+                    self.features.append(Feature(name, False, swhy))
+                    return
+                granted = f"{swhy}, "
             ok, why = chat_ocr.available()
             if not ok:
                 self.features.append(Feature(name, False, why))
                 return
+            why = granted + why
             region = _cfg_get(self.cfg, "chat.region", None) or chat_ocr.DEFAULT_CHAT_REGION
             interval = float(_cfg_get(self.cfg, "chat.interval", 1.0) or 1.0)
             self.chat = chat_ocr.ChatReader(region, self.on_chat_line, interval=interval,
@@ -684,17 +725,25 @@ class CoachApp:
         먼저 시도하고, macOS 가 아니거나 실패하면(입력 모니터링 권한 등) 키보드 핫키(voice.hotkey)로 물러난다
         (스펙 §6.5 "기존 키보드 핫키 설정도 계속 지원"). ptt 가 핫키 문자열이면 그 핫키.
         받아쓰기: voice.stt_model(기본 medium)·voice.stt_device(기본 mps, macOS 가 아니면 auto), 그 판 챔피언 이름 힌트.
+        macOS 가 아니면 mps 가 없어 medium 이 CPU 로 돈다(문장당 약 2.7초, stt_bench) — 사용자가 voice.stt_model 을
+        직접 적지 않았으면 small 로 낮춘다(스펙 §3: 다른 플랫폼은 예전 동작 = small).
+        macOS 면 시작 때 마이크를 한 번 열었다 닫는다(``mic_check`` — 권한 대화상자를 게임 전에, 결과는 '입력' 줄에).
+        다른 OS 는 예전처럼 첫 누름에 처음 연다(스펙 §3).
         """
         from coach.io.input import PushToTalk
         from coach.io.ptt_mouse import mouse_button_from_spec
         device = str(_cfg_get(self.cfg, "voice.stt_device", "auto") or "auto")
-        if device == "mps" and sys.platform != "darwin":
-            device = "auto"                     # mps 는 Apple GPU 전용 — 다른 OS 에서 매번 CPU 대체 알림이 나지 않게
+        model = str(_cfg_get(self.cfg, "voice.stt_model", "small") or "small")
+        if sys.platform != "darwin":
+            if device == "mps":
+                device = "auto"                 # mps 는 Apple GPU 전용 — 다른 OS 에서 매번 CPU 대체 알림이 나지 않게
+            if model == "medium" and not _cfg_user_set(self.cfg, "voice.stt_model"):
+                model = "small"                 # 내장 기본 medium 은 맥(mps) 측정값 — CPU 에서는 small(0.85초)
         common = dict(on_text=self._on_line, on_press_no_stt=(lambda: self._on_line("/shop")),
                       approve_hotkey=approve_key, on_approve=lambda: self._on_line("/approve"),
                       use_stt=self._stt_wanted(), log=self.print, hint_fn=self._stt_hint,
-                      model_size=str(_cfg_get(self.cfg, "voice.stt_model", "small") or "small"),
-                      stt_device=device, on_device_fallback=self._on_stt_fallback)
+                      model_size=model, stt_device=device, on_device_fallback=self._on_stt_fallback,
+                      mic_check=(sys.platform == "darwin"))
         notes = []
         stt = None
         if mouse_button_from_spec(ptt) is not None:
@@ -808,7 +857,10 @@ class CoachApp:
         - 줄 앞 타임스탬프(``chat_line_game_time``)가 지금 게임 시각 기준 ``CHAT_FUTURE_TOL_S``초 미래 ~
           ``CHAT_FRESH_S``초 과거 안일 때만 반영한다(첫 폴의 옛 줄·먼 미래로 읽힌 OCR 오독·타임스탬프 없음은 버린다).
           반영은 그 시각 기준(``apply_chat_message(now=…)``).
-        - 반영 전후 그 주문의 복귀 시각이 ``CHAT_SAME_TOL_S`` 이내로 같으면(내가 이미 기록·OCR 재방출) 말하지 않는다.
+        - 스펙 §6.9 "이미 기록한 것과 같으면 조용히 갱신": 그 주문이 **이미 쿨 중으로 기록돼 있고** 채팅의 복귀 시각이
+          지금 기록보다 ``CHAT_SAME_TOL_S``초 넘게 늦지 않으면 말하지 않는다(채팅의 더 정확한 시각은 그대로 반영).
+          몇 초 늦게 기록한 주문을 팀원이 찍어도(채팅이 더 이름) 다시 말하지 않기 위해서다. 말하는 건 새 소식뿐 —
+          기록 없음·이미 돌아옴·채팅이 3초 넘게 더 늦음(다시 썼다).
         예외는 삼키고 ``[chat]`` 로그만(읽기 스레드가 죽지 않게).
         """
         try:
@@ -836,9 +888,12 @@ class CoachApp:
             return
         prev = before.get((res.player, res.spell))
         after = self._ready_at(tr, res.player, res.spell, now)
-        if (prev is None and after is None) or (prev is not None and after is not None
-                                                 and abs(prev - after) <= CHAT_SAME_TOL_S):
-            return                                  # 이미 같은 기록 → 조용히 갱신(§6.9)
+        if after is None:
+            return                                  # 채팅도 '돌아옴'(0초) → 말할 소식 없음
+        if prev is not None and after - prev <= CHAT_SAME_TOL_S:
+            if abs(after - prev) > CHAT_SAME_TOL_S:     # 같은 사용인데 시각이 꽤 고쳐졌다 → 로그만(실게임 확인용)
+                self.print(f"[chat] {res.message} — 이미 쿨 중이라 조용히 고침({after - prev:+.0f}초)")
+            return                                  # 이미 쿨 중 + 채팅이 더 늦지 않음 → 조용히 갱신(§6.9)
         self.print(f"[chat] {res.message}")
         p = state.find_player(res.player)
         text = chat_announcement(getattr(p, "champion", "") or "", res.spell)

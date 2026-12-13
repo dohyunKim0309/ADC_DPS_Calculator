@@ -342,6 +342,32 @@ def test_chat_line_applied_only_when_fresh_and_announced_once():
     app.shutdown()
 
 
+def test_chat_already_on_cooldown_updates_silently():
+    """스펙 §6.9 '이미 기록한 것과 같으면 조용히 갱신': 이미 쿨 중으로 기록된 주문은 채팅의 복귀 시각이 지금 기록보다
+    3초 넘게 늦지 않으면 말하지 않는다(채팅의 더 정확한 시각은 반영). 몇 초 늦게 기록한 주문을 팀원이 찍어도 다시
+    말하지 않는다. 새 소식(기록 없음·이미 돌아옴·채팅이 3초 넘게 더 늦음)만 말한다."""
+    lines = []
+    app = CoachApp(_opts(lines))
+    app.build()
+    app.on_data(_snaps()[0])                                     # 9:00 = 540초
+    tr = app.hub.spells
+    tr.mark_used(CAIT, "SummonerFlash", 535.0)                   # 내가 기록 — 실제 사용보다 몇 초 늦게 눌렀다
+    mine = tr.status(CAIT, "SummonerFlash", 540.0).remaining
+    left = int(mine) - 8                                         # 채팅: 내 기록보다 8초 이르게 돌아온다(더 정확)
+    app.on_chat_line(f"09:00 나 (Jinx): Caitlyn 점멸 - {left}초")
+    assert tr.status(CAIT, "SummonerFlash", 540.0).remaining == pytest.approx(left, abs=0.01)   # 시각은 반영
+    app.on_chat_line(f"09:00 나 (Jinx): Caitlyn 점멸 - {left + 2}초")    # 2초 늦음 = 같은 사용(타임스탬프 반올림)
+    assert tr.status(CAIT, "SummonerFlash", 540.0).remaining == pytest.approx(left + 2, abs=0.01)
+    assert not [a for a in app.speech.spoken if a.source == "chat"]       # 둘 다 조용히
+    app.on_chat_line(f"09:00 나 (Jinx): Caitlyn 점멸 - {left + 12}초")   # 3초 넘게 늦음 = 새 소식(다시 썼다)
+    assert [a.text for a in app.speech.spoken if a.source == "chat"] == ["Caitlyn 노플이라고 합니다"]
+    # 기록이 이미 돌아온 주문을 채팅이 쿨 중이라고 하면 새 소식
+    tr.mark_used("Player9#TEST", "SummonerFlash", 100.0)          # 오래전 사용 → 지금은 돌아옴
+    app.on_chat_line("09:00 나 (Jinx): Hwei 점멸 - 200초")
+    assert [a.text for a in app.speech.spoken if a.source == "chat"][-1] == "Hwei 노플이라고 합니다"
+    app.shutdown()
+
+
 def test_chat_freshness_window_boundaries():
     """신선도 창 = 지금 게임 시각 기준 [−2초, +30초] 과거. 지금은 마지막 폴 시각(최대 0.5초 과거)이라 방금 찍힌 줄이
     살짝 '미래'로 보일 수 있다(−2초까지 받는다). 더 먼 미래(OCR 오독)·30초 넘게 지난 줄은 버린다."""
@@ -387,6 +413,41 @@ def test_chat_feature_gating(tmp_path, monkeypatch):
     app.shutdown()
 
 
+def test_chat_requests_screen_recording_before_game(tmp_path, monkeypatch):
+    """채팅 캡처는 게임 중(롤이 맨 앞)에만 돌므로, 실게임(--live) 시작 때 화면 기록 권한이 없으면 한 번 요청해 macOS
+    대화상자를 게임 전에 띄우고, 자기 점검 채팅 줄에 '요청함 — 허용한 뒤 다시 켜기'를 찍는다(채팅은 꺼짐).
+    권한이 있으면 요청하지 않고 '화면 기록 권한 있음'. 리플레이는 요청하지 않는다(캡처가 시작 즉시 돈다)."""
+    import types
+    import coach.vision.chat_ocr as chat_ocr
+    monkeypatch.setattr(app_mod.sys, "platform", "darwin")
+    monkeypatch.setattr(chat_ocr, "vision_support", lambda: (True, "가짜 Vision"))
+    monkeypatch.setattr(chat_ocr, "available", lambda: (True, "가짜 Vision + 캡처"))
+    calls = []
+    for preflight, on, want in ((False, False, "요청"), (True, True, "화면 기록 권한 있음")):
+        q = types.ModuleType("Quartz")
+        q.CGPreflightScreenCaptureAccess = lambda p=preflight: p
+        q.CGRequestScreenCaptureAccess = lambda: calls.append("req") or False
+        monkeypatch.setitem(sys.modules, "Quartz", q)
+        lines = []
+        app = CoachApp(_opts(lines, mode="live", replay_path=None, no_overlay=True))
+        status = app.build()
+        (line,) = [l for l in status if "] 채팅 읽기:" in l]
+        assert (line.startswith("  [ON ]") is on) and want in line, line
+        if not on:
+            assert "다시" in line and app.chat is None
+        app.shutdown()
+    assert calls == ["req"]                                       # 권한 없을 때 한 번만 요청
+    # 리플레이(chat.enabled true)는 요청하지 않는다
+    q.CGPreflightScreenCaptureAccess = lambda: False
+    cfg = tmp_path / "c.yaml"
+    cfg.write_text("chat:\n  enabled: true\n", encoding="utf-8")
+    app = CoachApp(_opts([], config_path=str(cfg)))
+    app.build()
+    assert app.chat is not None                                  # 리플레이에서도 켜짐(요청 경로를 타지 않음)
+    app.shutdown()
+    assert calls == ["req"]
+
+
 # ─────────────────────────── 음성 입력(PTT) ───────────────────────────
 class _FakePTT:
     made = []
@@ -430,6 +491,7 @@ def test_ptt_mouse_settings_and_hotkey_fallback(tmp_path, monkeypatch):
     assert first.kw["model_size"] == "medium" and first.kw["stt_device"] == "mps"
     assert first.kw["enabled_fn"] == app._should_show and callable(first.kw["hint_fn"])
     assert callable(first.kw["on_device_fallback"])
+    assert first.kw["mic_check"] is True                         # macOS: 시작 때 마이크 확인(권한 대화상자를 게임 전에)
     assert second.kw["ptt"] == "" and second.hotkey == "ctrl+alt+space"
     joined = "\n".join(status)
     assert "입력 모니터링 권한 필요" in joined and "핫키 ctrl+alt+space(STT)" in joined
@@ -448,7 +510,58 @@ def test_ptt_mouse_settings_and_hotkey_fallback(tmp_path, monkeypatch):
     app.build()
     (only,) = _FakePTT.made
     assert only.kw["ptt"] == "" and only.kw["stt_device"] == "auto"
+    assert only.kw["mic_check"] is False                         # 스펙 §3: macOS 가 아니면 예전처럼(첫 누름에 처음 연다)
     app.shutdown()
+
+
+def test_stt_model_lowered_off_mac_unless_configured(tmp_path, monkeypatch):
+    """macOS 가 아니면 기본 받아쓰기 모델 medium → small(mps 가 없어 CPU medium 은 문장당 약 2.7초, 스펙 §3 기존 동작).
+    사용자가 voice.stt_model 을 직접 적었으면(medium 이라도) 그대로 둔다. macOS 는 기본 medium."""
+    import coach.io.input as inp
+    monkeypatch.setattr(inp, "PushToTalk", _FakePTT)
+    monkeypatch.setattr(inp, "ConsoleInput", _FakeConsole)
+    monkeypatch.setattr(inp.STT, "available", staticmethod(lambda: (True, "가짜")))
+    lines = []
+    for platform, yaml_text, want in (
+            ("win32", "voice:\n  ptt: ''\n  hotkey: ctrl+alt+space\n", "small"),
+            ("linux", "voice:\n  ptt: ''\n  hotkey: ctrl+alt+space\n", "small"),
+            ("win32", "voice:\n  ptt: ''\n  hotkey: ctrl+alt+space\n  stt_model: medium\n", "medium"),
+            ("win32", "voice:\n  ptt: ''\n  hotkey: ctrl+alt+space\n  stt_model: large-v3\n", "large-v3"),
+            ("darwin", "voice:\n  ptt: ''\n  hotkey: ctrl+alt+space\n", "medium")):
+        monkeypatch.setattr(app_mod.sys, "platform", platform)
+        cfg = tmp_path / "c.yaml"
+        cfg.write_text(yaml_text, encoding="utf-8")
+        _FakePTT.made, _FakePTT.results = [], [(True, "핫키 ctrl+alt+space(STT)")]
+        app = CoachApp(_opts(lines, no_input=False, config_path=str(cfg)))
+        app.build()
+        (only,) = _FakePTT.made
+        assert only.kw["model_size"] == want, (platform, yaml_text)
+        assert only.kw["mic_check"] is (platform == "darwin"), platform     # 시작 때 마이크 확인은 macOS 만
+        app.shutdown()
+
+
+def test_input_status_reports_mic_probe(tmp_path, monkeypatch):
+    """실제 PushToTalk(가짜 Quartz·가짜 sounddevice): 시작 때 마이크를 한 번 열었다 닫고 결과를 자기 점검 '입력' 줄에."""
+    import coach.io.input as inp
+    from tests.coach.test_ptt_mouse import fake_quartz, fake_sounddevice
+    monkeypatch.setattr(app_mod.sys, "platform", "darwin")
+    monkeypatch.setitem(sys.modules, "Quartz", fake_quartz())
+    monkeypatch.setattr(inp, "ConsoleInput", _FakeConsole)
+    monkeypatch.setattr(inp, "MIC_PROBE_S", 0.01)
+    monkeypatch.setattr(inp.STT, "available", staticmethod(lambda: (True, "가짜")))
+    monkeypatch.setattr(inp.STT, "warmup", lambda self: None)          # 모델을 받지 않는다
+    cases = ((fake_sounddevice(peak=0.2), "마이크 OK"),
+             (fake_sounddevice(peak=0.0), "권한"),
+             (fake_sounddevice(no_device=True), "입력 장치"))
+    for sd, want in cases:
+        monkeypatch.setitem(sys.modules, "sounddevice", sd)
+        lines = []
+        app = CoachApp(_opts(lines, no_input=False))
+        status = app.build()
+        (line,) = [l for l in status if "] 입력:" in l]
+        assert "마우스 버튼 4" in line and want in line, line
+        assert sd.closed == sd.opened                                # 열었으면 닫았다(첫 누름 때 다시 연다)
+        app.shutdown()
 
 
 # ─────────────────────────── LLM·비용 장부 ───────────────────────────

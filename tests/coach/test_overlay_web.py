@@ -153,6 +153,11 @@ _PROBE = r"""
     out.btn = [btn.left - body.left, btn.right - body.left, btn.width, btn.top - body.top, btn.bottom - body.top];
     out.content_bottom = bottom;
     out.text = document.querySelector(".panel").innerText;
+    var nowRow = document.querySelector(".now"), coin = document.querySelector(".now .coin"),
+        gold = document.querySelector(".now .gold");
+    out.now_text = nowRow ? nowRow.innerText : null;
+    out.coin_shown = coin ? getComputedStyle(coin).display !== "none" : null;
+    out.gold_text = gold ? gold.textContent : null;
     out.sp = Array.prototype.map.call(document.querySelectorAll(".sp"), function (e) { return e.className; });
     out.champ_src = Array.prototype.map.call(document.querySelectorAll(".champ img"), function (e) { return e.getAttribute("src"); });
     var sp = document.querySelector(".sp");
@@ -176,11 +181,46 @@ _PROBE = r"""
 """
 
 
-def _render(tmp_path: Path, page: str, state: dict) -> dict:
+_DBLCLICK_PROBE = r"""
+<script>
+(function () {
+  window.coach.update(__STATE__);
+  var out = {};
+  function clicks() { return window.__msgs.filter(function (m) { return m.type === "spell_click"; }).length; }
+  function down(e) {
+    e.dispatchEvent(new MouseEvent("mousedown", {bubbles: true, button: 0}));
+    window.dispatchEvent(new MouseEvent("mouseup", {bubbles: true, button: 0}));
+  }
+  setTimeout(function () {
+    var ready = Array.prototype.filter.call(document.querySelectorAll(".sp"), function (e) {
+      return !e.classList.contains("cd") && !e.classList.contains("maybe");
+    });
+    var a = ready[0], b = ready[1];
+    down(a);
+    out.cd1 = a.classList.contains("cd"); out.n1 = clicks();
+    down(a);                                  // 습관적 더블클릭(같은 칸, 300ms 안)
+    out.cd2 = a.classList.contains("cd"); out.n2 = clicks();
+    down(b);                                  // 다른 칸은 바로 눌러도 받는다
+    out.n_other = clicks();
+    setTimeout(function () {
+      down(a);                                // 300ms 넘어서 다시 = 정상 클릭(취소)
+      out.cd3 = a.classList.contains("cd"); out.n3 = clicks();
+    }, 400);
+  }, 400);
+  setTimeout(function () {
+    out.errs = window.__errs;
+    document.body.setAttribute("data-probe", JSON.stringify(out));
+  }, 1500);
+})();
+</script>
+"""
+
+
+def _render(tmp_path: Path, page: str, state: dict, probe: str = _PROBE) -> dict:
     """페이지를 헤드리스 크롬에 띄워 상태를 넣고, 잰 값(dict)을 돌려준다.
 
     머리 쪽에 `<base>`(상대 경로를 web/ 로)·오류 수집·가짜 `webkit.messageHandlers.coach` 를,
-    끝에 상태 주입 + 측정 스크립트를 끼운 사본을 tmp 에 만든다. 창 크기는 페이지의
+    끝에 상태 주입 + 측정 스크립트(``probe``, 기본 ``_PROBE``)를 끼운 사본을 tmp 에 만든다. 창 크기는 페이지의
     `<meta name="coach-panel-size">` 값으로 body 를 고정해 흉내 낸다.
     """
     chrome = _chrome()
@@ -197,7 +237,7 @@ def _render(tmp_path: Path, page: str, state: dict) -> dict:
     style = "<style>body{position:relative;width:%dpx;height:%dpx}</style>" % (w, h)
     doc = (src.replace("<head>", "<head>" + head, 1)
               .replace("</head>", style + "</head>", 1)
-              .replace("</body>", _PROBE.replace("__STATE__", json.dumps(state)) + "</body>", 1))
+              .replace("</body>", probe.replace("__STATE__", json.dumps(state)) + "</body>", 1))
     f = tmp_path / f"probe_{page}.html"
     f.write_text(doc, encoding="utf-8")
     cmd = [chrome, "--headless=new", "--disable-gpu", "--no-first-run", "--no-default-browser-check",
@@ -274,6 +314,31 @@ def test_render_coach_page(tmp_path):
     assert re.search(r"\b0:(3[6-9]|4[0-2])\b", p["text"])            # 대포 42초 → 0:42 부근
     assert {"type": "minimize", "panel": "coach", "value": True} in p["msgs"]
     assert not [m for m in p["msgs"] if m.get("type") == "spell_click"]
+    assert p["coin_shown"] is True and p["gold_text"] == "950"        # 살 것이 있으면 동전 + 비용
+    assert "골드 모으기" not in p["text"]
+
+
+def test_render_buy_saving(tmp_path):
+    """저축 추천(buy.now 비어 있음, cost 0) → 동전과 "0" 대신 '골드 모으기'. 보유·완성까지 줄은 그대로."""
+    st = _no_icons(_preview_states()["PREVIEW_STATE"])
+    st["buy"] = dict(st["buy"], now=[], cost=0, affordable=False)
+    p = _render(tmp_path, "coach", st)
+    assert p["errs"] == []
+    assert "골드 모으기" in p["now_text"]
+    assert p["coin_shown"] is False and not p["gold_text"]
+    assert "보유 1,240g" in p["text"] and "완성까지 1,760g" in p["text"]
+
+
+def test_render_spell_double_click_ignored(tmp_path):
+    """같은 칸을 300ms 안에 다시 누르면(습관적 더블클릭) 메시지도 미리 바꾼 모양도 없다 — 기록 직후 취소되지 않게.
+    다른 칸은 바로 받고, 300ms 가 지나면 같은 칸도 다시 받는다(취소)."""
+    st = _no_icons(_preview_states()["PREVIEW_STATE"])
+    p = _render(tmp_path, "spells", st, probe=_DBLCLICK_PROBE)
+    assert p["errs"] == []
+    assert p["cd1"] is True and p["n1"] == 1                          # 첫 클릭 = 사용 기록(쿨 모양 먼저)
+    assert p["cd2"] is True and p["n2"] == 1                          # 두 번째(300ms 안) = 무시
+    assert p["n_other"] == 2                                          # 다른 칸은 받는다
+    assert p["cd3"] is False and p["n3"] == 3                         # 300ms 뒤 = 취소
 
 
 def test_render_buy_complete_now(tmp_path):

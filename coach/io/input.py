@@ -8,7 +8,9 @@
   [Experimental] 게임 소리와 섞이면 정확도가 낮다(DESIGN §6). Windows 에서 `keyboard` 는 관리자 권한이 필요할 수 있다.
   macOS 는 `keyboard` 가 root 를 요구하므로 `pynput`(`PynputHotkeys`)을 쓴다 — 실행한 앱(터미널 등)에
   **손쉬운 사용**(+ 최근 macOS 는 **입력 모니터링**) 권한이 있어야 키 이벤트가 들어온다.
-  마이크 녹음(sounddevice)은 처음 녹음할 때 macOS 가 마이크 권한을 묻는다.
+  마이크 녹음(sounddevice)은 처음 녹음할 때 macOS 가 마이크 권한을 묻는다. 그래서 앱은 macOS 에서 ``mic_check=True`` 로
+  **시작할 때 마이크를 한 번 열었다 닫는다**(``probe_microphone``) — 대화상자가 게임 중 첫 누름이 아니라 시작 때 뜨고,
+  결과(OK·권한·장치 없음)가 자기 점검 '입력' 줄에 찍힌다.
 · 기본 핫키(voice.hotkey: "auto"): Windows ``ctrl+alt+space``, macOS ``ctrl+shift+space`` —
   macOS 는 ⌃Space / ⌃⌥Space 가 기본 "입력 소스(한/영) 전환" 단축키라 겹치지 않게 바꿨다.
 · approve 핫키(선택): 누르면 ``on_approve()`` — 사용자 확인 경로(규칙 변경 적용).
@@ -20,6 +22,7 @@ from __future__ import annotations
 
 import sys
 import threading
+import time
 from typing import Callable, Optional
 
 DEFAULT_HOTKEYS = {"win32": "ctrl+alt+space", "darwin": "ctrl+shift+space"}
@@ -27,7 +30,10 @@ ACCESSIBILITY_HELP = (
     "macOS 전역 핫키에는 권한이 필요합니다. 시스템 설정 → 개인정보 보호 및 보안 → 손쉬운 사용(그리고 입력 모니터링)에서 "
     "코치를 실행한 앱(터미널, iTerm, PyCharm 등)을 켠 뒤 그 앱을 다시 실행하세요."
 )
-MIC_HELP_MAC = "시스템 설정 → 개인정보 보호 및 보안 → 마이크에서 코치를 실행한 앱을 켜세요."
+MIC_HELP_MAC = ("시스템 설정 → 개인정보 보호 및 보안 → 마이크에서 코치를 실행한 앱(오버레이 모드는 LoLCoach, "
+                "아니면 터미널)을 켜세요.")
+MIC_PROBE_S = 0.3             # 시작 때 마이크를 열어 두는 시간(초)
+MIC_PROBE_TIMEOUT_S = 3.0     # 이 안에 끝나지 않으면 '응답 없음'으로 보고 시작을 계속한다(스트림은 뒤에서 닫힌다)
 
 
 def resolve_hotkey(value, platform: Optional[str] = None) -> str:
@@ -337,6 +343,73 @@ class STT:
         return self._run_with_fallback(audio, vad_filter=True, **kw)
 
 
+def _probe_microphone_once(seconds: float, sr: int) -> tuple:
+    """``probe_microphone`` 본체: 장치 확인 → 스트림을 ``seconds`` 초 열고 가장 큰 표본을 잰 뒤 닫는다(예외를 던질 수 있다)."""
+    import numpy as np
+    import sounddevice as sd
+    try:
+        sd.query_devices(kind="input")
+    except Exception as e:
+        return "no_device", f"마이크 없음 — 기본 입력 장치를 찾지 못함({type(e).__name__})"
+    peak = [0.0]
+
+    def cb(indata, frames, t, status):
+        try:
+            peak[0] = max(peak[0], float(np.max(np.abs(indata))))
+        except Exception:
+            pass
+
+    stream = sd.InputStream(samplerate=sr, channels=1, dtype="float32", callback=cb)
+    try:
+        stream.start()
+        time.sleep(seconds)
+        stream.stop()
+    finally:
+        stream.close()
+    if peak[0] > 0.0:
+        return "ok", "마이크 OK"
+    if sys.platform == "darwin":
+        return "denied", ("마이크 소리 없음 — 권한이 없거나(허용 대화상자가 떠 있으면 '허용') 음소거. " + MIC_HELP_MAC)
+    return "denied", "마이크 소리 없음 — 마이크 권한·음소거를 확인하세요"
+
+
+def probe_microphone(seconds: Optional[float] = None, sr: int = 16000,
+                     timeout: Optional[float] = None) -> tuple:
+    """시작 때 기본 입력 장치를 잠깐 열었다 닫는다 → ``(상태, 자기 점검 문구)``. 예외를 던지지 않는다.
+
+    목적(최종 리뷰): macOS 는 마이크를 **처음 열 때** 권한을 묻는다. 지금까지는 첫 푸시투토크 누름(게임 중)에 처음 열어
+    대화상자가 게임 위에 뜨고 그 말이 사라졌다. 시작할 때 한 번 열어 두면 대화상자가 게임 전에 뜬다(오버레이 모드면
+    LoLCoach 앱 이름으로). 첫 누름 때 녹음 스트림은 예전처럼 다시 연다.
+
+    상태:
+      · ``"ok"`` — 소리가 들어온다(표본 중 0 이 아닌 값이 있다).
+      · ``"denied"`` — 열렸지만 표본이 전부 0. [Hypothesis] macOS 는 권한이 없거나 대화상자에 아직 답하지 않았으면
+        오류 없이 0 만 준다(음소거된 외장 마이크도 같아 보인다). 그래서 문구는 '권한 또는 음소거'로 둘 다 말한다.
+      · ``"no_device"`` — 기본 입력 장치가 없다. · ``"error"`` — 열기 실패 또는 ``timeout`` 안에 끝나지 않음.
+    seconds : 열어 두는 시간(None = ``MIC_PROBE_S``). sr : 표본 빈도(받아쓰기와 같은 16kHz).
+    timeout : 이 안에 안 끝나면 "error"(None = ``MIC_PROBE_TIMEOUT_S``). 스트림 시작이 대화상자 등으로 멈춰도 앱 시작이
+        막히지 않게 다른 스레드에서 돈다(늦게 끝나면 그 스레드가 스트림을 닫는다).
+    """
+    secs = MIC_PROBE_S if seconds is None else float(seconds)
+    limit = MIC_PROBE_TIMEOUT_S if timeout is None else float(timeout)
+    box: dict = {}
+
+    def run():
+        try:
+            box["r"] = _probe_microphone_once(secs, sr)
+        except Exception as e:
+            hint = f" — {MIC_HELP_MAC}" if sys.platform == "darwin" else ""
+            box["r"] = ("error", f"마이크 열기 실패({type(e).__name__}: {e}){hint}")
+
+    t = threading.Thread(target=run, name="coach-mic-probe", daemon=True)
+    t.start()
+    t.join(limit)
+    r = box.get("r")
+    if r is None:
+        return "error", "마이크 응답 없음 — 권한 대화상자가 떠 있으면 '허용'을 누르세요"
+    return r
+
+
 class _Recorder:
     """sounddevice InputStream 으로 누르는 동안 녹음."""
 
@@ -385,6 +458,9 @@ class PushToTalk:
     stt_device : STT 를 새로 만들 때의 장치("auto"|"cpu"|"mps", ``STT`` 참조).
     on_device_fallback : STT 가 mps 를 버리고 CPU 로 바꿀 때 한 번 부를 콜백(이유). 앱이 짧은 발화
         ("음성 인식을 CPU 로 바꿨어요")로 잇는다. 로그 한 줄은 이 클래스가 남긴다.
+    mic_check : True 면 STT 녹음 경로가 켜질 때(``start``) 마이크를 한 번 열었다 닫고(``probe_microphone``) 결과를
+        시작 문구에 붙인다 — macOS 권한 대화상자가 게임 중 첫 누름이 아니라 시작 때 뜨게. 결과가 OK 가 아니어도
+        푸시투토크는 켜 둔다(권한을 나중에 주면 바로 동작). 기본 False = 예전처럼 첫 누름에 처음 연다(테스트·직접 사용).
     """
 
     def __init__(self, hotkey: str, on_text: Callable[[str], None], *,
@@ -394,7 +470,8 @@ class PushToTalk:
                  log: Callable[[str], None] = lambda m: print(m, flush=True),
                  ptt: str = "", hint_fn: Optional[Callable[[], str]] = None,
                  enabled_fn: Optional[Callable[[], bool]] = None, model_size: str = "small",
-                 stt_device: str = "auto", on_device_fallback: Optional[Callable[[str], None]] = None):
+                 stt_device: str = "auto", on_device_fallback: Optional[Callable[[str], None]] = None,
+                 mic_check: bool = False):
         from coach.io.ptt_mouse import mouse_button_from_spec
         self.hotkey = resolve_hotkey(hotkey)
         self.ptt = str(ptt or "").strip()
@@ -413,6 +490,8 @@ class PushToTalk:
         self.model_size = model_size
         self.stt_device = stt_device
         self.on_device_fallback = on_device_fallback
+        self.mic_check = mic_check
+        self.mic_status = ""                 # 시작 때 마이크 확인 결과("ok"|"denied"|"no_device"|"error", 안 했으면 "")
         self._rec = None
         self._handles: list = []
         self._recording = False
@@ -480,6 +559,13 @@ class PushToTalk:
 
         threading.Thread(target=run, name="coach-stt-warmup", daemon=True).start()
 
+    def _mic_note(self) -> str:
+        """``mic_check`` 면 시작 때 마이크 확인 → 시작 문구 괄호 안에 붙일 말(" · 마이크 OK" 등). 아니면 빈 문자열."""
+        if not self.mic_check:
+            return ""
+        self.mic_status, text = probe_microphone()
+        return f" · {text}"
+
     def _start_mouse(self) -> tuple[bool, str]:
         """마우스 버튼 푸시투토크(``MouseButtonPTT``) + 선택적 승인 핫키. (성공, 사유)."""
         from coach.io.ptt_mouse import MouseButtonPTT
@@ -499,7 +585,7 @@ class PushToTalk:
         self._mouse = m
         if stt_ok:
             self._warmup_async()
-        mode = "STT" if stt_ok else "브리핑 요청"
+        mode = ("STT" + self._mic_note()) if stt_ok else "브리핑 요청"
         msg = f"마우스 버튼 {self.mouse_button}({mode})"
         if self.approve_hotkey and self.on_approve is not None:
             aok, awhy = self.available()
@@ -544,7 +630,8 @@ class PushToTalk:
         except Exception as e:  # 권한 부족 등
             hint = ACCESSIBILITY_HELP if sys.platform == "darwin" else "관리자 권한으로 실행해 보세요"
             return False, f"핫키 등록 실패({type(e).__name__}: {e}) — {hint}"
-        mode = "STT" if stt_ok else "브리핑 요청"
+        # 녹음 핫키가 실제로 걸렸을 때만 마이크를 확인한다(승인 핫키만 있으면 마이크를 쓸 일이 없다)
+        mode = ("STT" + (self._mic_note() if self._rec is not None else "")) if stt_ok else "브리핑 요청"
         return True, f"핫키 {self.hotkey}({mode})" + (f", 승인 {self.approve_hotkey}" if self.approve_hotkey else "")
 
     def _press(self) -> None:

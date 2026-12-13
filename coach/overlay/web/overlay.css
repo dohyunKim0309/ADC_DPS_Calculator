@@ -118,6 +118,7 @@ img{-webkit-user-drag:none}
   border:1px solid rgba(160,155,140,.45)}
 .now .it .fb{font-size:8px}
 .now .plus{color:var(--mute);font-size:11px}
+.now .save{font-size:11.5px;font-weight:600;color:var(--gold)}   /* 저축 추천: 아이콘·동전 대신 */
 .coin{display:inline-block;flex:none;width:8px;height:8px;border-radius:50%;margin:0 0 0 2px;
   background:radial-gradient(circle at 35% 35%,#f6dfa0,#b8892c)}
 .gold{font-size:12px;font-weight:600;color:#f0d58c;font-variant-numeric:tabular-nums}
