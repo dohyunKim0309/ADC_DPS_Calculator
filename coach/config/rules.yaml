@@ -1,0 +1,127 @@
+# coach 규칙 파일 — 사용자·LLM 이 수정한다(LLM 은 propose → 사용자 승인 → apply 경로로만).
+# 필드: id, enabled, description, when(안전한 식), say(템플릿), priority(0 긴급~3 정보),
+#       cooldown(초), once_per(변수명|game), tags, ttl. 변수 목록: coach/live/rules.py KNOWN_VARIABLES.
+# 저장 시 주석은 이 머리말만 보존된다 — 규칙 설명은 description 필드에 쓴다.
+version: 1
+rules:
+- id: dragon_recall
+  enabled: true
+  description: >-
+    원소 용 스폰 60~45초 전 구간에 진입하면 1회. 귀환→복귀 왕복(약 40~50초 [Hypothesis])을
+    감안해 용 싸움에 맞출 수 있는 마지막 귀환 타이밍을 알린다. 용 회차(dragon_epoch)마다 1회.
+  when: dragon_spawn_in <= 60 and dragon_spawn_in > 45 and not dragon_is_elder
+  say: 용 1분 전입니다. 지금 귀환하면 용 싸움에 맞춰 돌아올 수 있습니다.
+  priority: 1
+  cooldown: 120
+  once_per: dragon_epoch
+  tags: [objective, dragon, recall]
+- id: elder_prep
+  enabled: true
+  description: 장로 용 스폰 1분 전. 장로는 한타 승패를 가르므로 우선순위 1.
+  when: dragon_is_elder and dragon_spawn_in <= 60 and dragon_spawn_in > 45
+  say: 장로 용 1분 전입니다. 귀환해서 아이템을 맞추고 함께 움직이세요.
+  priority: 1
+  cooldown: 120
+  once_per: dragon_epoch
+  tags: [objective, dragon, elder]
+- id: baron_prep
+  enabled: true
+  description: 바론 스폰 1분 전. 바론 회차(baron_epoch)마다 1회.
+  when: baron_spawn_in <= 60 and baron_spawn_in > 45
+  say: 바론 1분 전입니다. 사이드 웨이브를 정리하고 바론 주변 시야를 준비하세요.
+  priority: 1
+  cooldown: 120
+  once_per: baron_epoch
+  tags: [objective, baron]
+- id: grubs_soon
+  enabled: true
+  description: 공허 유충 스폰 30초 전(정보성). 원딜은 직접 참여보다 바텀 웨이브 관리가 보통이다.
+  when: grubs_spawn_in <= 30 and grubs_spawn_in > 20
+  say: 공허 유충 30초 전입니다. 바텀 웨이브 상태를 확인하세요.
+  priority: 3
+  cooldown: 300
+  once_per: game
+  tags: [objective, grubs]
+- id: atakhan_soon
+  enabled: true
+  description: 아타칸 스폰 1분 전(정보성). [Hypothesis] 아타칸 스폰 시각은 timings.yaml 미검증 값.
+  when: atakhan_spawn_in <= 60 and atakhan_spawn_in > 45
+  say: 아타칸 1분 전입니다.
+  priority: 2
+  cooldown: 300
+  once_per: game
+  tags: [objective, atakhan]
+- id: cannon_wave_push
+  enabled: true
+  description: >-
+    내 라인에 '대포 직전 웨이브'가 막 도착한 순간(도착 후 5초 이내, 다음 도착 웨이브가 대포).
+    이 웨이브를 쌓아 대포와 함께 한 번에 밀어 넣는 프리징/슬로푸시 → 크래시 타이밍 힌트.
+    라인전(20분 전)에만. 웨이브 도착 시각은 근사 [Hypothesis].
+  when: cannon_arrives_next and my_lane_last_wave_arrived_ago >= 0 and my_lane_last_wave_arrived_ago <= 5 and game_time < 1200
+  say: 다음이 대포 웨이브입니다. 웨이브를 모았다가 스킬로 한 번에 밀어 넣는 타이밍입니다.
+  priority: 3
+  cooldown: 60
+  tags: [wave, laning]
+- id: can_complete_item
+  enabled: true
+  description: >-
+    1순위 추천 목표 완성템을 지금 골드로 완성할 수 있게 된 순간 1회(완성 시 끊김 없이 귀환 고려).
+    reco 가 없거나 미지원 챔피언이면 can_complete_item 이 False 라 발화하지 않는다.
+  when: can_complete_item and not is_dead
+  say: '{reco_target_name} 완성 골드가 모였습니다. 안전할 때 귀환을 고려하세요.'
+  priority: 2
+  cooldown: 90
+  tags: [items, recall]
+- id: shop_while_dead
+  enabled: true
+  description: >-
+    내가 죽은 순간(상점 이용 가능) 지금 살 것을 알려 준다. 저축 권고면 buy_now 가 비어 발화하지 않는다.
+  when: is_dead and can_afford_component and reco_buy_now_name != null
+  say: '부활 대기 중입니다. {reco_buy_now_name} 구매를 추천합니다({reco_buy_now_cost}골드).'
+  priority: 2
+  cooldown: 30
+  tags: [items, shop]
+- id: level6_spike
+  enabled: true
+  description: 내가 6레벨에 도달한 순간 1회(궁극기 파워 스파이크).
+  when: level >= 6
+  say: 6레벨입니다. 궁극기로 교전 각을 다시 보세요.
+  priority: 2
+  cooldown: 0
+  once_per: game
+  tags: [power_spike]
+- id: level_behind_lane
+  enabled: true
+  description: 라인 상대보다 2레벨 이상 낮아진 순간(교전 자제).
+  when: level_diff <= -2 and not is_dead
+  say: 상대 원딜보다 레벨이 두 단계 낮습니다. 무리한 교전은 피하세요.
+  priority: 2
+  cooldown: 120
+  tags: [laning]
+- id: low_hp
+  enabled: true
+  description: 내 체력이 25% 미만으로 떨어진 순간.
+  when: my_hp_pct < 25 and not is_dead
+  say: 체력이 낮습니다. 무리하지 말고 귀환을 고려하세요.
+  priority: 1
+  cooldown: 45
+  ttl: 4
+  tags: [survival]
+- id: enemy_flash_down
+  enabled: true
+  description: 추적 중인 적 점멸이 하나라도 빠진 순간(0→1). 소환사 주문 추적 입력이 있어야 동작.
+  when: enemy_flash_down_count >= 1
+  say: 적 점멸이 빠져 있습니다. 교전 각을 보세요.
+  priority: 2
+  cooldown: 30
+  tags: [spells]
+- id: jungle_seen_top
+  enabled: false
+  description: >-
+    vision 이 적 정글을 탑 쪽(구역 id: coach/vision/zones.py)에서 10초 이내에 봤으면 바텀 압박 기회.
+    vision 은 선택 기능이고 실화면 정확도가 미검증 [Experimental] 이라 기본 꺼 둠.
+  when: (enemy_jungle_last_seen_zone == 'enemy_jungle_top' or enemy_jungle_last_seen_zone == 'ally_jungle_top' or enemy_jungle_last_seen_zone == 'river_top' or enemy_jungle_last_seen_zone == 'baron_pit') and enemy_jungle_seen_ago <= 10
+  say: 적 정글이 탑 쪽에 보였습니다. 바텀에서 압박할 기회입니다.
+  priority: 2
+  cooldown: 60
+  tags: [vision, jungle]

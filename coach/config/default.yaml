@@ -1,0 +1,61 @@
+# coach 전역 기본 설정. 사용자 오버라이드: ~/.lolcoach/config.yaml 또는 환경변수 LOLCOACH_CONFIG(파일 경로).
+# 오버라이드는 이 파일 위에 "깊은 병합"된다(지정한 키만 바뀜).
+
+live:
+  base_url: "https://127.0.0.1:2999"
+  poll_interval: 0.5          # 초
+  max_backoff: 5.0            # 게임 없음/오류 시 폴링 간격 상한(초)
+  connect_timeout: 0.5
+  read_timeout: 1.0
+  # verify: "auto" = riotgames.pem 다운로드·캐시 후 사용, 실패 시 localhost 한정 검증 끔
+  #         false  = 검증 끔(localhost 만 허용), 또는 pem 파일 경로
+  verify: "auto"
+  cert_url: "https://static.developer.riotgames.com/docs/lol/riotgames.pem"
+  cert_cache: "~/.lolcoach/riotgames.pem"
+  record: false               # true 면 폴 결과를 record_dir 에 JSONL.gz 로 녹화
+  record_dir: "~/.lolcoach/recordings"
+
+data:
+  version: "latest"           # 정적 데이터 버전(커밋된 스냅샷 coach/data/snapshot/ 기준). 게임 세션마다 고정
+  lang: "ko_KR"
+
+reco:
+  # 즉시 ↔ 미래 손잡이는 gamma 하나다(DESIGN §4). 0 = 지금 칸 효율만, 1 = 먼 미래도 같은 무게.
+  gamma: null                 # null = adc_sim settings 의 기본(0.8)/챔피언별 오버라이드(현재 없음) 사용
+  rank_by: "mdpg"             # "mdpg" | "score"
+  budget_s: 3.0
+  target_weights: [0.5, 0.3, 0.2]
+
+agent:
+  enabled: true
+  model: "claude-opus-5-5"
+  effort: "low"
+  max_tokens: 400
+  max_tool_loops: 3           # 한 턴의 API 호출 상한
+  history_turns: 6            # 대화 기록(텍스트만) 유지 턴 수
+  calls_per_game: 40          # 게임당 API 호출 예산
+  auto_budget_frac: 0.75      # 자동 브리핑은 예산의 이 비율까지만(나머지는 질문용)
+  min_auto_interval: 60       # 자동 브리핑 사이 최소 게임 초(사망 브리핑은 예외)
+  objective_lead: 300         # 용/바론 몇 초 전에 계획 브리핑
+  fallbacks: true             # 서버 측 거절 폴백(server-side-fallback 베타)
+  summary_tokens: 600         # 상태 요약 토큰 상한
+  timeout: 20                 # API 요청 타임아웃(초)
+  briefings: {death: true, objective: true, shop: true}
+
+voice:
+  tts: true
+  tts_engine: "auto"
+  stt: false
+  hotkey: "ctrl+alt+space"    # 푸시투토크(STT 없으면 상점 브리핑 요청)
+  approve_hotkey: null        # 규칙 변경 승인 핫키(예 "ctrl+alt+y"). null = 콘솔에서 "승인"
+
+vision:
+  enabled: false
+  fps: 2
+  minimap_scale: 33           # 클라 설정의 미니맵 크기(0~100)
+  resolution: [1920, 1080]
+
+rules:
+  path: null                  # null = 패키지 내장 coach/config/rules.yaml
+  timings_path: null          # null = 패키지 내장 coach/config/timings.yaml
+  backup_dir: null            # null = 규칙 파일 옆 .backup/

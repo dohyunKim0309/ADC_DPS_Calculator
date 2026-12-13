@@ -6,7 +6,7 @@ from adc_sim.engine import run_simulation
 def test_stats_and_mana():
     c = CogMaw(level=11, q_level=5)
     assert c.name == "Kog'Maw"
-    assert abs(c.base_ad - 61) < 1e-9 and abs(c.ad_growth - 3.11) < 1e-9
+    assert abs(c.base_ad - 61) < 1e-9 and abs(c.ad_growth - 3.1) < 1e-9   # 16.24: 3.11→3.1
     assert abs(c.base_as - 0.665) < 1e-9 and abs(c.as_ratio - 0.665) < 1e-9
     assert c.base_range == 500
     assert abs(c.base_mana - 325) < 1e-9 and abs(c.mana_growth - 40) < 1e-9

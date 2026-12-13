@@ -11,7 +11,7 @@ def _true_component(champ, target, time=0.0):
 
 
 def test_silverbolts_every_third_hit():
-    v = Vayne(level=11, w_level=5)          # W5 → 10% maxHP, floor 110
+    v = Vayne(level=11, w_level=5)          # W5 → 10% maxHP, floor 100 (16.24; 옛 110)
     v.init_combat_state()
     target = Target(hp=3000, armor=0, magic_resist=0, bonus_hp=1500)
     # 평타 1,2 = 0, 평타 3 = 발동, 4,5 = 0, 6 = 발동
@@ -23,18 +23,19 @@ def test_silverbolts_every_third_hit():
 
 
 def test_silverbolts_uses_max_of_floor_and_pct():
-    # 고HP 대상: 10%·3000 = 300 > floor 110 → 300
+    # 고HP 대상: 10%·3000 = 300 > floor 100 → 300  (16.24: W5 floor 110→100)
     v = Vayne(level=11, w_level=5)
     v.init_combat_state()
     big = Target(hp=3000, armor=0, magic_resist=0, bonus_hp=1500)
     v.get_one_hit_damage(big); v.get_one_hit_damage(big)
     assert abs(_true_component(v, big) - 300.0) < 1e-6
-    # 저HP 대상: 10%·500 = 50 < floor 110 → 110
+    # 저HP 대상: 10%·500 = 50 < floor 100 → 100
+    assert Vayne.W_FLOOR[4] == 100.0 and Vayne.W_PCT[4] == 0.10
     v2 = Vayne(level=11, w_level=5)
     v2.init_combat_state()
     small = Target(hp=500, armor=0, magic_resist=0, bonus_hp=0)
     v2.get_one_hit_damage(small); v2.get_one_hit_damage(small)
-    assert abs(_true_component(v2, small) - 110.0) < 1e-6
+    assert abs(_true_component(v2, small) - 100.0) < 1e-6
 
 
 def test_silverbolts_amplified_by_damage_increase_not_mitigation():
