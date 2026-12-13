@@ -17,7 +17,18 @@ import json
 import sys
 
 from adc_sim.simulations import yunara as Y
-from adc_sim.simulations.yunara import SimCache, sim_half, SHARD_SCENARIOS
+from adc_sim.simulations import receding
+from adc_sim.simulations.yunara import SimCache, SHARD_SCENARIOS
+
+_SPEC = Y.build_spec()
+
+
+def sim_half(cache, done, nxt):
+    """하프 코어 선택(DPS, 골드, 재료) — 33d0115 에서 yunara.sim_half 가 receding.select_half 로 옮겨졌다.
+
+    이 도구는 그 이동 이후 ImportError 로 실행되지 않았다(2026-12-13 발견·수정). 로직은 같다.
+    """
+    return receding.select_half(_SPEC, cache, done, nxt)
 from adc_sim.data.items_data import ADC_PACKAGES_VIABLE
 
 PKG = [p for p in ADC_PACKAGES_VIABLE if p["label"] == "Bow+Glut"][0]  # 도란활+탐욕+민첩함
