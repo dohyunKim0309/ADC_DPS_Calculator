@@ -20,11 +20,14 @@ from __future__ import annotations
 import copy
 import itertools
 import json
+import logging
 import threading
 from dataclasses import asdict, is_dataclass
 from typing import Any, Callable, Optional
 
 from coach.agent import summary as _summary
+
+log = logging.getLogger(__name__)
 
 SPELL_MARK_DEDUPE_S = 15.0   # 같은 대상·주문 표시를 이 게임 시간(초) 안에 반복하면 멱등 처리
 
@@ -378,7 +381,10 @@ class CoachHub:
         대상 해석은 ``resolve_player``('적 원딜', '징크스' …), 주문 이름 정규화는 coach.live.spells.normalize_spell.
         멱등: 같은 (플레이어, 주문) 을 ``SPELL_MARK_DEDUPE_S`` 게임초 안에 다시 표시하면 기록하지 않고
         ``already_marked`` 를 돌려준다(LLM 재시도·사용자 중복 입력 대비; 추적기 자체도 3초 멱등).
+        기록은 추적기 ``record_use``(음성·클릭과 같은 경로): ? 구간이면 재사용으로 보고 통찰을 추론하며, 그때
+        결과에 ``reused: True`` 와 추론된 ``cosmic`` 이 붙는다.
         undo=True: (target, spell) 의 마지막 기록을 취소. 해석 실패 시 이 허브가 마지막으로 기록한 것을 취소.
+        재사용이 만든 기록이면 추적기 ``undo`` 가 재사용 전 상태(직전 기록·통찰)까지 되돌린다.
         """
         tr = self.spells
         s = self.state
@@ -418,13 +424,24 @@ class CoachHub:
             last = self._recent_marks.get(k)
             if last is not None and abs(now - last) < SPELL_MARK_DEDUPE_S:
                 return {"status": "already_marked", "at": _summary.mmss(last)}
-            st = tr.mark_used(p.riot_id, key, now, source="agent")
+            # 음성·클릭과 같은 기록 경로: ? 구간이면 재사용으로 보고 통찰을 추론한다(스펙 §6.3).
+            # record_use 가 없는 추적기(가짜 등)는 예전처럼 mark_used.
+            if hasattr(tr, "record_use"):
+                how = tr.record_use(p.riot_id, key, now, source="agent")
+                st = tr.status(p.riot_id, key, now) if hasattr(tr, "status") else None
+            else:
+                how, st = "used", tr.mark_used(p.riot_id, key, now, source="agent")
             self._recent_marks[k] = now
             self._mark_log.append(k)
-            return {"status": "marked",
-                    "target": tr.label(p.riot_id) if hasattr(tr, "label") else p.champion,
-                    "spell": SPELL_KO.get(key, key), "at": _summary.mmss(now),
-                    "back_in": _summary.mmss(getattr(st, "remaining", None))}
+            out = {"status": "marked",
+                   "target": tr.label(p.riot_id) if hasattr(tr, "label") else p.champion,
+                   "spell": SPELL_KO.get(key, key), "at": _summary.mmss(now),
+                   "back_in": _summary.mmss(getattr(st, "remaining", None))}
+            if how == "reused":
+                out["reused"] = True
+                if hasattr(tr, "cosmic"):
+                    out["cosmic"] = tr.cosmic(p.riot_id)
+            return out
 
     def spell_click(self, player: str, spell: str) -> dict:
         """오버레이 적 주문 칸 클릭(스펙 §6.3 클릭 규칙) → ``{"status": ..., "label": ...}``.
@@ -436,7 +453,7 @@ class CoachHub:
         label: 받기 문장 몸통(한국어, 짧은 구어) — used/reused ``"케이틀린 노플"``, cancelled ``"케이틀린 플 취소"``,
         unavailable ``""``. 앱은 이것을 그대로 받기("오케이, …")에 쓴다.
         기록·취소는 ``mark_spell`` 과 같은 멱등·취소 장부(``_recent_marks``/``_mark_log``)에도 반영해
-        /undo·LLM 중복 표시가 클릭과 어긋나지 않게 한다.
+        /undo·LLM 중복 표시가 클릭과 어긋나지 않게 한다. 예외를 던지지 않는다(추적기 예외 → 경고 로그 + unavailable).
         """
         unavailable = {"status": "unavailable", "label": ""}
         tr = self.spells
@@ -447,6 +464,7 @@ class CoachHub:
             from coach.live.spells import SPELL_SHORT_KO, normalize_spell
         except Exception:
             return unavailable
+        player, spell = str(player or ""), str(spell or "")      # 웹 메시지 값이 이상해도 예외 없이
         key = normalize_spell(spell) if spell else None
         p = s.find_player(player) if player else None
         if p is None or not key:
@@ -456,9 +474,13 @@ class CoachHub:
         now = s.game_time
         k = (p.riot_id, key)
         with self._lock:
-            if hasattr(tr, "update_state"):
-                tr.update_state(s)          # 아이템 가속·라벨 최신화(handle_command 와 같은 규약)
-            status = tr.click(p.riot_id, key, now)
+            try:
+                if hasattr(tr, "update_state"):
+                    tr.update_state(s)      # 아이템 가속·라벨 최신화(handle_command 와 같은 규약)
+                status = tr.click(p.riot_id, key, now)
+            except Exception:
+                log.warning("spell_click(%s, %s) 실패 — 기록하지 않음", p.riot_id, key, exc_info=True)
+                return unavailable
             if status == "cancelled":
                 self._recent_marks.pop(k, None)
                 if k in self._mark_log:

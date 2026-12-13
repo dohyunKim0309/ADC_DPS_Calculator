@@ -309,3 +309,39 @@ def test_example_fixture_is_current_contract():
     assert [e["id"] for e in s["enemies"]] == [f"Player{i}#TEST" for i in range(1, 6)]
     assert {sp["phase"] for e in s["enemies"] for sp in e["spells"]} == PHASES
     assert s == anonymize(example_state())
+
+
+def test_mixed_positions_clear_all_labels():
+    """한 명이라도 포지션을 모르면 다섯 라벨을 모두 비운다(섞지 않음). 강타 든 적 먼저 + API 순서는 그대로."""
+    raw = _raw()
+    for p in raw["allPlayers"]:
+        if "Zed" in p["rawChampionName"]:
+            p["position"] = "NONE"
+        if "Thresh" in p["rawChampionName"]:
+            p["position"] = ""
+    hub = CoachHub()
+    hub.set_state(parse_allgamedata(raw))
+    s = overlay_state(hub)
+    check_contract(s)
+    assert [e["position"] for e in s["enemies"]] == [""] * 5
+    assert [e["name"] for e in s["enemies"]] == ["녹턴", "다리우스", "제드", "징크스", "쓰레쉬"]
+
+
+def test_safe_warns_once_per_section(monkeypatch, caplog):
+    """칸 실패는 칸마다 처음 한 번만 warning, 반복은 debug."""
+    import coach.overlay.state as S
+
+    monkeypatch.setattr(S, "_WARNED", set())
+
+    class Boom:
+        def summary(self, state):
+            raise RuntimeError("timers down")
+
+    hub = CoachHub(timers=Boom())
+    hub.set_state(parse_allgamedata(_raw()))
+    with caplog.at_level("DEBUG", logger="coach.overlay.state"):
+        overlay_state(hub)
+        overlay_state(hub)
+        overlay_state(hub)
+    timer_recs = [r for r in caplog.records if "timers" in r.getMessage()]
+    assert [r.levelname for r in timer_recs] == ["WARNING", "DEBUG", "DEBUG"]

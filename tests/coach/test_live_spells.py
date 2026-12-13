@@ -192,3 +192,27 @@ def test_chat_sets_exact_remaining_and_infers_cosmic():
     s = tr.status(th, "SummonerFlash", 200.0)
     assert s.remaining == pytest.approx(154.0) and s.remaining_min == s.remaining_max
     assert tr.apply_chat_message("hello", st) is None
+
+
+def test_chat_parser_sender_prefix_without_colon():
+    """OCR 이 '이름 (챔피언)' 뒤 ': ' 를 빼먹어도 보낸 사람의 챔피언을 대상으로 고르지 않는다."""
+    names = ["카이사", "징크스"]                               # 보낸 사람 챔피언이 먼저(이름 길이도 같음)
+    for line in ("나원딜 (카이사) 징크스 점멸 - 245초", "나원딜 (카이사):징크스 점멸 - 245초",
+                 "12:34 나원딜(카이사) 징크스 점멸 - 245초", "나원딜 (카이사): 징크스 점멸 - 245초"):
+        m = parse_chat_spell_timer(line, names)
+        assert (m.champion, m.spell, m.remaining) == ("징크스", "SummonerFlash", 245.0), line
+    m = parse_chat_spell_timer("Joueur (Ahri) Attendez Jinx Saut eclair - 245 sec.", ["Ahri", "Jinx"])
+    assert (m.champion, m.remaining) == ("Jinx", 245.0)
+    # 괄호 안이 챔피언이 아니면 보낸 사람으로 보지 않는다(본문을 잘라 먹지 않음)
+    m = parse_chat_spell_timer("징크스 점멸 (245초)", names)
+    assert (m.champion, m.spell, m.remaining) == ("징크스", "SummonerFlash", 245.0)
+
+
+def test_chat_parser_hour_timestamp():
+    """1시간 넘은 게임의 'h:mm:ss' 타임스탬프를 남은 시간으로 읽지 않는다."""
+    m = parse_chat_spell_timer("1:02:03 Jinx Flash", ["Jinx"])
+    assert (m.champion, m.spell, m.remaining) == ("Jinx", "SummonerFlash", None)
+    m = parse_chat_spell_timer("1:02:03 Nelo (Ambessa) Morgana a utilise Saut eclair", ["Ambessa", "Morgana"])
+    assert (m.champion, m.remaining) == ("Morgana", None)
+    m = parse_chat_spell_timer("[1:02:03] Jinx Flash 4:05", ["Jinx"])
+    assert m.remaining == 245

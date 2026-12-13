@@ -184,3 +184,67 @@ def test_hub_spell_click_unavailable(game):
     assert hub.spell_click(darius, "SummonerHeal")["status"] == "unavailable"       # 다리우스는 회복 없음
     assert hub.spell_click(darius, "")["status"] == "unavailable"
     assert not tr.status(darius, "SummonerHeal", st.game_time).tracked
+
+
+# ───────────────────────── Task 1b: 입력 경로 일관성 ─────────────────────────
+def test_hub_undo_after_reuse_restores_previous(game):
+    """? 구간 재사용(record_use) 뒤 허브 취소(음성 '취소'·/undo·LLM undo 공용 경로) → 직전 기록·통찰 복원."""
+    st, tr, darius, _jinx = game
+    hub = _hub(st, tr)
+    tr.mark_used(darius, FLASH, 100.0)
+    assert tr.record_use(darius, FLASH, 356.0) == "reused" and tr.cosmic(darius) == "assumed_yes"
+    assert hub.mark_spell("다리우스", "플", undo=True)["status"] == "undone"
+    assert tr.cosmic(darius) == "unknown"
+    assert tr.status(darius, FLASH, 357.0).used_at == 100.0
+    assert tr.phase(darius, FLASH, 357.0)[0] == "maybe"
+
+
+def test_slash_undo_after_reuse_click_restores_previous(game):
+    """클릭 재사용 → /undo(대상 없이 마지막 기록 취소) 도 클릭 취소와 똑같이 복원."""
+    _st, tr, darius, _jinx = game
+    hub = _hub(_state(gameTime=100.0), tr)
+    assert hub.spell_click(darius, FLASH)["status"] == "used"
+    hub.set_state(_state(gameTime=356.0))
+    assert hub.spell_click(darius, FLASH)["status"] == "reused"
+    assert hub.mark_spell("", "", undo=True)["status"] == "undone"
+    assert tr.cosmic(darius) == "unknown"
+    assert tr.status(darius, FLASH, 356.0).used_at == 100.0
+
+
+def test_undo_chain_after_reuse_then_new_record(game):
+    """재사용 → 다른 새 기록 → 취소 2번: 새 기록 취소(재사용 기록 복원) → 재사용 취소(직전 기록·통찰 복원)."""
+    _st, tr, darius, _jinx = game
+    tr.mark_used(darius, FLASH, 100.0)
+    tr.record_use(darius, FLASH, 356.0)
+    tr.mark_used(darius, FLASH, 380.0)                     # 쿨 중 다시 기록(기존 동작: 직전은 history 로)
+    assert tr.undo(darius, FLASH) and tr.status(darius, FLASH, 381.0).used_at == 356.0
+    assert tr.cosmic(darius) == "assumed_yes"
+    assert tr.undo(darius, FLASH) and tr.status(darius, FLASH, 381.0).used_at == 100.0
+    assert tr.cosmic(darius) == "unknown"
+
+
+def test_llm_mark_spell_reuses_in_maybe_window(game):
+    """LLM 도구 mark_spell_used 도 record_use 로 기록 → ? 구간이면 재사용 추론."""
+    _st, tr, darius, _jinx = game
+    hub = _hub(_state(gameTime=100.0), tr)
+    assert hub.mark_spell("적 탑", "플")["status"] == "marked"
+    hub.set_state(_state(gameTime=356.0))
+    r = hub.mark_spell("적 탑", "플")
+    assert r["status"] == "marked" and r.get("reused") is True
+    assert tr.cosmic(darius) == "assumed_yes"
+    assert tr.status(darius, FLASH, 356.0).used_at == 356.0
+
+
+def test_spell_click_tracker_error_is_unavailable(game, caplog):
+    """추적기가 예외를 던져도 spell_click 은 unavailable 을 돌려주고 로그를 남긴다."""
+    st, _tr, darius, _jinx = game
+
+    class Broken(SummonerSpellTracker):
+        def click(self, player, spell, now):
+            raise RuntimeError("boom")
+
+    hub = _hub(st, Broken())
+    with caplog.at_level("WARNING", logger="coach.agent.tools"):
+        assert hub.spell_click(darius, FLASH) == {"status": "unavailable", "label": ""}
+    assert any("spell_click" in r.getMessage() for r in caplog.records)
+    assert hub._mark_log == []

@@ -62,12 +62,23 @@ def _int(x: Any, default: Optional[int] = None) -> Optional[int]:
     return int(round(v)) if v is not None else default
 
 
+# 이미 warning 으로 알린 칸 이름. 0.5초마다 불리므로 같은 칸의 반복 실패는 debug 로만 남긴다.
+_WARNED: set = set()
+
+
 def _safe(fn: Callable[[], Any], default: Any, what: str) -> Any:
-    """fn() 결과, 예외면 default(디버그 로그만 — 오버레이 한 칸의 실패가 전체를 막지 않게)."""
+    """fn() 결과, 예외면 default(오버레이 한 칸의 실패가 전체를 막지 않게).
+
+    칸(what)마다 첫 실패는 warning(+traceback), 그 뒤 반복은 debug.
+    """
     try:
         return fn()
     except Exception:
-        log.debug("overlay_state: %s 실패", what, exc_info=True)
+        if what in _WARNED:
+            log.debug("overlay_state: %s 실패(반복)", what, exc_info=True)
+        else:
+            _WARNED.add(what)
+            log.warning("overlay_state: %s 실패 — 이 칸은 비워 둔다(같은 실패는 이후 debug)", what, exc_info=True)
         return default
 
 
@@ -181,13 +192,18 @@ def _spell_keys(p) -> list:
     return [(normalize_spell(k) or str(k)) if k else "" for k in (getattr(p, "summoner_spells", ()) or ())]
 
 
+def _positions_known(enemies: list) -> bool:
+    """적 전원의 포지션을 아는가("NONE"·"" 가 하나라도 있으면 False)."""
+    return bool(enemies) and all(p.position in POSITION_ORDER for p in enemies)
+
+
 def _order_enemies(enemies: list) -> list:
     """적 행 순서. 포지션을 다 알면 탑·정글·미드·원딜·서폿 순.
 
     포지션이 하나라도 없으면(신속 대전은 전부 "NONE") 강타 든 적을 맨 앞에, 나머지는 API 순서
     (계획 Task 1 — 스펙 §6.3 "강타 = 정글"). [Hypothesis] 강타 = 정글 배치로 충분하다(스펙 §13).
     """
-    if enemies and all(p.position in POSITION_ORDER for p in enemies):
+    if _positions_known(enemies):
         return sorted(enemies, key=lambda p: POSITION_ORDER.index(p.position))
     smite = [p for p in enemies if "SummonerSmite" in _spell_keys(p)]
     return smite + [p for p in enemies if p not in smite]
@@ -210,19 +226,26 @@ def _phase(tr, player: str, key: str, now: float) -> tuple:
 
 
 def _enemies(hub, state) -> list:
-    """적 5명 → 계약 ``enemies``. champion = DDragon 키(모르면 "" → 웹이 이름 글자로 그림), name = 표시명."""
+    """적 5명 → 계약 ``enemies``. champion = DDragon 키(모르면 "" → 웹이 이름 글자로 그림), name = 표시명.
+
+    position 라벨은 적 전원의 포지션을 알 때만 채운다 — 하나라도 모르면 다섯 칸 모두 ""(스펙 §6.3
+    "라벨은 비운다", 아는 것·모르는 것을 섞어 보이지 않는다).
+    """
     if state is None:
         return []
     tr = hub.spells
     now = float(state.game_time)
+    enemies = list(state.enemies())
+    labels = _positions_known(enemies)
     out = []
-    for p in _order_enemies(list(state.enemies())):
+    for p in _order_enemies(enemies):
         spells = []
         for key in _spell_keys(p):
             ph, rem, tot = _phase(tr, p.riot_id, key, now)
             spells.append({"key": key, "phase": ph, "remaining": rem, "total": tot})
         out.append({"id": str(p.riot_id or ""), "champion": str(p.champion_key or ""),
-                    "name": str(p.champion or ""), "position": POSITION_KO.get(p.position, ""),
+                    "name": str(p.champion or ""),
+                    "position": POSITION_KO.get(p.position, "") if labels else "",
                     "spells": spells})
     return out
 

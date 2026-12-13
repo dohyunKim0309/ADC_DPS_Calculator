@@ -210,7 +210,12 @@ CHAT_SPELL_EXTRA_ALIASES = {
     "SummonerHaste": ["fantôme", "fantome"],
     "SummonerSmite": ["châtiment", "chatiment"],
 }
-_CHAT_TS = re.compile(r"^\s*\[?\d{1,2}:\d{2}\]?\s+")
+# 줄 앞 타임스탬프: "m:ss" / "mm:ss" / 1시간 넘은 게임의 "h:mm:ss"(대괄호 선택).
+_CHAT_TS = re.compile(r"^\s*\[?(?:\d{1,2}:)?\d{1,2}:\d{2}\]?\s+")
+# 줄 앞 보낸 사람 "이름 (챔피언)" + 선택적 ':' — OCR 이 ': ' 를 빼먹어도(공백·콜론 누락) 잘라 낸다.
+# 괄호 안이 이 게임의 챔피언 이름일 때만 자른다(본문이 "징크스 점멸 (245초)" 같은 모양이어도 안전하게).
+# [Hypothesis] 한국어 클라이언트 줄도 "이름 (챔피언): 본문" 모양이다(문구 미확인, research.md §5.4).
+_CHAT_SENDER = re.compile(r"^\s*[^()\n]{1,40}?\s*\(([^()\n]{1,30})\)\s*:?\s*")
 _CHAT_SECS = re.compile(r"(\d+(?:[.,]\d+)?)\s*(?:초|secs?\b\.?|seconds?\b|s\b)", re.IGNORECASE)
 _CHAT_MMSS = re.compile(r"(?<!\d)(\d{1,2}):(\d{2})(?!\d)")
 
@@ -227,13 +232,19 @@ class ChatSpellTimer:
 def parse_chat_spell_timer(text: str, champion_names=()) -> Optional[ChatSpellTimer]:
     """게임이 쓴 '적 주문 남은 시간' 채팅 줄 파싱 → ChatSpellTimer(주문을 못 찾으면 None).
 
-    처리: 앞의 "mm:ss " 타임스탬프 제거 → 첫 ': ' 앞(보낸 사람 "이름 (챔피언)")을 버림 → 본문에서
-    챔피언 이름(champion_names 중), 주문 별칭(한/영/불), "N 초|sec|s" 또는 "m:ss" 를 찾는다.
+    처리: 앞의 "mm:ss "/"h:mm:ss " 타임스탬프 제거 → 보낸 사람 "이름 (챔피언)"(괄호 안이 champion_names 중
+    하나면 ':' 있든 없든)을 버림 — 아니면 첫 ': ' 앞을 버림 → 본문에서 챔피언 이름(champion_names 중),
+    주문 별칭(한/영/불), "N 초|sec|s" 또는 "m:ss" 를 찾는다. 보낸 사람을 먼저 잘라야 보낸 사람의 챔피언을
+    대상으로 고르지 않는다.
     """
     if not text:
         return None
     body = _CHAT_TS.sub("", text)
-    if ": " in body:
+    sender = _CHAT_SENDER.match(body)
+    known = {str(n).strip().lower() for n in champion_names if n}
+    if sender and sender.group(1).strip().lower() in known:
+        body = body[sender.end():]
+    elif ": " in body:
         body = body.split(": ", 1)[1]
     low = body.lower()
     spell = None
@@ -463,10 +474,28 @@ class SummonerSpellTracker:
         return self.status(player, key, at_game_time)
 
     def undo(self, player: str, spell: str) -> bool:
-        """마지막 사용 기록 취소(직전 기록이 있으면 복원). 취소했으면 True."""
+        """마지막 사용 기록 취소(직전 기록이 있으면 복원). 취소했으면 True.
+
+        취소할 기록이 ``record_use`` 의 ? 구간 재사용이 만든 것이면 재사용 전 상태 — 직전 기록과 통찰 추론
+        이전 값 — 까지 되돌린다. 클릭 취소·음성 "취소"·/undo·LLM undo 가 모두 이 경로라 똑같이 동작한다.
+        """
         k = (player, normalize_spell(spell) or spell)
         if k not in self._uses:
             return False
+        stash = self._reuse_undo.get(k)
+        if stash is not None and stash[0] is self._uses[k]:
+            del self._reuse_undo[k]
+            prev_use, prev_cos, prev_src = stash[1]
+            if prev_use is None:
+                del self._uses[k]
+            else:
+                self._uses[k] = prev_use
+            for store, val in ((self._cosmic, prev_cos), (self._cosmic_src, prev_src)):
+                if val is None:
+                    store.pop(player, None)
+                else:
+                    store[player] = val
+            return True
         del self._uses[k]
         hist = self._history.get(k)
         if hist:
@@ -612,6 +641,11 @@ class SummonerSpellTracker:
         k = (player, key)
         if self.phase(player, key, now)[0] == "maybe":
             before = (self._uses.get(k), self._cosmic.get(player), self._cosmic_src.get(player))
+            # [Hypothesis] ? 구간 끝(통찰 없다면 쿨 근처)에서 다시 쓰면 report_observed_ready 가 "통찰 없음"으로
+            # 추론한다. 통찰 있음 쪽 추론(구간 시작 근처)은 확실하다 — 통찰이 없으면 아직 돌아왔을 수 없으니까.
+            # 반면 끝 근처 재사용은 "통찰이 있었는데 적이 주문을 아껴 두다 늦게 썼다"와 구별되지 않는다.
+            # 규칙을 대칭으로 두는 대가로 이 오추론을 받아들인다(늦게 쓰는 경우가 드물다는 가정; 잘못 추론되면
+            # "케틀 통찰 있어"로 고치거나 취소하면 재사용 전 상태로 돌아간다). 리뷰 minor 2 — 규칙은 바꾸지 않았다.
             self.report_observed_ready(player, key, now)
             self.mark_used(player, key, now, source=source)
             self._reuse_undo[k] = (self._uses.get(k), before)
@@ -622,28 +656,13 @@ class SummonerSpellTracker:
     def click(self, player: str, spell: str, now: float) -> str:
         """오버레이 주문 칸 클릭(스펙 §6.3 클릭 규칙) → ``"used"`` | ``"reused"`` | ``"cancelled"``.
 
-        숫자 카운트다운 중(``cooldown``)이면 잘못 누른 것으로 보고 취소한다. 취소 대상이 바로 앞의 재사용
-        클릭이 만든 기록이면 그 클릭 전 상태(직전 기록·통찰 추론)까지 되돌리고, 아니면 ``undo``.
-        그 밖(ready·maybe)은 ``record_use``.
+        숫자 카운트다운 중(``cooldown``)이면 잘못 누른 것으로 보고 ``undo`` 로 취소한다(재사용이 만든 기록이면
+        그 전 상태·통찰 추론까지 되돌림 — ``undo`` 참조). 그 밖(ready·maybe)은 ``record_use``.
         """
         key = normalize_spell(spell) or spell
-        k = (player, key)
         if self.phase(player, key, now)[0] != "cooldown":
             return self.record_use(player, key, now, source="click")
-        made, before = self._reuse_undo.pop(k, (None, None))
-        if made is not None and made is self._uses.get(k):
-            prev_use, prev_cos, prev_src = before
-            if prev_use is None:
-                self._uses.pop(k, None)
-            else:
-                self._uses[k] = prev_use
-            for store, val in ((self._cosmic, prev_cos), (self._cosmic_src, prev_src)):
-                if val is None:
-                    store.pop(player, None)
-                else:
-                    store[player] = val
-        else:
-            self.undo(player, key)
+        self.undo(player, key)
         return "cancelled"
 
     def all_status(self, now: float) -> list:
