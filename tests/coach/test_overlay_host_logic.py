@@ -6,13 +6,14 @@ from __future__ import annotations
 
 import importlib
 import sys
+from pathlib import Path
 
 import pytest
 
 from coach.overlay import host
 from coach.overlay.host import (DEFAULT_SPELLS_METRICS, HEADER_H, PANEL_SPECS, OverlayHost,
                                 cocoa_rect_to_tl, count_rows, in_header, normalize_message,
-                                parse_spells_metrics, resize_keep_top, screens_from_cocoa,
+                                parse_spells_metrics, read_root_allowed, resize_keep_top, screens_from_cocoa,
                                 should_show, spells_panel_height, target_size, tl_rect_to_cocoa)
 from coach.overlay.icons import IconCache
 from coach.overlay.layout import PanelLayout
@@ -132,6 +133,78 @@ def test_host_before_start_is_inert(tmp_path):
     h.close()
     h.close()
     assert got == []
+
+
+def _web(tmp_path):
+    web = tmp_path / "repo" / "web"
+    web.mkdir(parents=True)
+    (web / "coach.html").write_text("<html></html>", encoding="utf-8")
+    (web / "spells.html").write_text("<html></html>", encoding="utf-8")
+    (web / "overlay.js").write_text("//", encoding="utf-8")
+    return web
+
+
+def _host(web, icon_root):
+    return OverlayHost(lambda m: None, PanelLayout.load(path=icon_root.parent / "o.json", screens=None),
+                       IconCache("16.24.1", root=icon_root, fetch=lambda u: None), web_dir=web)
+
+
+def test_stage_web_normal(tmp_path, monkeypatch):
+    """정상: 웹 파일을 <아이콘 루트의 부모>/overlay-web 로 복사, 읽기 허용은 그 부모 하나(홈 아님)."""
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    (tmp_path / "home").mkdir()
+    web = _web(tmp_path)
+    lc = tmp_path / "home" / ".lolcoach"
+    page_dir, root = _host(web, lc / "icons")._stage_web()
+    assert root == lc and page_dir == lc / "overlay-web"
+    assert (page_dir / "spells.html").is_file() and (lc / "icons" / "16.24.1").is_dir()
+
+
+def test_stage_web_copy_failure_falls_back_to_web_dir(tmp_path, monkeypatch, caplog):
+    """복사가 실패하면 공통 조상(홈)으로 넓히지 않고 웹 폴더만 허용 — 아이콘은 막히고 웹이 이름 글자로 그린다."""
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    (tmp_path / "home").mkdir()
+    web = _web(tmp_path)
+
+    def boom(*a, **k):
+        raise OSError("디스크 가득")
+    monkeypatch.setattr(host.shutil, "copytree", boom)
+    with caplog.at_level("WARNING", logger="coach.overlay"):
+        page_dir, root = _host(web, tmp_path / "home" / ".lolcoach" / "icons")._stage_web()
+    assert (page_dir, root) == (web, web)
+    assert any(r.levelname == "WARNING" and "복사" in r.getMessage() for r in caplog.records)
+
+
+@pytest.mark.parametrize("icon_rel", [
+    "icons",                 # 부모 = 홈
+    "../icons",              # 부모 = 홈의 조상
+    ".pi/icons",             # 부모 = ~/.pi
+    ".pi/agent/icons",       # 부모가 ~/.pi 안
+])
+def test_stage_web_refuses_home_and_pi(tmp_path, monkeypatch, caplog, icon_rel):
+    """읽기 루트가 홈이거나 그 조상이거나 ~/.pi 와 겹치면 거부(키 파일 ~/.pi/agent/auth.json 보호)."""
+    home = tmp_path / "home"
+    (home / ".pi" / "agent").mkdir(parents=True)
+    monkeypatch.setenv("HOME", str(home))
+    web = _web(tmp_path)
+    icon_root = (home / icon_rel).resolve()
+    with caplog.at_level("WARNING", logger="coach.overlay"):
+        page_dir, root = _host(web, icon_root)._stage_web()
+    assert (page_dir, root) == (web, web)
+    assert not (icon_root.parent / "overlay-web").exists()          # 복사도 안 한다
+    assert any(r.levelname == "WARNING" for r in caplog.records)
+
+
+def test_read_root_allowed(tmp_path):
+    home = tmp_path / "home"
+    (home / ".pi").mkdir(parents=True)
+    assert read_root_allowed(home / ".lolcoach", home=home) is True
+    assert read_root_allowed(tmp_path / "elsewhere", home=home) is True
+    assert read_root_allowed(home, home=home) is False
+    assert read_root_allowed(tmp_path, home=home) is False
+    assert read_root_allowed(Path("/"), home=home) is False
+    assert read_root_allowed(home / ".pi", home=home) is False
+    assert read_root_allowed(home / ".pi" / "agent", home=home) is False
 
 
 def test_host_import_without_pyobjc(monkeypatch):

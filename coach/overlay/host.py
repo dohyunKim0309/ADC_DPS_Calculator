@@ -22,6 +22,8 @@
 - 아이콘: 상태에 없는 아이콘이 있으면 백그라운드 스레드가 `IconCache.ensure_for_state` 로 받고, 새로 받은 게
   있으면 마지막 상태를 다시 넣는다. WKWebView 는 읽기 허용 폴더 밖의 파일 그림을 못 읽으므로(2026-12-14 실측)
   웹 파일을 `~/.lolcoach/overlay-web/` 로 복사해 아이콘 캐시와 같은 루트(`~/.lolcoach`)만 읽기 허용한다.
+  그 루트가 홈·홈의 조상이거나 `~/.pi`(키 파일)와 겹치거나 복사가 실패하면 넓히지 않고 웹 폴더만 허용한다
+  (아이콘 대신 이름 글자, WARNING 로그).
 
 스레드: `start()`·창 조작은 메인 스레드. `push`·`set_visible`·`close` 는 아무 스레드에서 불러도 된다(메인으로 넘김).
 오버레이 쪽 예외는 삼키고 `[overlay]` 로그만 남긴다(오버레이가 죽어도 코치는 계속, 스펙 §6.1).
@@ -156,6 +158,23 @@ def target_size(measured: Optional[Sequence[float]], minimized: bool,
     if minimized:
         h = HEADER_H
     return (w, max(h, HEADER_H))
+
+
+def read_root_allowed(root: os.PathLike | str, home: Optional[os.PathLike | str] = None) -> bool:
+    """WebView 읽기 허용 루트로 써도 되는가. 홈이나 그 조상(`/` 포함)이면, 또는 `~/.pi`(LLM 키 파일이 있는 곳)와
+    겹치면(같음·안·위) False — WebView 가 키 파일을 읽을 수 있게 되기 때문.
+
+    Args:
+        root: 허용하려는 폴더. home: 홈 폴더(기본 `Path.home()`, 테스트 주입용).
+    """
+    r = Path(root).resolve()
+    h = Path(home if home is not None else Path.home()).resolve()
+    if r == h or r in h.parents:
+        return False
+    for pi in {h / ".pi", (h / ".pi").resolve()}:       # 심볼릭 링크여도 실제 위치까지
+        if r == pi or pi in r.parents or r in pi.parents:
+            return False
+    return True
 
 
 def count_rows(state: Any) -> int:
@@ -652,12 +671,18 @@ class OverlayHost:
 
     def _stage_web(self) -> tuple[Path, Path]:
         """(페이지 폴더, 읽기 허용 루트). 아이콘이 있으면 웹 파일을 `<아이콘 루트의 부모>/overlay-web` 로 복사해
-        읽기 허용을 그 부모 하나로 좁힌다. 복사가 안 되면 원본 폴더와 두 경로의 공통 조상으로 대신한다."""
+        읽기 허용을 그 부모 하나로 좁힌다(아이콘 캐시와 페이지가 같은 루트 아래).
+        그 부모가 홈·홈의 조상이거나 ~/.pi 와 겹치면(`read_root_allowed`), 또는 복사가 실패하면 **넓히지 않고**
+        웹 폴더만 허용한다 — 아이콘은 막히고 웹이 이름 글자로 그린다(경고 수준 로그)."""
         src = self.web_dir
         if self.icons is None:
             return src, src
         icon_dir = Path(self.icons.dir)
         base = Path(self.icons.root).parent
+        if not read_root_allowed(base):
+            self._warn("stage", f"아이콘 폴더의 부모({base})가 홈이거나 그 조상, 또는 ~/.pi 와 겹쳐 읽기 허용을 주지 "
+                                "않습니다 — 웹 폴더만 허용(아이콘 대신 이름 글자)")
+            return src, src
         stage = base / STAGE_DIR_NAME
         try:
             icon_dir.mkdir(parents=True, exist_ok=True)
@@ -668,9 +693,8 @@ class OverlayHost:
             os.replace(tmp, stage)
             return stage, base
         except OSError as e:
-            root = Path(os.path.commonpath([str(src.resolve()), str(icon_dir.resolve())]))
-            self._warn("stage", f"웹 파일 복사 실패({e}) — 원본에서 열고 읽기 허용을 {root} 로 넓힙니다")
-            return src, root
+            self._warn("stage", f"웹 파일 복사 실패({e}) — 웹 폴더만 읽기 허용(아이콘 대신 이름 글자)")
+            return src, src
 
     def _js(self, p: _Panel, script: str, done: Optional[Callable[[Any, Any], None]] = None) -> None:
         try:
@@ -962,7 +986,8 @@ class OverlayHost:
             self._warn("cb:" + getattr(fn, "__name__", "?"), f"오류: {type(e).__name__}: {e}")
             return None
 
-    def _log(self, msg: str) -> None:
+    def _log(self, msg: str, level: int = logging.INFO) -> None:
+        """`[overlay]` 한 줄. log_fn 이 있으면 그쪽(콘솔), 없으면 logging(경고는 WARNING 수준)."""
         line = f"[overlay] {msg}"
         if self._log_fn is not None:
             try:
@@ -970,11 +995,11 @@ class OverlayHost:
                 return
             except Exception:
                 pass
-        log.info(line)
+        log.log(level, line)
 
     def _warn(self, key: str, msg: str) -> None:
         """같은 종류 경고는 처음과 100번째마다만(0.5초 갱신 오류가 콘솔을 덮지 않게)."""
         n = self._warned.get(key, 0) + 1
         self._warned[key] = n
         if n == 1 or n % 100 == 0:
-            self._log(msg + (f" (×{n})" if n > 1 else ""))
+            self._log(msg + (f" (×{n})" if n > 1 else ""), logging.WARNING)
