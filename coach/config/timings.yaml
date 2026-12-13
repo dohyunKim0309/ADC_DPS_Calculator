@@ -1,0 +1,109 @@
+# 패치 의존 타이밍 (coach/live/timers.py, coach/live/spells.py 가 읽는다)
+#
+# 출처: docs/coach/research.md (2026-12-13, 패치 16.24 / 노트 26.x). 그 문서가 Riot 원문을 직접 읽지 못하고
+# 검색 요약·타 프로젝트로 확인한 항목이 있어 항목별로 태그를 단다:
+#   (확인)        research.md 가 2개 이상 출처로 확인
+#   [Hypothesis]  해석·근사(코드가 가정을 만든 부분)
+#   [미확인]      research.md 에서도 미확인
+# 패치가 바뀌면 이 파일만 고치고 patch_verified 를 갱신한다.
+# 시간 단위는 전부 "게임 시간 초"(Live Client API gameData.gameTime 과 같은 축).
+
+patch_verified: "16.24 (partial; see research.md §4-5)"
+source: "docs/coach/research.md 2026-12-13"
+
+waves:
+  # 첫 웨이브 0:30 (26.1, Riot 2026 프리뷰 "65초→30초"). (확인)
+  # 실제 게임에서는 MinionsSpawning 이벤트 시각으로 앵커링한다(패치 변화에 강함).
+  first_wave_time: 30.0
+  anchor_event: MinionsSpawning
+  # 간격: 14:00 전 30초 / 14:00 부터 25초 / 30:00 부터 20초 (26.1 노트 검색 요약). (확인)
+  # [Hypothesis] "직전 웨이브 스폰 시각이 until 이상이면 새 간격" 으로 해석.
+  interval_brackets:
+    - {until: 840.0, interval: 30.0}
+    - {until: 1800.0, interval: 25.0}
+    - {until: null, interval: 20.0}
+  # 대포 웨이브: 웨이브 번호 k 의 스폰 시각이 속한 구간의 every 로 k % every == 0 이면 대포.
+  # 15분 전 3웨이브마다(첫 대포=3번째) / 15~25분 2웨이브마다 / 25분 후 매 웨이브 — LoL 위키 기준.
+  # [미확인] 2026 간격 변경 이후에도 같은 규칙인지 확인 안 됨. [Hypothesis] 구간 경계에서 카운터 리셋 없음.
+  cannon_brackets:
+    - {until: 900.0, every: 3}
+    - {until: 1500.0, every: 2}
+    - {until: null, every: 1}
+  # 라인별 "스폰 → 라인 중앙 도착" 대략 오프셋(초). 원딜(BOTTOM)/서폿(UTILITY) 은 bot.
+  # 사이드 ≈32초, 미드 ≈22초 (Mobalytics, 2026 이전 자료) [미확인: 26.x 미니언 이속 변경 여부]
+  lane_arrival_offset:
+    top: 32.0
+    mid: 22.0
+    bot: 32.0
+
+objectives:
+  dragon:
+    first_spawn: 300.0          # 5:00 (확인)
+    respawn: 300.0              # 처치 후 5:00 (확인)
+    kill_event: DragonKill
+    soul_at: 4                  # 한 팀 4용 = 영혼, 이후 원소 용 없음 (확인)
+    elder_respawn_after_soul: 360.0   # 영혼 후 6:00 장로 (확인)
+    elder_respawn: 360.0              # 장로 처치 후 6:00 (확인)
+    elder_type_name: Elder            # DragonType 값: Fire/Earth/Water/Air/Hextech/Chemtech/Elder
+  voidgrubs:
+    first_spawn: 480.0          # 8:00, 3마리, 리스폰 없음 (25.9 변경, 확인) — 26.7 핫픽스 관련 [미확인]
+    count: 3
+    kill_event: HordeKill
+    despawn: 885.0              # 14:45 미처치 시 사라짐 (확인)
+  herald:
+    first_spawn: 900.0          # 15:00, 1회 (확인)
+    kill_event: HeraldKill
+    respawn: null
+    despawn: 1185.0             # 19:45 사라짐 (확인)
+  baron:
+    first_spawn: 1200.0         # 20:00 (26.1 에서 25:00→20:00 복귀, 확인)
+    respawn: 360.0              # 처치 후 6:00 (확인)
+    kill_event: BaronKill
+  atakhan:
+    enabled: false              # 26.1 에서 제거 (확인). 되살아나면 true + first_spawn 갱신
+    first_spawn: 1200.0         # [Hypothesis] 2025 기준값(제거 전)
+    kill_event: AtakhanKill
+    respawn: null
+
+summoner_spells:
+  # 기본 쿨다운(초). DDragon/CDragon 16.24 일치 (확인). StaticData 가 주입되면 그쪽 우선
+  # (단 강타는 데이터값 15초가 충전 잠금이라 여기 90초를 쓴다).
+  base_cooldown:
+    SummonerFlash: 300.0
+    SummonerTeleport: 300.0
+    SummonerDot: 180.0          # 점화
+    SummonerHeal: 240.0
+    SummonerBarrier: 180.0
+    SummonerExhaust: 240.0
+    SummonerBoost: 240.0        # 정화
+    SummonerHaste: 240.0        # 유체화
+    SummonerSmite: 90.0         # 충전 재생 90초 [미확인: flashwatch 구현값]
+  # 강화된 순간이동: 10:00 이후, 쿨 330초(1레벨) → 240초(18레벨) 선형 [미확인: flashwatch 구현값]
+  # [Hypothesis] 사용 시각 기준 레벨로 계산, 레벨 사이는 선형 보간.
+  unleashed_teleport:
+    from_time: 600.0
+    cd_level1: 330.0
+    cd_level18: 240.0
+  # StaticData 쿨을 무시하고 이 표를 쓸 주문(데이터 값 의미가 다른 경우)
+  ignore_static_for: [SummonerSmite]
+  haste:
+    # 아이템 id → 소환사 주문 가속 (DDragon item.json 16.24.1, 확인)
+    items:
+      3158: 10.0                # 명석함의 아이오니아 장화
+      3171: 20.0                # 진홍의 명석함(3티어)
+    # 이름 매칭(id 가 바뀐 경우 대비, 부분 일치, 소문자 비교). 긴 패턴 먼저.
+    item_name_patterns:
+      - pattern: "진홍의 명석함"
+        haste: 20.0
+      - pattern: "crimson lucidity"
+        haste: 20.0
+      - pattern: "아이오니아"
+        haste: 10.0
+      - pattern: "ionian boots"
+        haste: 10.0
+    cosmic_insight: 18.0        # 우주적 통찰력 (CDragon perks.json, 확인)
+    # 영감 트리(8300)가 주/보조 어디에도 없으면 통찰력 확실히 없음 (research.md §1.5)
+    inspiration_tree_id: 8300
+    inspiration_tree_names: ["영감", "Inspiration"]
+    # 영감 트리는 있지만 통찰력 여부 모를 때의 점 추정: assumed_no | assumed_yes
+    cosmic_default_guess: assumed_no

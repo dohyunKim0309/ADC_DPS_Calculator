@@ -1,0 +1,47 @@
+# coach 전역 기본 설정. 사용자 오버라이드: ~/.lolcoach/config.yaml 또는 환경변수 LOLCOACH_CONFIG(파일 경로).
+# 오버라이드는 이 파일 위에 "깊은 병합"된다(지정한 키만 바뀜).
+
+live:
+  base_url: "https://127.0.0.1:2999"
+  poll_interval: 0.5          # 초
+  max_backoff: 5.0            # 게임 없음/오류 시 폴링 간격 상한(초)
+  connect_timeout: 0.5
+  read_timeout: 1.0
+  # verify: "auto" = riotgames.pem 다운로드·캐시 후 사용, 실패 시 localhost 한정 검증 끔
+  #         false  = 검증 끔(localhost 만 허용), 또는 pem 파일 경로
+  verify: "auto"
+  cert_url: "https://static.developer.riotgames.com/docs/lol/riotgames.pem"
+  cert_cache: "~/.lolcoach/riotgames.pem"
+  record: false               # true 면 폴 결과를 record_dir 에 JSONL.gz 로 녹화
+  record_dir: "~/.lolcoach/recordings"
+
+reco:
+  lambda: 0.5                 # (v0.1 잔재) 즉시/미래 블렌드 — v0.2 에서는 gamma 단일 손잡이
+  gamma: null                 # null = adc_sim settings 의 기본/오버라이드 γ 사용
+  rank_by: "mdpg"             # "mdpg" | "score"
+  budget_s: 3.0
+  target_weights: [0.5, 0.3, 0.2]
+
+agent:
+  enabled: true
+  model: "claude-opus-5-5"
+  effort: "low"
+  max_tokens: 400
+  max_tool_loops: 3
+
+voice:
+  tts: true
+  tts_engine: "auto"
+  stt: false
+  hotkey: "ctrl+alt+space"
+
+vision:
+  enabled: false
+  fps: 2
+  minimap_scale: 33           # 클라 설정의 미니맵 크기(0~100)
+  resolution: [1920, 1080]
+
+rules:
+  path: null                  # null = 패키지 내장 coach/config/rules.yaml
+  timings_path: null          # null = 패키지 내장 coach/config/timings.yaml
+  backup_dir: null            # null = 규칙 파일 옆 .backup/
