@@ -12,6 +12,9 @@
 · 기본 핫키(voice.hotkey: "auto"): Windows ``ctrl+alt+space``, macOS ``ctrl+shift+space`` —
   macOS 는 ⌃Space / ⌃⌥Space 가 기본 "입력 소스(한/영) 전환" 단축키라 겹치지 않게 바꿨다.
 · approve 핫키(선택): 누르면 ``on_approve()`` — 사용자 확인 경로(규칙 변경 적용).
+· 마우스 옆 버튼(``ptt="mouse4"``, 스펙 §6.5): macOS 듣기 전용 ``CGEventTap``(``coach.io.ptt_mouse``) — 클릭을
+  가로채지 않고, ``enabled_fn()`` 이 False 면(게임 밖) 무시한다. 입력 모니터링 권한이 필요할 수 있다.
+· 받아쓰기 힌트(``hint_fn``): 그 판 챔피언 이름·명령 어휘를 whisper ``initial_prompt`` 로 넣는다(``voice_text.hint_prompt``).
 """
 from __future__ import annotations
 
@@ -218,7 +221,12 @@ class ConsoleInput:
 
 
 class STT:
-    """faster-whisper 한국어 받아쓰기(+ sounddevice 녹음). 둘 중 하나라도 없으면 사용 불가."""
+    """faster-whisper 한국어 받아쓰기(+ sounddevice 녹음). 둘 중 하나라도 없으면 사용 불가.
+
+    device : "auto"(CTranslate2 기본 — 맥은 CPU) | "cpu" | "mps"(Apple GPU, CTranslate2 4.9 실험 백엔드).
+        "mps" 로드가 실패하면 같은 모델을 CPU 로 올리고 ``fallback_reason`` 에 이유를 남긴다.
+        측정(stt_bench 2026-12-14, M4 Max, 게임 없이): medium int8 문장당 CPU 2.7초 / MPS 0.4초.
+    """
 
     SAMPLE_RATE = 16000
 
@@ -226,7 +234,10 @@ class STT:
         self.model_size = model_size
         self.device = device
         self.compute_type = compute_type
+        self.device_used = ""                # 실제로 올린 장치(로드 뒤)
+        self.fallback_reason = ""            # mps → cpu 로 바꿨으면 그 이유
         self._model = None
+        self._load_lock = threading.Lock()   # 미리 올리기(warmup 스레드)와 첫 받아쓰기가 겹쳐도 한 번만 로드
 
     @staticmethod
     def available() -> tuple[bool, str]:
@@ -242,15 +253,38 @@ class STT:
         return True, "faster-whisper"
 
     def _ensure(self):
-        if self._model is None:
-            from faster_whisper import WhisperModel
-            self._model = WhisperModel(self.model_size, device=self.device, compute_type=self.compute_type)
+        """모델 로드(한 번만, 스레드 안전)."""
+        with self._load_lock:
+            if self._model is None:
+                from faster_whisper import WhisperModel
+                try:
+                    self._model = WhisperModel(self.model_size, device=self.device, compute_type=self.compute_type)
+                    self.device_used = self.device
+                except Exception as e:
+                    if self.device != "mps":
+                        raise
+                    self.fallback_reason = f"mps 로드 실패({type(e).__name__}: {e}) — CPU 로 대체"
+                    self._model = WhisperModel(self.model_size, device="cpu", compute_type=self.compute_type)
+                    self.device_used = "cpu"
         return self._model
 
-    def transcribe(self, audio) -> str:
-        """float32 모노 16kHz numpy 배열 → 한국어 텍스트."""
+    def warmup(self) -> None:
+        """모델을 미리 올린다(첫 누름 지연 방지 — 처음엔 모델 다운로드까지). 0.5초 무음을 한 번 받아쓴다."""
+        import numpy as np
         model = self._ensure()
-        segments, _ = model.transcribe(audio, language="ko", vad_filter=True, beam_size=1)
+        segments, _ = model.transcribe(np.zeros(self.SAMPLE_RATE // 2, dtype="float32"), language="ko",
+                                       vad_filter=False, beam_size=1, without_timestamps=True)
+        for _ in segments:
+            pass
+
+    def transcribe(self, audio, initial_prompt: Optional[str] = None) -> str:
+        """float32 모노 16kHz numpy 배열 → 한국어 텍스트.
+
+        initial_prompt : whisper 힌트(그 판 챔피언 이름·명령 어휘, ``voice_text.hint_prompt``). None 이면 없음.
+        """
+        model = self._ensure()
+        kw = {"initial_prompt": initial_prompt} if initial_prompt else {}
+        segments, _ = model.transcribe(audio, language="ko", vad_filter=True, beam_size=1, **kw)
         return " ".join(seg.text.strip() for seg in segments).strip()
 
 
@@ -284,7 +318,7 @@ class _Recorder:
 
 
 class PushToTalk:
-    """전역 핫키 푸시투토크(+ 선택적 승인 핫키).
+    """전역 핫키 또는 마우스 옆 버튼 푸시투토크(+ 선택적 승인 핫키).
 
     Parameters
     ----------
@@ -294,14 +328,28 @@ class PushToTalk:
     approve_hotkey : 승인 핫키(빈 문자열이면 없음).
     on_approve : 승인 콜백.
     use_stt : STT 사용 여부(설정 voice.stt).
+    ptt : 설정 voice.ptt. "mouse4" 처럼 마우스 버튼이면 ``MouseButtonPTT``(macOS 듣기 전용 탭),
+        핫키 문자열이면 그 핫키(``hotkey`` 대신), 빈 값이면 ``hotkey`` 를 쓴다(기존 동작).
+    hint_fn : 받아쓰기 직전에 부를 whisper 힌트 함수(``voice_text.hint_prompt(그 판 챔피언)``). 예외는 무시.
+    enabled_fn : 마우스 버튼 푸시투토크를 켤지(게임 중 + 롤이 맨 앞, 스펙 §6.7). 핫키에는 적용하지 않는다.
+    model_size : STT 를 새로 만들 때의 faster-whisper 모델 크기(설정 voice.stt_model).
+    stt_device : STT 를 새로 만들 때의 장치("auto"|"cpu"|"mps", ``STT`` 참조).
     """
 
     def __init__(self, hotkey: str, on_text: Callable[[str], None], *,
                  on_press_no_stt: Optional[Callable[[], None]] = None,
                  approve_hotkey: str = "", on_approve: Optional[Callable[[], None]] = None,
                  use_stt: bool = False, stt: Optional[STT] = None,
-                 log: Callable[[str], None] = lambda m: print(m, flush=True)):
+                 log: Callable[[str], None] = lambda m: print(m, flush=True),
+                 ptt: str = "", hint_fn: Optional[Callable[[], str]] = None,
+                 enabled_fn: Optional[Callable[[], bool]] = None, model_size: str = "small",
+                 stt_device: str = "auto"):
+        from coach.io.ptt_mouse import mouse_button_from_spec
         self.hotkey = resolve_hotkey(hotkey)
+        self.ptt = str(ptt or "").strip()
+        self.mouse_button = mouse_button_from_spec(self.ptt)
+        if self.ptt and self.mouse_button is None:
+            self.hotkey = resolve_hotkey(self.ptt)
         self.on_text = on_text
         self.on_press_no_stt = on_press_no_stt
         self.approve_hotkey = resolve_hotkey(approve_hotkey)
@@ -309,10 +357,15 @@ class PushToTalk:
         self.use_stt = use_stt
         self.stt = stt
         self.log = log
+        self.hint_fn = hint_fn
+        self.enabled_fn = enabled_fn
+        self.model_size = model_size
+        self.stt_device = stt_device
         self._rec = None
         self._handles: list = []
         self._recording = False
         self._kb = None
+        self._mouse = None
 
     @staticmethod
     def available() -> tuple[bool, str]:
@@ -338,21 +391,85 @@ class PushToTalk:
         import keyboard
         return keyboard
 
+    def _init_stt(self) -> bool:
+        """STT 사용 가능 여부 확인 + (없으면) ``STT(model_size)`` 생성. 사용 가능하면 True."""
+        if not self.use_stt:
+            return False
+        stt_ok, stt_why = STT.available()
+        if stt_ok and self.stt is None:
+            self.stt = STT(model_size=self.model_size, device=self.stt_device)
+        if not stt_ok:
+            self.log(f"[input] STT 꺼짐: {stt_why}")
+        return stt_ok
+
+    def _warmup_async(self) -> None:
+        """첫 누름 전에 STT 모델을 백그라운드에서 올린다(실패는 로그만)."""
+        fn = getattr(self.stt, "warmup", None)
+        if fn is None:
+            return
+
+        def run():
+            try:
+                fn()
+            except Exception as e:
+                self.log(f"[input] STT 준비 실패: {type(e).__name__}: {e}")
+                return
+            why = getattr(self.stt, "fallback_reason", "")
+            if why:
+                self.log(f"[input] STT {why} — 받아쓰기가 느려질 수 있음(small 권장)")
+
+        threading.Thread(target=run, name="coach-stt-warmup", daemon=True).start()
+
+    def _start_mouse(self) -> tuple[bool, str]:
+        """마우스 버튼 푸시투토크(``MouseButtonPTT``) + 선택적 승인 핫키. (성공, 사유)."""
+        from coach.io.ptt_mouse import MouseButtonPTT
+        stt_ok = self._init_stt()
+        if stt_ok:
+            self._rec = _Recorder(STT.SAMPLE_RATE)
+            press, release = self._press, self._release
+        elif self.on_press_no_stt is not None:
+            press, release = self.on_press_no_stt, None
+        else:
+            return False, "STT 도 브리핑 콜백도 없어 마우스 버튼을 쓸 일이 없음"
+        enabled = self.enabled_fn if self.enabled_fn is not None else (lambda: True)
+        m = MouseButtonPTT(self.mouse_button, on_press=press, on_release=release, enabled_fn=enabled, log=self.log)
+        ok, why = m.start()
+        if not ok:
+            return False, why
+        self._mouse = m
+        if stt_ok:
+            self._warmup_async()
+        mode = "STT" if stt_ok else "브리핑 요청"
+        msg = f"마우스 버튼 {self.mouse_button}({mode})"
+        if self.approve_hotkey and self.on_approve is not None:
+            aok, awhy = self.available()
+            if aok and sys.platform == "darwin" and mac_accessibility_trusted() is False:
+                aok, awhy = False, "손쉬운 사용 권한 없음"
+            if aok:
+                try:
+                    self._kb = self._backend()
+                    self._handles.append(self._kb.add_hotkey(self.approve_hotkey, self.on_approve))
+                    msg += f", 승인 {self.approve_hotkey}"
+                except Exception as e:
+                    msg += f" (승인 핫키 꺼짐: {type(e).__name__}: {e})"
+            else:
+                msg += f" (승인 핫키 꺼짐: {awhy})"
+        return True, msg
+
     def start(self) -> tuple[bool, str]:
-        """핫키 등록. (성공, 사유). macOS 에서 손쉬운 사용 권한이 확실히 없으면 등록하지 않고 안내를 돌려준다."""
+        """핫키(또는 마우스 버튼) 등록. (성공, 사유). macOS 에서 손쉬운 사용 권한이 확실히 없으면 핫키를
+        등록하지 않고 안내를 돌려준다(마우스 버튼은 손쉬운 사용이 아니라 입력 모니터링 권한)."""
+        if self.mouse_button is not None:
+            return self._start_mouse()
         ok, why = self.available()
         if not ok:
             return False, why
         if sys.platform == "darwin" and mac_accessibility_trusted() is False:
             return False, "손쉬운 사용 권한 없음 — " + ACCESSIBILITY_HELP
         keyboard = self._kb = self._backend()
-        stt_ok = False
-        if self.use_stt:
-            stt_ok, stt_why = STT.available()
-            if stt_ok and self.stt is None:
-                self.stt = STT()
-            if not stt_ok:
-                self.log(f"[input] STT 꺼짐: {stt_why}")
+        stt_ok = self._init_stt()
+        if stt_ok:
+            self._warmup_async()
         try:
             if self.hotkey:
                 if stt_ok:
@@ -389,9 +506,21 @@ class PushToTalk:
             return
         threading.Thread(target=self._transcribe, args=(audio,), daemon=True).start()
 
-    def _transcribe(self, audio) -> None:
+    def _hint(self) -> Optional[str]:
+        """whisper 힌트(``hint_fn``). 없거나 실패하면 None."""
+        if self.hint_fn is None:
+            return None
         try:
-            text = self.stt.transcribe(audio)
+            return self.hint_fn() or None
+        except Exception as e:
+            self.log(f"[input] STT 힌트 실패: {type(e).__name__}: {e}")
+            return None
+
+    def _transcribe(self, audio) -> None:
+        hint = self._hint()
+        try:
+            # 힌트가 없으면 예전 호출 그대로(initial_prompt 를 모르는 STT 대체물과 호환)
+            text = self.stt.transcribe(audio, initial_prompt=hint) if hint else self.stt.transcribe(audio)
         except Exception as e:
             self.log(f"[input] STT 실패: {e}")
             return
@@ -400,7 +529,13 @@ class PushToTalk:
             self.on_text(text)
 
     def stop(self) -> None:
-        """핫키 해제."""
+        """핫키·마우스 버튼 해제."""
+        if self._mouse is not None:
+            try:
+                self._mouse.stop()
+            except Exception:
+                pass
+            self._mouse = None
         if not self._handles:
             return
         try:
