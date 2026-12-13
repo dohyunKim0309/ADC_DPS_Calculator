@@ -29,6 +29,13 @@ SPELL_KO = {
     "SummonerBoost": "정화", "SummonerHaste": "유체화", "SummonerSmite": "강타",
 }
 
+# 짧은 구어 표기(받기 문장·채팅 알림용: "케틀 노플", "다리우스 노플이라고 합니다"). "노" + 이 값으로 쓴다.
+SPELL_SHORT_KO = {
+    "SummonerFlash": "플", "SummonerTeleport": "텔", "SummonerDot": "점화",
+    "SummonerHeal": "힐", "SummonerBarrier": "베리어", "SummonerExhaust": "탈진",
+    "SummonerBoost": "정화", "SummonerHaste": "유체화", "SummonerSmite": "강타",
+}
+
 # 별칭(소문자) → 안정 키. 명령 파싱과 displayName 해석에 같이 쓴다.
 SPELL_ALIASES = {
     "SummonerFlash": ["점멸", "플래시", "플", "flash"],
