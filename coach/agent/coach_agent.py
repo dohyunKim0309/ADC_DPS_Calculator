@@ -1,0 +1,680 @@
+"""CoachAgent — Claude Messages API 수동 도구 루프 + 스트리밍 문장 출력 (DESIGN §6).
+
+왜 수동 루프인가: 도구가 로컬 게임 상태를 읽고, 규칙 변경은 사람 승인이 필요하다(도구 러너가 아닌
+수동 루프 권장 경우). Managed Agents 가 아닌 로컬 Messages API 를 쓴다(실시간·로컬 상태).
+
+요청 형태(``_request_params``):
+  · ``tools`` = ``tools.api_tools(strict=True)`` (이름순 고정) → ``system`` = 고정 프롬프트 블록 1개에
+    ``cache_control`` → 도구+시스템 접두부가 캐시된다. 시스템 프롬프트에 시각을 넣지 않는다.
+  · ``messages`` = 최근 ``history_turns`` 턴(사용자 요청 텍스트 + 최종 답 텍스트만, 사고 블록·도구 블록은
+    재생하지 않는 "단순 압축" 형태 → 앞에서 잘라내도 사고 블록 바인딩 문제 없음) + 이번 사용자 턴
+    ``[<game_state>요약 JSON</game_state>, <request>…</request>]`` (캐시 접두부 뒤).
+  · ``output_config={"effort": "low"}`` 기본(설정). thinking 은 claude-opus-5-5 에서 끌 수 없으므로 보내지 않는다.
+  · ``tool_choice`` = auto(강제 any/tool 은 이 모델에서 400). 마지막 허용 반복에서는 ``none`` 으로
+    텍스트 답을 받는다(도구 루프 상한).
+  · 서버측 폴백(설정 ``agent.fallbacks``, 기본 켬): ``client.beta.messages.stream(betas=[
+    "server-side-fallback-2026-07-01"], fallbacks="default", …)``. 폴백이 거부(400)되면 끄고 한 번 재시도.
+
+출력: 스트림의 텍스트 델타를 ``SentenceSplitter`` 로 문장 단위로 끊어 첫 문장부터 ``output(sentence, trigger)``
+로 보낸다(앱이 Alert 로 감싸 발화 큐에 넣는다 — 교전 중 억제는 발화 큐가 한다).
+
+stop_reason 처리: ``refusal``(도구 실행 안 함, 대체 문장) · ``pause_turn``(그대로 이어서 재요청) ·
+``tool_use``(로컬 실행 후 결과 반환) · ``max_tokens``(도구 입력이 잘렸을 수 있으니 실행 안 함) · ``end_turn``.
+
+테스트는 ``FakeClient`` 로 네트워크 없이 돈다(``tests/coach/test_agent_loop.py``).
+"""
+from __future__ import annotations
+
+import itertools
+import queue
+import re
+import sys
+import threading
+import time
+from dataclasses import dataclass, field
+from typing import Any, Callable, Optional
+
+from coach.agent import prompts, tools as _tools
+from coach.agent import summary as _summary
+
+FALLBACK_BETA = "server-side-fallback-2026-07-01"
+
+DEFAULTS = {
+    "enabled": True,
+    "model": "claude-opus-5-5",
+    "effort": "low",
+    "max_tokens": 400,
+    "max_tool_loops": 3,          # 한 턴의 API 호출(반복) 상한
+    "history_turns": 6,
+    "calls_per_game": 40,         # 게임당 API 호출 예산(반복 단위)
+    "auto_budget_frac": 0.75,     # 자동 브리핑은 예산의 이 비율까지만 쓴다(나머지는 사용자 질문용)
+    "min_auto_interval": 60.0,    # 자동 브리핑 사이 최소 게임 시간(초)
+    "fallbacks": True,
+    "strict_tools": True,
+    "timeout": 20.0,
+    "max_retries": 1,
+    "summary_tokens": 600,
+    "objective_lead": 300.0,      # 오브젝트 몇 초 전 계획 브리핑
+    "briefings": {"death": True, "objective": True, "shop": True},
+    "rate_limit_cooldown": 30.0,  # 벽시계 초
+}
+
+_REFUSAL_LINE = "그 요청에는 답하기 어려워요."
+_ERROR_LINE = "지금은 코치 답변을 가져오지 못했어요."
+
+
+# ─────────────────────────────── 문장 분할 ───────────────────────────────
+class SentenceSplitter:
+    """스트리밍 텍스트 → 완결 문장. 첫 문장을 최대한 빨리 내보내 TTS 지연을 줄인다.
+
+    문장 끝 판정: 종결 부호(.!?。…) **뒤에 공백/줄바꿈**이 올 때(소수점 "1.5" 를 자르지 않게), 또는 줄바꿈.
+    마크다운 기호(*, #, `)는 음성에 맞지 않아 지운다.
+    """
+
+    _END = re.compile(r"[.!?。…]+(?=\s)|\n+")
+
+    def __init__(self):
+        self._buf = ""
+
+    def feed(self, text: str) -> list:
+        """델타를 넣고 완결된 문장 리스트를 돌려준다."""
+        self._buf += text
+        out = []
+        while True:
+            m = self._END.search(self._buf)
+            if not m:
+                break
+            sent = self._buf[:m.end()]
+            self._buf = self._buf[m.end():]
+            s = self._clean(sent)
+            if s:
+                out.append(s)
+        return out
+
+    def flush(self) -> list:
+        """남은 버퍼를 문장으로 내보낸다."""
+        s = self._clean(self._buf)
+        self._buf = ""
+        return [s] if s else []
+
+    @staticmethod
+    def _clean(s: str) -> str:
+        s = re.sub(r"[*#`>_]+", "", s)
+        return " ".join(s.split()).strip()
+
+
+# ─────────────────────────────── 트리거·결과 ───────────────────────────────
+@dataclass(frozen=True)
+class Trigger:
+    """에이전트 호출 사유.
+
+    kind: "user"(발화/텍스트) | "death"(부활 대기) | "shop"(상점·귀환) | "objective"(오브젝트 5분 전).
+    text: 사용자 질문 또는 브리핑 요청 문장.
+    game_time: 생성 시각(게임 초).
+    """
+
+    kind: str
+    text: str
+    game_time: float = 0.0
+
+    @property
+    def auto(self) -> bool:
+        """앱이 자동으로 만든 브리핑이면 True."""
+        return self.kind != "user"
+
+
+@dataclass
+class TurnResult:
+    """한 턴의 결과(테스트·로그용)."""
+
+    text: str = ""
+    sentences: list = field(default_factory=list)
+    stop_reason: Optional[str] = None
+    iterations: int = 0
+    tool_calls: list = field(default_factory=list)
+    error: Optional[str] = None
+    refused: bool = False
+    fallback_used: bool = False
+
+
+# ─────────────────────────────── 클라이언트 ───────────────────────────────
+def make_client(timeout: float = 20.0, max_retries: int = 1):
+    """무인자 ``anthropic.Anthropic()`` 클라이언트를 만든다(자격 증명: ``ant auth login`` 프로필 또는
+    ANTHROPIC_API_KEY/ANTHROPIC_AUTH_TOKEN). 자격 증명이 없으면 None.
+
+    Returns
+    -------
+    (client | None, reason)
+    """
+    try:
+        import anthropic
+    except Exception as e:
+        return None, f"anthropic 패키지 없음({type(e).__name__}) — `pip install anthropic`"
+    try:
+        client = anthropic.Anthropic()
+    except Exception as e:
+        return None, f"클라이언트 생성 실패({type(e).__name__}: {e})"
+    has_creds = bool(getattr(client, "api_key", None) or getattr(client, "auth_token", None)
+                     or getattr(client, "credentials", None) is not None)
+    if not has_creds:
+        return None, "자격 증명 없음 — `ant auth login` 또는 ANTHROPIC_API_KEY 설정"
+    try:
+        client = client.with_options(timeout=timeout, max_retries=max_retries)
+    except Exception:
+        pass
+    return client, "Claude API 자격 증명 확인"
+
+
+def _error_classes():
+    """anthropic 예외 클래스 묶음(패키지가 없으면 매칭되지 않는 더미)."""
+    try:
+        import anthropic as a
+        return a
+    except Exception:
+        class _Dummy(Exception):
+            pass
+
+        class _NS:
+            AuthenticationError = PermissionDeniedError = NotFoundError = BadRequestError = _Dummy
+            RateLimitError = APIConnectionError = APITimeoutError = APIStatusError = APIError = _Dummy
+        return _NS
+
+
+def _btype(b) -> str:
+    """콘텐츠 블록 type(객체/딕트 모두)."""
+    return b.get("type") if isinstance(b, dict) else getattr(b, "type", "")
+
+
+def _battr(b, name, default=None):
+    """콘텐츠 블록 필드(객체/딕트 모두)."""
+    return b.get(name, default) if isinstance(b, dict) else getattr(b, name, default)
+
+
+def echo_content(content: list) -> list:
+    """다음 요청에 되돌려 보낼 assistant 콘텐츠.
+
+    폴백 경계(``fallback`` 블록)가 있으면 **마지막 fallback 블록 앞**의 thinking/redacted_thinking/tool_use
+    블록을 뺀다(폴백 모델이 이어받은 턴의 규약). fallback 블록 자체는 제자리에 둔다.
+    """
+    content = list(content or [])
+    last_fb = max((i for i, b in enumerate(content) if _btype(b) == "fallback"), default=-1)
+    if last_fb < 0:
+        return content
+    drop = {"thinking", "redacted_thinking", "tool_use"}
+    return [b for i, b in enumerate(content) if not (i < last_fb and _btype(b) in drop)]
+
+
+# ─────────────────────────────── 에이전트 ───────────────────────────────
+class CoachAgent:
+    """이벤트 기반 LLM 코치.
+
+    Parameters
+    ----------
+    hub : ``tools.CoachHub`` (상태 요약·도구 실행 대상).
+    output : ``(sentence, trigger) -> None`` — 문장 단위 출력 콜백(앱: Alert 로 감싸 발화 큐에).
+    client : 이미 만든 클라이언트(테스트: FakeClient). None 이면 ``make_client`` 로 만든다.
+    config : ``DEFAULTS`` 위에 덮을 dict(앱은 ``config.get("agent")`` 를 넘긴다).
+    log : 진단 메시지 출력 함수(기본 stderr).
+    """
+
+    def __init__(self, hub, output: Callable[[str, Trigger], None], *, client=None,
+                 config: Optional[dict] = None, log: Optional[Callable[[str], None]] = None):
+        cfg = dict(DEFAULTS)
+        for k, v in (config or {}).items():
+            if k == "briefings" and isinstance(v, dict):
+                cfg["briefings"] = {**DEFAULTS["briefings"], **v}
+            elif v is not None:
+                cfg[k] = v
+        self.cfg = cfg
+        self.hub = hub
+        self.output = output
+        self.log = log or (lambda m: print(f"[agent] {m}", file=sys.stderr, flush=True))
+        self.history: list = []            # [(request_text, answer_text)]
+        self.calls_used = 0
+        self.disabled_reason: Optional[str] = None
+        self._fallbacks = bool(cfg["fallbacks"])
+        self._rate_limited_until = 0.0
+        self._last_auto_t = -1e9
+        self._prev_dead = False
+        self._prev_timer_vars: dict = {}
+        self._last_game_time = -1.0
+        self._turn_ids = itertools.count(1)
+        self._q: "queue.PriorityQueue" = queue.PriorityQueue(maxsize=4)
+        self._seq = itertools.count()
+        self._thread: Optional[threading.Thread] = None
+        self._stop = threading.Event()
+        self.busy = False
+        if not cfg["enabled"]:
+            self.client = None
+            self.disabled_reason = "설정 agent.enabled=false"
+        elif client is not None:
+            self.client = client
+        else:
+            self.client, why = make_client(float(cfg["timeout"]), int(cfg["max_retries"]))
+            if self.client is None:
+                self.disabled_reason = why
+
+    # ── 상태 ──
+    @property
+    def enabled(self) -> bool:
+        """에이전트 사용 가능 여부."""
+        return self.client is not None and self.disabled_reason is None
+
+    def budget_left(self) -> int:
+        """이번 게임에 남은 API 호출 수."""
+        return max(0, int(self.cfg["calls_per_game"]) - self.calls_used)
+
+    def reset_game(self) -> None:
+        """새 게임: 예산·대화·트리거 상태 초기화."""
+        self.history.clear()
+        self.calls_used = 0
+        self._last_auto_t = -1e9
+        self._prev_dead = False
+        self._prev_timer_vars = {}
+
+    # ── 트리거 ──
+    def submit(self, trigger: Trigger) -> tuple[bool, str]:
+        """트리거를 큐에 넣는다. ``(accepted, reason)``.
+
+        거절 사유: 비활성, 예산 소진, 자동 브리핑 예산 비율 초과, 자동 브리핑 간격, 큐 가득.
+        사용자 질문은 자동 브리핑보다 먼저 처리된다(우선순위 큐).
+        """
+        if not self.enabled:
+            return False, f"에이전트 꺼짐: {self.disabled_reason}"
+        if self.budget_left() <= 0:
+            return False, "이번 게임 LLM 호출 예산 소진"
+        if time.monotonic() < self._rate_limited_until:
+            return False, "요청 한도 초과로 잠시 쉬는 중"
+        if trigger.auto:
+            if self.calls_used >= self.cfg["calls_per_game"] * self.cfg["auto_budget_frac"]:
+                return False, "자동 브리핑 예산 소진(남은 예산은 질문용)"
+            if trigger.game_time - self._last_auto_t < float(self.cfg["min_auto_interval"]):
+                return False, "자동 브리핑 간격 미달"
+            if not self.cfg["briefings"].get(trigger.kind, True):
+                return False, f"브리핑 {trigger.kind} 꺼짐"
+        pri = 1 if trigger.auto else 0
+        try:
+            self._q.put_nowait((pri, next(self._seq), trigger))
+        except queue.Full:
+            return False, "에이전트 대기열 가득"
+        if trigger.auto:
+            self._last_auto_t = trigger.game_time
+        return True, "ok"
+
+    def ask(self, text: str) -> tuple[bool, str]:
+        """사용자 질문 제출(편의)."""
+        return self.submit(Trigger("user", text.strip(), self.hub.game_time()))
+
+    def on_state(self, state) -> list:
+        """폴링 루프 구독자: 자동 브리핑 트리거만 감지해 큐에 넣는다. Alert 는 돌려주지 않는다([]).
+
+        · 사망(살아 있음 → 죽음 전이) → death 브리핑
+        · 용/바론 스폰까지 남은 시간이 ``objective_lead`` 를 위→아래로 지날 때 → objective 브리핑
+        · 게임 시간이 30초 넘게 거꾸로 가면 새 게임으로 보고 ``reset_game``
+        """
+        if state is None:
+            return []
+        t = float(state.game_time)
+        if t + 30.0 < self._last_game_time:
+            self.reset_game()
+        self._last_game_time = t
+        if not self.enabled:
+            return []
+        mp = state.me_player() if hasattr(state, "me_player") else None
+        dead = bool(mp.is_dead) if mp is not None else False
+        if dead and not self._prev_dead:
+            self.submit(Trigger("death", f"{prompts.TRIGGER_PREFIX['death']} 부활 후 할 일을 짧게 알려줘.", t))
+        self._prev_dead = dead
+        tv = None
+        if self.hub.timers is not None:
+            try:
+                tv = _tools._call(self.hub.timers, ("variables",), state)
+            except Exception:
+                tv = None
+        if isinstance(tv, dict):
+            lead = float(self.cfg["objective_lead"])
+            for key, name in (("dragon_spawn_in", "용"), ("baron_spawn_in", "바론")):
+                cur, prev = tv.get(key), self._prev_timer_vars.get(key)
+                if isinstance(cur, (int, float)) and isinstance(prev, (int, float)) and prev > lead >= cur > 0:
+                    self.submit(Trigger("objective",
+                                        f"{prompts.TRIGGER_PREFIX['objective']} {name} 준비 계획을 짧게 알려줘.", t))
+            self._prev_timer_vars = tv
+        return []
+
+    def request_shop_briefing(self) -> tuple[bool, str]:
+        """상점/귀환 브리핑(사용자 명령·핫키에서). 자동 간격 제한은 받지만 사용자 요청이므로 user 우선순위."""
+        return self.submit(Trigger("user", f"{prompts.TRIGGER_PREFIX['shop']} 지금 살 것을 짧게 알려줘.",
+                                   self.hub.game_time()))
+
+    # ── 워커 ──
+    def start(self) -> None:
+        """워커 스레드 시작(비활성이면 아무것도 안 함)."""
+        if self._thread is not None or not self.enabled:
+            return
+        self._stop.clear()
+        self._thread = threading.Thread(target=self._run, name="coach-agent", daemon=True)
+        self._thread.start()
+
+    def stop(self, timeout: float = 2.0) -> None:
+        """워커 정지."""
+        self._stop.set()
+        try:
+            self._q.put_nowait((-1, next(self._seq), None))
+        except queue.Full:
+            pass
+        if self._thread is not None:
+            self._thread.join(timeout)
+            self._thread = None
+
+    def _run(self) -> None:
+        """워커 루프: 우선순위 큐에서 트리거를 꺼내 처리."""
+        while not self._stop.is_set():
+            try:
+                _, _, trig = self._q.get(timeout=0.5)
+            except queue.Empty:
+                continue
+            if trig is None:
+                return
+            try:
+                self.run_turn(trig)
+            except Exception as e:  # 마지막 방어선: 워커가 죽지 않게
+                self.log(f"turn crashed: {type(e).__name__}: {e}")
+
+    def drain(self) -> list:
+        """(테스트용) 큐에 있는 트리거를 현재 스레드에서 모두 처리하고 결과 리스트를 돌려준다."""
+        out = []
+        while True:
+            try:
+                _, _, trig = self._q.get_nowait()
+            except queue.Empty:
+                return out
+            if trig is not None:
+                out.append(self.run_turn(trig))
+
+    # ── 요청 구성 ──
+    def _user_content(self, trigger: Trigger) -> list:
+        """이번 사용자 턴: 상태 요약(가변) + 요청. 둘 다 캐시 접두부 뒤."""
+        try:
+            summ = self.hub.summary(max_tokens=int(self.cfg["summary_tokens"]))
+        except Exception as e:
+            summ = {"error": f"summary failed: {type(e).__name__}"}
+        return [
+            {"type": "text", "text": f"<game_state>{_summary.dumps(summ)}</game_state>"},
+            {"type": "text", "text": f"<request>{trigger.text}</request>"},
+        ]
+
+    def _history_messages(self) -> list:
+        """최근 N 턴(요청 텍스트·최종 답 텍스트만 — 사고/도구 블록은 재생하지 않음)."""
+        msgs = []
+        for q, a in self.history[-int(self.cfg["history_turns"]):]:
+            msgs.append({"role": "user", "content": q})
+            msgs.append({"role": "assistant", "content": a})
+        return msgs
+
+    def _request_params(self, messages: list, last_iteration: bool) -> dict:
+        """요청 파라미터. 마지막 허용 반복이면 tool_choice none 으로 텍스트 답을 받는다."""
+        p = {
+            "model": self.cfg["model"],
+            "max_tokens": int(self.cfg["max_tokens"]),
+            "system": prompts.build_system(cache=True),
+            "tools": _tools.api_tools(strict=bool(self.cfg["strict_tools"])),
+            "tool_choice": {"type": "none" if last_iteration else "auto"},
+            "messages": messages,
+        }
+        if self.cfg.get("effort"):
+            p["output_config"] = {"effort": self.cfg["effort"]}
+        return p
+
+    def _open_stream(self, params: dict):
+        """스트림 컨텍스트 매니저. 폴백 켜짐이면 beta 경로 + server-side fallback."""
+        if self._fallbacks:
+            return self.client.beta.messages.stream(betas=[FALLBACK_BETA], fallbacks="default", **params)
+        return self.client.messages.stream(**params)
+
+    # ── 한 턴 ──
+    def run_turn(self, trigger: Trigger) -> TurnResult:
+        """트리거 하나를 끝까지 처리(동기). 출력은 문장 단위로 ``self.output`` 에 즉시 보낸다."""
+        res = TurnResult()
+        if not self.enabled:
+            res.error = f"disabled: {self.disabled_reason}"
+            return res
+        self.busy = True
+        try:
+            return self._run_turn(trigger, res)
+        finally:
+            self.busy = False
+
+    def _emit(self, sentences: list, trigger: Trigger, res: TurnResult) -> None:
+        """문장들을 출력 콜백으로 보내고 결과에 기록."""
+        for s in sentences:
+            res.sentences.append(s)
+            try:
+                self.output(s, trigger)
+            except Exception as e:
+                self.log(f"output sink error: {type(e).__name__}: {e}")
+
+    def _run_turn(self, trigger: Trigger, res: TurnResult) -> TurnResult:
+        """도구 루프 본체(``run_turn`` 이 busy 플래그로 감쌈). stop_reason·오류 처리는 모듈 docstring 참조."""
+        A = _error_classes()
+        messages = self._history_messages() + [{"role": "user", "content": self._user_content(trigger)}]
+        max_iter = max(1, int(self.cfg["max_tool_loops"]))
+        fallback_retry_done = False
+        it = 0
+        while it < max_iter:
+            if self.budget_left() <= 0:
+                res.error = "budget exhausted"
+                break
+            last = (it == max_iter - 1)
+            params = self._request_params(messages, last)
+            splitter = SentenceSplitter()
+            self.calls_used += 1
+            it += 1
+            res.iterations = it
+            try:
+                with self._open_stream(params) as stream:
+                    for event in stream:
+                        etype = getattr(event, "type", "")
+                        if etype == "text":
+                            self._emit(splitter.feed(getattr(event, "text", "")), trigger, res)
+                        elif etype == "content_block_start" and \
+                                _btype(getattr(event, "content_block", None)) == "fallback":
+                            res.fallback_used = True
+                    final = stream.get_final_message()
+            except ValueError as e:
+                # SDK 가 도구 입력 JSON 을 전혀 파싱하지 못함(strict 라 드묾) → 이번 턴 중단
+                res.error = f"tool input parse error: {e}"
+                break
+            except A.BadRequestError as e:
+                msg = str(e)
+                if self._fallbacks and not fallback_retry_done and "fallback" in msg.lower():
+                    self.log("server-side fallback 거부됨 → 끄고 재시도")
+                    self._fallbacks = False
+                    fallback_retry_done = True
+                    self.calls_used -= 1
+                    it -= 1
+                    continue
+                res.error = f"bad request: {msg[:200]}"
+                self.log(res.error)
+                break
+            except (A.AuthenticationError, A.PermissionDeniedError) as e:
+                self.disabled_reason = f"인증/권한 오류({type(e).__name__}) — `ant auth login` 확인"
+                res.error = self.disabled_reason
+                self.log(res.error)
+                break
+            except A.NotFoundError as e:
+                self.disabled_reason = f"모델/엔드포인트 없음({self.cfg['model']}): {str(e)[:120]}"
+                res.error = self.disabled_reason
+                self.log(res.error)
+                break
+            except A.RateLimitError:
+                self._rate_limited_until = time.monotonic() + float(self.cfg["rate_limit_cooldown"])
+                res.error = "rate limited"
+                self.log("요청 한도 초과 — 잠시 쉼")
+                break
+            except (A.APIConnectionError, A.APITimeoutError) as e:
+                res.error = f"connection: {type(e).__name__}"
+                self.log(res.error)
+                break
+            except A.APIStatusError as e:  # 5xx, overloaded, 스트림 중간 오류 이벤트
+                res.error = f"api status {getattr(e, 'status_code', '?')}"
+                self.log(res.error)
+                break
+
+            stop = getattr(final, "stop_reason", None)
+            res.stop_reason = stop
+            content = list(getattr(final, "content", None) or [])
+            if any(_btype(b) == "fallback" for b in content):
+                res.fallback_used = True
+            if stop == "refusal":
+                # 거부(분류기 또는 모델): 부분 출력은 버리고(이미 읽힌 문장은 어쩔 수 없음) 도구는 실행하지 않는다
+                res.refused = True
+                det = getattr(final, "stop_details", None)
+                cat = getattr(det, "category", None) if det is not None else None
+                self.log(f"refusal (category={cat})")
+                if not res.sentences:
+                    self._emit([_REFUSAL_LINE], trigger, res)
+                return res
+            self._emit(splitter.flush(), trigger, res)
+            if stop == "pause_turn":
+                messages.append({"role": "assistant", "content": echo_content(content)})
+                continue
+            echoed = echo_content(content)
+            tool_uses = [b for b in echoed if _btype(b) == "tool_use"]
+            if stop == "tool_use" and tool_uses:
+                messages.append({"role": "assistant", "content": echoed})
+                results = []
+                for b in tool_uses:
+                    name, args, tid = _battr(b, "name"), _battr(b, "input"), _battr(b, "id")
+                    out, is_err = _tools.dispatch(self.hub, name, args)
+                    res.tool_calls.append((name, args, is_err))
+                    r = {"type": "tool_result", "tool_use_id": tid, "content": out}
+                    if is_err:
+                        r["is_error"] = True
+                    results.append(r)
+                messages.append({"role": "user", "content": results})
+                continue
+            if stop == "max_tokens" and tool_uses:
+                res.error = "tool input truncated (max_tokens)"
+                self.log(res.error)
+            break
+        else:
+            # 반복 상한까지 도구만 부르고 끝남(마지막 반복은 tool_choice none 이라 드묾)
+            if not res.sentences:
+                res.error = res.error or "tool loop cap"
+
+        res.text = " ".join(res.sentences)
+        if res.error and not res.sentences and not trigger.auto:
+            self._emit([_ERROR_LINE], trigger, res)
+            res.text = " ".join(res.sentences)
+        if res.text and not res.error and not res.refused:
+            self.history.append((trigger.text, res.text))
+            del self.history[:-int(self.cfg["history_turns"])]
+        return res
+
+
+# ─────────────────────────────── 테스트용 가짜 클라이언트 ───────────────────────────────
+@dataclass
+class FakeBlock:
+    """콘텐츠 블록 흉내(type + 필드)."""
+
+    type: str
+    text: str = ""
+    id: str = ""
+    name: str = ""
+    input: Any = None
+
+
+@dataclass
+class FakeResponse:
+    """스크립트된 응답 하나.
+
+    text: 스트리밍할 텍스트(``chunks`` 가 없으면 6자씩 끊어서 흘림).
+    tool_calls: [(name, input_dict)] → tool_use 블록.
+    stop_reason: 기본은 도구가 있으면 "tool_use", 없으면 "end_turn".
+    raise_exc: 이 응답 대신 던질 예외.
+    """
+
+    text: str = ""
+    tool_calls: list = field(default_factory=list)
+    stop_reason: Optional[str] = None
+    chunks: Optional[list] = None
+    raise_exc: Optional[BaseException] = None
+    stop_details: Any = None
+    extra_blocks: list = field(default_factory=list)
+
+
+class _FakeEvent:
+    def __init__(self, type_, **kw):
+        self.type = type_
+        for k, v in kw.items():
+            setattr(self, k, v)
+
+
+class _FakeMessage:
+    def __init__(self, content, stop_reason, stop_details=None):
+        self.content = content
+        self.stop_reason = stop_reason
+        self.stop_details = stop_details
+        self.usage = None
+
+
+class _FakeStream:
+    def __init__(self, resp: FakeResponse, n: int):
+        self.resp = resp
+        self.n = n
+
+    def __enter__(self):
+        if self.resp.raise_exc is not None:
+            raise self.resp.raise_exc
+        return self
+
+    def __exit__(self, *a):
+        return False
+
+    def __iter__(self):
+        r = self.resp
+        chunks = r.chunks if r.chunks is not None else [r.text[i:i + 6] for i in range(0, len(r.text), 6)]
+        for b in r.extra_blocks:
+            yield _FakeEvent("content_block_start", content_block=b)
+        for c in chunks:
+            yield _FakeEvent("text", text=c)
+
+    def get_final_message(self):
+        r = self.resp
+        content = list(r.extra_blocks)
+        if r.text:
+            content.append(FakeBlock("text", text=r.text))
+        for i, (name, inp) in enumerate(r.tool_calls):
+            content.append(FakeBlock("tool_use", id=f"toolu_{self.n}_{i}", name=name, input=inp))
+        stop = r.stop_reason or ("tool_use" if r.tool_calls else "end_turn")
+        return _FakeMessage(content, stop, r.stop_details)
+
+
+class FakeClient:
+    """``client.messages.stream`` / ``client.beta.messages.stream`` 를 흉내 내는 오프라인 클라이언트.
+
+    responses 를 순서대로 소비한다. 모든 호출의 kwargs 는 ``calls`` 에 남는다(검증용).
+    """
+
+    def __init__(self, responses: list):
+        self.responses = list(responses)
+        self.calls: list = []
+        outer = self
+
+        class _Msgs:
+            def stream(self_inner, **kw):
+                return outer._stream(kw)
+
+        class _Beta:
+            messages = _Msgs()
+
+        self.messages = _Msgs()
+        self.beta = _Beta()
+        self.api_key = "fake"
+
+    def _stream(self, kw):
+        import copy
+        self.calls.append(copy.deepcopy(kw))   # 요청 시점 스냅샷(실 SDK 도 호출 시 직렬화한다)
+        if not self.responses:
+            raise AssertionError("FakeClient: no more scripted responses")
+        return _FakeStream(self.responses.pop(0), len(self.calls))
