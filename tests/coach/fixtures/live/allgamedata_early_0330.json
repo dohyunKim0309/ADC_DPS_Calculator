@@ -1,0 +1,912 @@
+{
+ "activePlayer": {
+  "abilities": {
+   "Passive": {
+    "displayName": "두 번째 피부",
+    "id": "KaisaPassive"
+   },
+   "Q": {
+    "abilityLevel": 2,
+    "displayName": "이케시아 폭우",
+    "id": "KaisaQ"
+   },
+   "W": {
+    "abilityLevel": 1,
+    "displayName": "공허추적자",
+    "id": "KaisaW"
+   },
+   "E": {
+    "abilityLevel": 0,
+    "displayName": "고조",
+    "id": "KaisaE"
+   },
+   "R": {
+    "abilityLevel": 0,
+    "displayName": "사냥본능",
+    "id": "KaisaR"
+   }
+  },
+  "championStats": {
+   "abilityHaste": 0.0,
+   "abilityPower": 0.0,
+   "armor": 30.0,
+   "armorPenetrationFlat": 0.0,
+   "attackDamage": 70.0,
+   "attackRange": 525.0,
+   "attackSpeed": 0.8,
+   "critChance": 0.0,
+   "critDamage": 175.0,
+   "currentHealth": 380.0,
+   "healthRegenRate": 1.0,
+   "lifeSteal": 0.0,
+   "magicResist": 30.0,
+   "maxHealth": 690.0,
+   "moveSpeed": 330.0,
+   "resourceMax": 400.0,
+   "resourceType": "MANA",
+   "resourceValue": 210.0
+  },
+  "currentGold": 412.0,
+  "fullRunes": {
+   "keystone": {
+    "displayName": "치명적 속도",
+    "id": 8008
+   },
+   "primaryRuneTree": {
+    "displayName": "정밀",
+    "id": 8000
+   },
+   "secondaryRuneTree": {
+    "displayName": "영감",
+    "id": 8300
+   },
+   "generalRunes": [],
+   "statRunes": []
+  },
+  "level": 3,
+  "riotId": "나원딜#KR1",
+  "riotIdGameName": "나원딜",
+  "riotIdTagLine": "KR1",
+  "summonerName": "나원딜#KR1",
+  "teamRelativeColors": true
+ },
+ "allPlayers": [
+  {
+   "championName": "가렌",
+   "rawChampionName": "game_character_displayname_Garen",
+   "isBot": false,
+   "isDead": false,
+   "items": [
+    {
+     "canUse": false,
+     "consumable": false,
+     "count": 1,
+     "displayName": "도란의 방패",
+     "itemID": 1054,
+     "price": 0,
+     "rawDescription": "GeneratedTip_Item_1054_Description",
+     "rawDisplayName": "Item_1054_Name",
+     "slot": 0
+    },
+    {
+     "canUse": false,
+     "consumable": false,
+     "count": 1,
+     "displayName": "체력 물약",
+     "itemID": 2003,
+     "price": 0,
+     "rawDescription": "GeneratedTip_Item_2003_Description",
+     "rawDisplayName": "Item_2003_Name",
+     "slot": 1
+    },
+    {
+     "canUse": false,
+     "consumable": false,
+     "count": 1,
+     "displayName": "투명 와드",
+     "itemID": 3340,
+     "price": 0,
+     "rawDescription": "GeneratedTip_Item_3340_Description",
+     "rawDisplayName": "Item_3340_Name",
+     "slot": 6
+    }
+   ],
+   "level": 3,
+   "position": "TOP",
+   "rawSkinName": "",
+   "respawnTimer": 0.0,
+   "riotId": "탑솔러#KR1",
+   "riotIdGameName": "탑솔러",
+   "riotIdTagLine": "KR1",
+   "runes": {
+    "keystone": {
+     "displayName": "정복자",
+     "id": 0,
+     "rawDescription": "",
+     "rawDisplayName": ""
+    },
+    "primaryRuneTree": {
+     "displayName": "정밀",
+     "id": 8000
+    },
+    "secondaryRuneTree": {
+     "displayName": "영감",
+     "id": 8300
+    }
+   },
+   "scores": {
+    "assists": 0,
+    "creepScore": 30,
+    "deaths": 0,
+    "kills": 0,
+    "wardScore": 0.0
+   },
+   "skinID": 0,
+   "summonerName": "탑솔러#KR1",
+   "summonerSpells": {
+    "summonerSpellOne": {
+     "displayName": "점멸",
+     "rawDescription": "GeneratedTip_SummonerSpell_SummonerFlash_Description",
+     "rawDisplayName": "GeneratedTip_SummonerSpell_SummonerFlash_DisplayName"
+    },
+    "summonerSpellTwo": {
+     "displayName": "순간이동",
+     "rawDescription": "GeneratedTip_SummonerSpell_SummonerTeleport_Description",
+     "rawDisplayName": "GeneratedTip_SummonerSpell_SummonerTeleport_DisplayName"
+    }
+   },
+   "team": "ORDER"
+  },
+  {
+   "championName": "리 신",
+   "rawChampionName": "game_character_displayname_LeeSin",
+   "isBot": false,
+   "isDead": false,
+   "items": [
+    {
+     "canUse": false,
+     "consumable": false,
+     "count": 1,
+     "displayName": "바람돌이 새끼",
+     "itemID": 1101,
+     "price": 0,
+     "rawDescription": "GeneratedTip_Item_1101_Description",
+     "rawDisplayName": "Item_1101_Name",
+     "slot": 0
+    },
+    {
+     "canUse": false,
+     "consumable": false,
+     "count": 1,
+     "displayName": "투명 와드",
+     "itemID": 3340,
+     "price": 0,
+     "rawDescription": "GeneratedTip_Item_3340_Description",
+     "rawDisplayName": "Item_3340_Name",
+     "slot": 6
+    }
+   ],
+   "level": 3,
+   "position": "JUNGLE",
+   "rawSkinName": "",
+   "respawnTimer": 0.0,
+   "riotId": "정글러#KR1",
+   "riotIdGameName": "정글러",
+   "riotIdTagLine": "KR1",
+   "runes": {
+    "keystone": {
+     "displayName": "정복자",
+     "id": 0,
+     "rawDescription": "",
+     "rawDisplayName": ""
+    },
+    "primaryRuneTree": {
+     "displayName": "정밀",
+     "id": 8000
+    },
+    "secondaryRuneTree": {
+     "displayName": "영감",
+     "id": 8300
+    }
+   },
+   "scores": {
+    "assists": 0,
+    "creepScore": 0,
+    "deaths": 0,
+    "kills": 0,
+    "wardScore": 0.0
+   },
+   "skinID": 0,
+   "summonerName": "정글러#KR1",
+   "summonerSpells": {
+    "summonerSpellOne": {
+     "displayName": "점멸",
+     "rawDescription": "GeneratedTip_SummonerSpell_SummonerFlash_Description",
+     "rawDisplayName": "GeneratedTip_SummonerSpell_SummonerFlash_DisplayName"
+    },
+    "summonerSpellTwo": {
+     "displayName": "강타",
+     "rawDescription": "GeneratedTip_SummonerSpell_S5_SummonerSmitePlayerGanker_Description",
+     "rawDisplayName": "GeneratedTip_SummonerSpell_S5_SummonerSmitePlayerGanker_DisplayName"
+    }
+   },
+   "team": "ORDER"
+  },
+  {
+   "championName": "아리",
+   "rawChampionName": "game_character_displayname_Ahri",
+   "isBot": false,
+   "isDead": false,
+   "items": [
+    {
+     "canUse": false,
+     "consumable": false,
+     "count": 1,
+     "displayName": "도란의 반지",
+     "itemID": 1056,
+     "price": 0,
+     "rawDescription": "GeneratedTip_Item_1056_Description",
+     "rawDisplayName": "Item_1056_Name",
+     "slot": 0
+    },
+    {
+     "canUse": false,
+     "consumable": false,
+     "count": 1,
+     "displayName": "체력 물약",
+     "itemID": 2003,
+     "price": 0,
+     "rawDescription": "GeneratedTip_Item_2003_Description",
+     "rawDisplayName": "Item_2003_Name",
+     "slot": 1
+    },
+    {
+     "canUse": false,
+     "consumable": false,
+     "count": 1,
+     "displayName": "투명 와드",
+     "itemID": 3340,
+     "price": 0,
+     "rawDescription": "GeneratedTip_Item_3340_Description",
+     "rawDisplayName": "Item_3340_Name",
+     "slot": 6
+    }
+   ],
+   "level": 4,
+   "position": "MIDDLE",
+   "rawSkinName": "",
+   "respawnTimer": 0.0,
+   "riotId": "미드라이너#KR1",
+   "riotIdGameName": "미드라이너",
+   "riotIdTagLine": "KR1",
+   "runes": {
+    "keystone": {
+     "displayName": "감전",
+     "id": 0,
+     "rawDescription": "",
+     "rawDisplayName": ""
+    },
+    "primaryRuneTree": {
+     "displayName": "정밀",
+     "id": 8000
+    },
+    "secondaryRuneTree": {
+     "displayName": "영감",
+     "id": 8300
+    }
+   },
+   "scores": {
+    "assists": 0,
+    "creepScore": 0,
+    "deaths": 0,
+    "kills": 0,
+    "wardScore": 0.0
+   },
+   "skinID": 0,
+   "summonerName": "미드라이너#KR1",
+   "summonerSpells": {
+    "summonerSpellOne": {
+     "displayName": "점멸",
+     "rawDescription": "GeneratedTip_SummonerSpell_SummonerFlash_Description",
+     "rawDisplayName": "GeneratedTip_SummonerSpell_SummonerFlash_DisplayName"
+    },
+    "summonerSpellTwo": {
+     "displayName": "점화",
+     "rawDescription": "GeneratedTip_SummonerSpell_SummonerDot_Description",
+     "rawDisplayName": "GeneratedTip_SummonerSpell_SummonerDot_DisplayName"
+    }
+   },
+   "team": "ORDER"
+  },
+  {
+   "championName": "카이사",
+   "rawChampionName": "game_character_displayname_Kaisa",
+   "isBot": false,
+   "isDead": false,
+   "items": [
+    {
+     "canUse": false,
+     "consumable": false,
+     "count": 1,
+     "displayName": "도란의 검",
+     "itemID": 1055,
+     "price": 0,
+     "rawDescription": "GeneratedTip_Item_1055_Description",
+     "rawDisplayName": "Item_1055_Name",
+     "slot": 0
+    },
+    {
+     "canUse": false,
+     "consumable": false,
+     "count": 1,
+     "displayName": "체력 물약",
+     "itemID": 2003,
+     "price": 0,
+     "rawDescription": "GeneratedTip_Item_2003_Description",
+     "rawDisplayName": "Item_2003_Name",
+     "slot": 1
+    },
+    {
+     "canUse": false,
+     "consumable": false,
+     "count": 1,
+     "displayName": "투명 와드",
+     "itemID": 3340,
+     "price": 0,
+     "rawDescription": "GeneratedTip_Item_3340_Description",
+     "rawDisplayName": "Item_3340_Name",
+     "slot": 6
+    }
+   ],
+   "level": 3,
+   "position": "BOTTOM",
+   "rawSkinName": "",
+   "respawnTimer": 0.0,
+   "riotId": "나원딜#KR1",
+   "riotIdGameName": "나원딜",
+   "riotIdTagLine": "KR1",
+   "runes": {
+    "keystone": {
+     "displayName": "치명적 속도",
+     "id": 0,
+     "rawDescription": "",
+     "rawDisplayName": ""
+    },
+    "primaryRuneTree": {
+     "displayName": "정밀",
+     "id": 8000
+    },
+    "secondaryRuneTree": {
+     "displayName": "영감",
+     "id": 8300
+    }
+   },
+   "scores": {
+    "assists": 0,
+    "creepScore": 28,
+    "deaths": 0,
+    "kills": 0,
+    "wardScore": 0.0
+   },
+   "skinID": 0,
+   "summonerName": "나원딜#KR1",
+   "summonerSpells": {
+    "summonerSpellOne": {
+     "displayName": "점멸",
+     "rawDescription": "GeneratedTip_SummonerSpell_SummonerFlash_Description",
+     "rawDisplayName": "GeneratedTip_SummonerSpell_SummonerFlash_DisplayName"
+    },
+    "summonerSpellTwo": {
+     "displayName": "회복",
+     "rawDescription": "GeneratedTip_SummonerSpell_SummonerHeal_Description",
+     "rawDisplayName": "GeneratedTip_SummonerSpell_SummonerHeal_DisplayName"
+    }
+   },
+   "team": "ORDER"
+  },
+  {
+   "championName": "노틸러스",
+   "rawChampionName": "game_character_displayname_Nautilus",
+   "isBot": false,
+   "isDead": false,
+   "items": [
+    {
+     "canUse": false,
+     "consumable": false,
+     "count": 1,
+     "displayName": "세계 지도집",
+     "itemID": 3865,
+     "price": 0,
+     "rawDescription": "GeneratedTip_Item_3865_Description",
+     "rawDisplayName": "Item_3865_Name",
+     "slot": 0
+    },
+    {
+     "canUse": false,
+     "consumable": false,
+     "count": 1,
+     "displayName": "투명 와드",
+     "itemID": 3340,
+     "price": 0,
+     "rawDescription": "GeneratedTip_Item_3340_Description",
+     "rawDisplayName": "Item_3340_Name",
+     "slot": 6
+    }
+   ],
+   "level": 2,
+   "position": "UTILITY",
+   "rawSkinName": "",
+   "respawnTimer": 0.0,
+   "riotId": "서포터#KR1",
+   "riotIdGameName": "서포터",
+   "riotIdTagLine": "KR1",
+   "runes": {
+    "keystone": {
+     "displayName": "여진",
+     "id": 0,
+     "rawDescription": "",
+     "rawDisplayName": ""
+    },
+    "primaryRuneTree": {
+     "displayName": "정밀",
+     "id": 8000
+    },
+    "secondaryRuneTree": {
+     "displayName": "영감",
+     "id": 8300
+    }
+   },
+   "scores": {
+    "assists": 0,
+    "creepScore": 0,
+    "deaths": 0,
+    "kills": 0,
+    "wardScore": 0.0
+   },
+   "skinID": 0,
+   "summonerName": "서포터#KR1",
+   "summonerSpells": {
+    "summonerSpellOne": {
+     "displayName": "점멸",
+     "rawDescription": "GeneratedTip_SummonerSpell_SummonerFlash_Description",
+     "rawDisplayName": "GeneratedTip_SummonerSpell_SummonerFlash_DisplayName"
+    },
+    "summonerSpellTwo": {
+     "displayName": "점화",
+     "rawDescription": "GeneratedTip_SummonerSpell_SummonerDot_Description",
+     "rawDisplayName": "GeneratedTip_SummonerSpell_SummonerDot_DisplayName"
+    }
+   },
+   "team": "ORDER"
+  },
+  {
+   "championName": "다리우스",
+   "rawChampionName": "game_character_displayname_Darius",
+   "isBot": false,
+   "isDead": false,
+   "items": [
+    {
+     "canUse": false,
+     "consumable": false,
+     "count": 1,
+     "displayName": "도란의 방패",
+     "itemID": 1054,
+     "price": 0,
+     "rawDescription": "GeneratedTip_Item_1054_Description",
+     "rawDisplayName": "Item_1054_Name",
+     "slot": 0
+    },
+    {
+     "canUse": false,
+     "consumable": false,
+     "count": 1,
+     "displayName": "체력 물약",
+     "itemID": 2003,
+     "price": 0,
+     "rawDescription": "GeneratedTip_Item_2003_Description",
+     "rawDisplayName": "Item_2003_Name",
+     "slot": 1
+    },
+    {
+     "canUse": false,
+     "consumable": false,
+     "count": 1,
+     "displayName": "투명 와드",
+     "itemID": 3340,
+     "price": 0,
+     "rawDescription": "GeneratedTip_Item_3340_Description",
+     "rawDisplayName": "Item_3340_Name",
+     "slot": 6
+    }
+   ],
+   "level": 3,
+   "position": "TOP",
+   "rawSkinName": "",
+   "respawnTimer": 0.0,
+   "riotId": "적탑#KR2",
+   "riotIdGameName": "적탑",
+   "riotIdTagLine": "KR2",
+   "runes": {
+    "keystone": {
+     "displayName": "정복자",
+     "id": 0,
+     "rawDescription": "",
+     "rawDisplayName": ""
+    },
+    "primaryRuneTree": {
+     "displayName": "정밀",
+     "id": 8000
+    },
+    "secondaryRuneTree": {
+     "displayName": "영감",
+     "id": 8300
+    }
+   },
+   "scores": {
+    "assists": 0,
+    "creepScore": 0,
+    "deaths": 0,
+    "kills": 0,
+    "wardScore": 0.0
+   },
+   "skinID": 0,
+   "summonerName": "적탑#KR2",
+   "summonerSpells": {
+    "summonerSpellOne": {
+     "displayName": "점멸",
+     "rawDescription": "GeneratedTip_SummonerSpell_SummonerFlash_Description",
+     "rawDisplayName": "GeneratedTip_SummonerSpell_SummonerFlash_DisplayName"
+    },
+    "summonerSpellTwo": {
+     "displayName": "순간이동",
+     "rawDescription": "GeneratedTip_SummonerSpell_SummonerTeleport_Description",
+     "rawDisplayName": "GeneratedTip_SummonerSpell_SummonerTeleport_DisplayName"
+    }
+   },
+   "team": "CHAOS"
+  },
+  {
+   "championName": "녹턴",
+   "rawChampionName": "game_character_displayname_Nocturne",
+   "isBot": false,
+   "isDead": false,
+   "items": [
+    {
+     "canUse": false,
+     "consumable": false,
+     "count": 1,
+     "displayName": "바람돌이 새끼",
+     "itemID": 1101,
+     "price": 0,
+     "rawDescription": "GeneratedTip_Item_1101_Description",
+     "rawDisplayName": "Item_1101_Name",
+     "slot": 0
+    },
+    {
+     "canUse": false,
+     "consumable": false,
+     "count": 1,
+     "displayName": "투명 와드",
+     "itemID": 3340,
+     "price": 0,
+     "rawDescription": "GeneratedTip_Item_3340_Description",
+     "rawDisplayName": "Item_3340_Name",
+     "slot": 6
+    }
+   ],
+   "level": 3,
+   "position": "JUNGLE",
+   "rawSkinName": "",
+   "respawnTimer": 0.0,
+   "riotId": "적정글#KR2",
+   "riotIdGameName": "적정글",
+   "riotIdTagLine": "KR2",
+   "runes": {
+    "keystone": {
+     "displayName": "정복자",
+     "id": 0,
+     "rawDescription": "",
+     "rawDisplayName": ""
+    },
+    "primaryRuneTree": {
+     "displayName": "정밀",
+     "id": 8000
+    },
+    "secondaryRuneTree": {
+     "displayName": "영감",
+     "id": 8300
+    }
+   },
+   "scores": {
+    "assists": 0,
+    "creepScore": 0,
+    "deaths": 0,
+    "kills": 0,
+    "wardScore": 0.0
+   },
+   "skinID": 0,
+   "summonerName": "적정글#KR2",
+   "summonerSpells": {
+    "summonerSpellOne": {
+     "displayName": "점멸",
+     "rawDescription": "GeneratedTip_SummonerSpell_SummonerFlash_Description",
+     "rawDisplayName": "GeneratedTip_SummonerSpell_SummonerFlash_DisplayName"
+    },
+    "summonerSpellTwo": {
+     "displayName": "강타",
+     "rawDescription": "GeneratedTip_SummonerSpell_S5_SummonerSmitePlayerGanker_Description",
+     "rawDisplayName": "GeneratedTip_SummonerSpell_S5_SummonerSmitePlayerGanker_DisplayName"
+    }
+   },
+   "team": "CHAOS"
+  },
+  {
+   "championName": "제드",
+   "rawChampionName": "game_character_displayname_Zed",
+   "isBot": false,
+   "isDead": false,
+   "items": [
+    {
+     "canUse": false,
+     "consumable": false,
+     "count": 1,
+     "displayName": "도란의 검",
+     "itemID": 1055,
+     "price": 0,
+     "rawDescription": "GeneratedTip_Item_1055_Description",
+     "rawDisplayName": "Item_1055_Name",
+     "slot": 0
+    },
+    {
+     "canUse": false,
+     "consumable": false,
+     "count": 1,
+     "displayName": "체력 물약",
+     "itemID": 2003,
+     "price": 0,
+     "rawDescription": "GeneratedTip_Item_2003_Description",
+     "rawDisplayName": "Item_2003_Name",
+     "slot": 1
+    },
+    {
+     "canUse": false,
+     "consumable": false,
+     "count": 1,
+     "displayName": "투명 와드",
+     "itemID": 3340,
+     "price": 0,
+     "rawDescription": "GeneratedTip_Item_3340_Description",
+     "rawDisplayName": "Item_3340_Name",
+     "slot": 6
+    }
+   ],
+   "level": 4,
+   "position": "MIDDLE",
+   "rawSkinName": "",
+   "respawnTimer": 0.0,
+   "riotId": "적미드#KR2",
+   "riotIdGameName": "적미드",
+   "riotIdTagLine": "KR2",
+   "runes": {
+    "keystone": {
+     "displayName": "감전",
+     "id": 0,
+     "rawDescription": "",
+     "rawDisplayName": ""
+    },
+    "primaryRuneTree": {
+     "displayName": "정밀",
+     "id": 8000
+    },
+    "secondaryRuneTree": {
+     "displayName": "영감",
+     "id": 8300
+    }
+   },
+   "scores": {
+    "assists": 0,
+    "creepScore": 0,
+    "deaths": 0,
+    "kills": 0,
+    "wardScore": 0.0
+   },
+   "skinID": 0,
+   "summonerName": "적미드#KR2",
+   "summonerSpells": {
+    "summonerSpellOne": {
+     "displayName": "점멸",
+     "rawDescription": "GeneratedTip_SummonerSpell_SummonerFlash_Description",
+     "rawDisplayName": "GeneratedTip_SummonerSpell_SummonerFlash_DisplayName"
+    },
+    "summonerSpellTwo": {
+     "displayName": "점화",
+     "rawDescription": "GeneratedTip_SummonerSpell_SummonerDot_Description",
+     "rawDisplayName": "GeneratedTip_SummonerSpell_SummonerDot_DisplayName"
+    }
+   },
+   "team": "CHAOS"
+  },
+  {
+   "championName": "징크스",
+   "rawChampionName": "game_character_displayname_Jinx",
+   "isBot": false,
+   "isDead": false,
+   "items": [
+    {
+     "canUse": false,
+     "consumable": false,
+     "count": 1,
+     "displayName": "도란의 검",
+     "itemID": 1055,
+     "price": 0,
+     "rawDescription": "GeneratedTip_Item_1055_Description",
+     "rawDisplayName": "Item_1055_Name",
+     "slot": 0
+    },
+    {
+     "canUse": false,
+     "consumable": false,
+     "count": 1,
+     "displayName": "체력 물약",
+     "itemID": 2003,
+     "price": 0,
+     "rawDescription": "GeneratedTip_Item_2003_Description",
+     "rawDisplayName": "Item_2003_Name",
+     "slot": 1
+    },
+    {
+     "canUse": false,
+     "consumable": false,
+     "count": 1,
+     "displayName": "투명 와드",
+     "itemID": 3340,
+     "price": 0,
+     "rawDescription": "GeneratedTip_Item_3340_Description",
+     "rawDisplayName": "Item_3340_Name",
+     "slot": 6
+    }
+   ],
+   "level": 3,
+   "position": "BOTTOM",
+   "rawSkinName": "",
+   "respawnTimer": 0.0,
+   "riotId": "적원딜#KR2",
+   "riotIdGameName": "적원딜",
+   "riotIdTagLine": "KR2",
+   "runes": {
+    "keystone": {
+     "displayName": "치명적 속도",
+     "id": 0,
+     "rawDescription": "",
+     "rawDisplayName": ""
+    },
+    "primaryRuneTree": {
+     "displayName": "정밀",
+     "id": 8000
+    },
+    "secondaryRuneTree": {
+     "displayName": "마법",
+     "id": 8200
+    }
+   },
+   "scores": {
+    "assists": 0,
+    "creepScore": 0,
+    "deaths": 0,
+    "kills": 0,
+    "wardScore": 0.0
+   },
+   "skinID": 0,
+   "summonerName": "적원딜#KR2",
+   "summonerSpells": {
+    "summonerSpellOne": {
+     "displayName": "점멸",
+     "rawDescription": "GeneratedTip_SummonerSpell_SummonerFlash_Description",
+     "rawDisplayName": "GeneratedTip_SummonerSpell_SummonerFlash_DisplayName"
+    },
+    "summonerSpellTwo": {
+     "displayName": "방어막",
+     "rawDescription": "GeneratedTip_SummonerSpell_SummonerBarrier_Description",
+     "rawDisplayName": "GeneratedTip_SummonerSpell_SummonerBarrier_DisplayName"
+    }
+   },
+   "team": "CHAOS"
+  },
+  {
+   "championName": "쓰레쉬",
+   "rawChampionName": "game_character_displayname_Thresh",
+   "isBot": false,
+   "isDead": false,
+   "items": [
+    {
+     "canUse": false,
+     "consumable": false,
+     "count": 1,
+     "displayName": "세계 지도집",
+     "itemID": 3865,
+     "price": 0,
+     "rawDescription": "GeneratedTip_Item_3865_Description",
+     "rawDisplayName": "Item_3865_Name",
+     "slot": 0
+    },
+    {
+     "canUse": false,
+     "consumable": false,
+     "count": 1,
+     "displayName": "투명 와드",
+     "itemID": 3340,
+     "price": 0,
+     "rawDescription": "GeneratedTip_Item_3340_Description",
+     "rawDisplayName": "Item_3340_Name",
+     "slot": 6
+    }
+   ],
+   "level": 2,
+   "position": "UTILITY",
+   "rawSkinName": "",
+   "respawnTimer": 0.0,
+   "riotId": "적서폿#KR2",
+   "riotIdGameName": "적서폿",
+   "riotIdTagLine": "KR2",
+   "runes": {
+    "keystone": {
+     "displayName": "여진",
+     "id": 0,
+     "rawDescription": "",
+     "rawDisplayName": ""
+    },
+    "primaryRuneTree": {
+     "displayName": "결의",
+     "id": 8400
+    },
+    "secondaryRuneTree": {
+     "displayName": "영감",
+     "id": 8300
+    }
+   },
+   "scores": {
+    "assists": 0,
+    "creepScore": 0,
+    "deaths": 0,
+    "kills": 0,
+    "wardScore": 0.0
+   },
+   "skinID": 0,
+   "summonerName": "적서폿#KR2",
+   "summonerSpells": {
+    "summonerSpellOne": {
+     "displayName": "점멸",
+     "rawDescription": "GeneratedTip_SummonerSpell_SummonerFlash_Description",
+     "rawDisplayName": "GeneratedTip_SummonerSpell_SummonerFlash_DisplayName"
+    },
+    "summonerSpellTwo": {
+     "displayName": "탈진",
+     "rawDescription": "GeneratedTip_SummonerSpell_SummonerExhaust_Description",
+     "rawDisplayName": "GeneratedTip_SummonerSpell_SummonerExhaust_DisplayName"
+    }
+   },
+   "team": "CHAOS"
+  }
+ ],
+ "events": {
+  "Events": [
+   {
+    "EventID": 0,
+    "EventName": "GameStart",
+    "EventTime": 0.03
+   },
+   {
+    "EventID": 1,
+    "EventName": "MinionsSpawning",
+    "EventTime": 30.02
+   }
+  ]
+ },
+ "gameData": {
+  "gameMode": "CLASSIC",
+  "gameTime": 210.5,
+  "mapName": "Map11",
+  "mapNumber": 11,
+  "mapTerrain": "Default"
+ }
+}

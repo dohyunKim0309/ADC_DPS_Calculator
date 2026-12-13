@@ -1,0 +1,1132 @@
+{
+ "meta": {
+  "ddragon_version": "16.24.1",
+  "cdragon_version": "16.24.8469498+branch.releases-16-24.content.release",
+  "generator": "coach.threat.build_spell_table",
+  "tag": "[Experimental]"
+ },
+ "summary": {
+  "champions": 173,
+  "champions_full": 141,
+  "champions_any": 171,
+  "spells": {
+   "ok": 522,
+   "no_damage": 129,
+   "unsupported": 41
+  },
+  "damaging_spells": 563
+ },
+ "champions": {
+  "Aatrox": {
+   "damaging": 2,
+   "ok": 2,
+   "coverage": 1.0,
+   "problems": {}
+  },
+  "Ahri": {
+   "damaging": 4,
+   "ok": 4,
+   "coverage": 1.0,
+   "problems": {}
+  },
+  "Akali": {
+   "damaging": 3,
+   "ok": 3,
+   "coverage": 1.0,
+   "problems": {}
+  },
+  "Akshan": {
+   "damaging": 3,
+   "ok": 1,
+   "coverage": 0.333,
+   "problems": {
+    "E": "damagetodeal: stat 4/2",
+    "R": "damageperbulletwithcrit: stat 8/None"
+   }
+  },
+  "Alistar": {
+   "damaging": 3,
+   "ok": 3,
+   "coverage": 1.0,
+   "problems": {}
+  },
+  "Ambessa": {
+   "damaging": 4,
+   "ok": 4,
+   "coverage": 1.0,
+   "problems": {}
+  },
+  "Amumu": {
+   "damaging": 4,
+   "ok": 4,
+   "coverage": 1.0,
+   "problems": {}
+  },
+  "Anivia": {
+   "damaging": 3,
+   "ok": 3,
+   "coverage": 1.0,
+   "problems": {}
+  },
+  "Annie": {
+   "damaging": 4,
+   "ok": 4,
+   "coverage": 1.0,
+   "problems": {}
+  },
+  "Aphelios": {
+   "damaging": 1,
+   "ok": 1,
+   "coverage": 1.0,
+   "problems": {}
+  },
+  "Ashe": {
+   "damaging": 3,
+   "ok": 3,
+   "coverage": 1.0,
+   "problems": {}
+  },
+  "AurelionSol": {
+   "damaging": 3,
+   "ok": 3,
+   "coverage": 1.0,
+   "problems": {}
+  },
+  "Aurora": {
+   "damaging": 3,
+   "ok": 3,
+   "coverage": 1.0,
+   "problems": {}
+  },
+  "Azir": {
+   "damaging": 4,
+   "ok": 4,
+   "coverage": 1.0,
+   "problems": {}
+  },
+  "Bard": {
+   "damaging": 1,
+   "ok": 1,
+   "coverage": 1.0,
+   "problems": {}
+  },
+  "Belveth": {
+   "damaging": 4,
+   "ok": 4,
+   "coverage": 1.0,
+   "problems": {}
+  },
+  "Blitzcrank": {
+   "damaging": 3,
+   "ok": 2,
+   "coverage": 0.667,
+   "problems": {
+    "R": "passivedamage: part AbilityResourceByCoefficientCalculationPart"
+   }
+  },
+  "Brand": {
+   "damaging": 4,
+   "ok": 4,
+   "coverage": 1.0,
+   "problems": {}
+  },
+  "Braum": {
+   "damaging": 2,
+   "ok": 2,
+   "coverage": 1.0,
+   "problems": {}
+  },
+  "Briar": {
+   "damaging": 4,
+   "ok": 4,
+   "coverage": 1.0,
+   "problems": {}
+  },
+  "Caitlyn": {
+   "damaging": 4,
+   "ok": 3,
+   "coverage": 0.75,
+   "problems": {
+    "R": "rtotaldamage: stat 8/None"
+   }
+  },
+  "Camille": {
+   "damaging": 4,
+   "ok": 4,
+   "coverage": 1.0,
+   "problems": {}
+  },
+  "Cassiopeia": {
+   "damaging": 4,
+   "ok": 4,
+   "coverage": 1.0,
+   "problems": {}
+  },
+  "Chogath": {
+   "damaging": 4,
+   "ok": 3,
+   "coverage": 0.75,
+   "problems": {
+    "E": "part BuffCounterByNamedDataValueCalculationPart"
+   }
+  },
+  "Corki": {
+   "damaging": 4,
+   "ok": 4,
+   "coverage": 1.0,
+   "problems": {}
+  },
+  "Darius": {
+   "damaging": 3,
+   "ok": 3,
+   "coverage": 1.0,
+   "problems": {}
+  },
+  "Diana": {
+   "damaging": 4,
+   "ok": 4,
+   "coverage": 1.0,
+   "problems": {}
+  },
+  "DrMundo": {
+   "damaging": 3,
+   "ok": 2,
+   "coverage": 0.667,
+   "problems": {
+    "W": "no resolvable damage value"
+   }
+  },
+  "Draven": {
+   "damaging": 3,
+   "ok": 3,
+   "coverage": 1.0,
+   "problems": {}
+  },
+  "Ekko": {
+   "damaging": 4,
+   "ok": 4,
+   "coverage": 1.0,
+   "problems": {}
+  },
+  "Elise": {
+   "damaging": 2,
+   "ok": 1,
+   "coverage": 0.5,
+   "problems": {
+    "W": "no resolvable damage value"
+   }
+  },
+  "Evelynn": {
+   "damaging": 3,
+   "ok": 3,
+   "coverage": 1.0,
+   "problems": {}
+  },
+  "Ezreal": {
+   "damaging": 4,
+   "ok": 4,
+   "coverage": 1.0,
+   "problems": {}
+  },
+  "Fiddlesticks": {
+   "damaging": 4,
+   "ok": 4,
+   "coverage": 1.0,
+   "problems": {}
+  },
+  "Fiora": {
+   "damaging": 4,
+   "ok": 2,
+   "coverage": 0.5,
+   "problems": {
+    "E": "percent component of unknown basis",
+    "R": "no resolvable damage value"
+   }
+  },
+  "Fizz": {
+   "damaging": 4,
+   "ok": 4,
+   "coverage": 1.0,
+   "problems": {}
+  },
+  "Galio": {
+   "damaging": 4,
+   "ok": 4,
+   "coverage": 1.0,
+   "problems": {}
+  },
+  "Gangplank": {
+   "damaging": 2,
+   "ok": 1,
+   "coverage": 0.5,
+   "problems": {
+    "E": "no resolvable damage value"
+   }
+  },
+  "Garen": {
+   "damaging": 3,
+   "ok": 3,
+   "coverage": 1.0,
+   "problems": {}
+  },
+  "Gnar": {
+   "damaging": 4,
+   "ok": 1,
+   "coverage": 0.25,
+   "problems": {
+    "Q": "no resolvable damage value",
+    "W": "no resolvable damage value",
+    "E": "no resolvable damage value"
+   }
+  },
+  "Gragas": {
+   "damaging": 4,
+   "ok": 4,
+   "coverage": 1.0,
+   "problems": {}
+  },
+  "Graves": {
+   "damaging": 3,
+   "ok": 3,
+   "coverage": 1.0,
+   "problems": {}
+  },
+  "Gwen": {
+   "damaging": 3,
+   "ok": 3,
+   "coverage": 1.0,
+   "problems": {}
+  },
+  "Hecarim": {
+   "damaging": 4,
+   "ok": 4,
+   "coverage": 1.0,
+   "problems": {}
+  },
+  "Heimerdinger": {
+   "damaging": 3,
+   "ok": 3,
+   "coverage": 1.0,
+   "problems": {}
+  },
+  "Hwei": {
+   "damaging": 4,
+   "ok": 4,
+   "coverage": 1.0,
+   "problems": {}
+  },
+  "Illaoi": {
+   "damaging": 3,
+   "ok": 2,
+   "coverage": 0.667,
+   "problems": {
+    "Q": "no resolvable damage value"
+   }
+  },
+  "Irelia": {
+   "damaging": 4,
+   "ok": 4,
+   "coverage": 1.0,
+   "problems": {}
+  },
+  "Ivern": {
+   "damaging": 4,
+   "ok": 4,
+   "coverage": 1.0,
+   "problems": {}
+  },
+  "Janna": {
+   "damaging": 2,
+   "ok": 2,
+   "coverage": 1.0,
+   "problems": {}
+  },
+  "JarvanIV": {
+   "damaging": 3,
+   "ok": 3,
+   "coverage": 1.0,
+   "problems": {}
+  },
+  "Jax": {
+   "damaging": 4,
+   "ok": 4,
+   "coverage": 1.0,
+   "problems": {}
+  },
+  "Jayce": {
+   "damaging": 3,
+   "ok": 0,
+   "coverage": 0.0,
+   "problems": {
+    "Q": "no resolvable damage value",
+    "W": "no resolvable damage value",
+    "E": "no resolvable damage value"
+   }
+  },
+  "Jhin": {
+   "damaging": 4,
+   "ok": 4,
+   "coverage": 1.0,
+   "problems": {}
+  },
+  "Jinx": {
+   "damaging": 4,
+   "ok": 4,
+   "coverage": 1.0,
+   "problems": {}
+  },
+  "KSante": {
+   "damaging": 3,
+   "ok": 3,
+   "coverage": 1.0,
+   "problems": {}
+  },
+  "Kaisa": {
+   "damaging": 2,
+   "ok": 2,
+   "coverage": 1.0,
+   "problems": {}
+  },
+  "Kalista": {
+   "damaging": 3,
+   "ok": 3,
+   "coverage": 1.0,
+   "problems": {}
+  },
+  "Karma": {
+   "damaging": 3,
+   "ok": 3,
+   "coverage": 1.0,
+   "problems": {}
+  },
+  "Karthus": {
+   "damaging": 3,
+   "ok": 3,
+   "coverage": 1.0,
+   "problems": {}
+  },
+  "Kassadin": {
+   "damaging": 4,
+   "ok": 3,
+   "coverage": 0.75,
+   "problems": {
+    "R": "basedamage: part AbilityResourceByCoefficientCalculationPart"
+   }
+  },
+  "Katarina": {
+   "damaging": 3,
+   "ok": 3,
+   "coverage": 1.0,
+   "problems": {}
+  },
+  "Kayle": {
+   "damaging": 3,
+   "ok": 3,
+   "coverage": 1.0,
+   "problems": {}
+  },
+  "Kayn": {
+   "damaging": 3,
+   "ok": 3,
+   "coverage": 1.0,
+   "problems": {}
+  },
+  "Kennen": {
+   "damaging": 4,
+   "ok": 4,
+   "coverage": 1.0,
+   "problems": {}
+  },
+  "Khazix": {
+   "damaging": 3,
+   "ok": 2,
+   "coverage": 0.667,
+   "problems": {
+    "Q": "no resolvable damage value"
+   }
+  },
+  "Kindred": {
+   "damaging": 3,
+   "ok": 2,
+   "coverage": 0.667,
+   "problems": {
+    "E": "basebitedamage: stat 8/None"
+   }
+  },
+  "Kled": {
+   "damaging": 4,
+   "ok": 3,
+   "coverage": 0.75,
+   "problems": {
+    "R": "no resolvable damage value"
+   }
+  },
+  "KogMaw": {
+   "damaging": 4,
+   "ok": 4,
+   "coverage": 1.0,
+   "problems": {}
+  },
+  "Leblanc": {
+   "damaging": 4,
+   "ok": 4,
+   "coverage": 1.0,
+   "problems": {}
+  },
+  "LeeSin": {
+   "damaging": 3,
+   "ok": 3,
+   "coverage": 1.0,
+   "problems": {}
+  },
+  "Leona": {
+   "damaging": 4,
+   "ok": 4,
+   "coverage": 1.0,
+   "problems": {}
+  },
+  "Lillia": {
+   "damaging": 4,
+   "ok": 4,
+   "coverage": 1.0,
+   "problems": {}
+  },
+  "Lissandra": {
+   "damaging": 4,
+   "ok": 4,
+   "coverage": 1.0,
+   "problems": {}
+  },
+  "Locke": {
+   "damaging": 4,
+   "ok": 3,
+   "coverage": 0.75,
+   "problems": {
+    "W": "no resolvable damage value"
+   }
+  },
+  "Lucian": {
+   "damaging": 3,
+   "ok": 3,
+   "coverage": 1.0,
+   "problems": {}
+  },
+  "Lulu": {
+   "damaging": 2,
+   "ok": 2,
+   "coverage": 1.0,
+   "problems": {}
+  },
+  "Lux": {
+   "damaging": 3,
+   "ok": 3,
+   "coverage": 1.0,
+   "problems": {}
+  },
+  "Malphite": {
+   "damaging": 4,
+   "ok": 4,
+   "coverage": 1.0,
+   "problems": {}
+  },
+  "Malzahar": {
+   "damaging": 4,
+   "ok": 4,
+   "coverage": 1.0,
+   "problems": {}
+  },
+  "Maokai": {
+   "damaging": 4,
+   "ok": 4,
+   "coverage": 1.0,
+   "problems": {}
+  },
+  "MasterYi": {
+   "damaging": 2,
+   "ok": 2,
+   "coverage": 1.0,
+   "problems": {}
+  },
+  "Mel": {
+   "damaging": 4,
+   "ok": 4,
+   "coverage": 1.0,
+   "problems": {}
+  },
+  "Milio": {
+   "damaging": 1,
+   "ok": 1,
+   "coverage": 1.0,
+   "problems": {}
+  },
+  "MissFortune": {
+   "damaging": 3,
+   "ok": 3,
+   "coverage": 1.0,
+   "problems": {}
+  },
+  "MonkeyKing": {
+   "damaging": 3,
+   "ok": 3,
+   "coverage": 1.0,
+   "problems": {}
+  },
+  "Mordekaiser": {
+   "damaging": 2,
+   "ok": 2,
+   "coverage": 1.0,
+   "problems": {}
+  },
+  "Morgana": {
+   "damaging": 3,
+   "ok": 3,
+   "coverage": 1.0,
+   "problems": {}
+  },
+  "Naafiri": {
+   "damaging": 4,
+   "ok": 3,
+   "coverage": 0.75,
+   "problems": {
+    "Q": "no resolvable damage value"
+   }
+  },
+  "Nami": {
+   "damaging": 4,
+   "ok": 4,
+   "coverage": 1.0,
+   "problems": {}
+  },
+  "Nasus": {
+   "damaging": 3,
+   "ok": 2,
+   "coverage": 0.667,
+   "problems": {
+    "Q": "totaldamage: part BuffCounterByCoefficientCalculationPart"
+   }
+  },
+  "Nautilus": {
+   "damaging": 4,
+   "ok": 4,
+   "coverage": 1.0,
+   "problems": {}
+  },
+  "Neeko": {
+   "damaging": 4,
+   "ok": 4,
+   "coverage": 1.0,
+   "problems": {}
+  },
+  "Nidalee": {
+   "damaging": 2,
+   "ok": 2,
+   "coverage": 1.0,
+   "problems": {}
+  },
+  "Nilah": {
+   "damaging": 4,
+   "ok": 2,
+   "coverage": 0.5,
+   "problems": {
+    "Q": "damagecalc: stat 8/None",
+    "W": "no resolvable damage value"
+   }
+  },
+  "Nocturne": {
+   "damaging": 3,
+   "ok": 3,
+   "coverage": 1.0,
+   "problems": {}
+  },
+  "Nunu": {
+   "damaging": 4,
+   "ok": 4,
+   "coverage": 1.0,
+   "problems": {}
+  },
+  "Olaf": {
+   "damaging": 2,
+   "ok": 2,
+   "coverage": 1.0,
+   "problems": {}
+  },
+  "Orianna": {
+   "damaging": 4,
+   "ok": 4,
+   "coverage": 1.0,
+   "problems": {}
+  },
+  "Ornn": {
+   "damaging": 4,
+   "ok": 4,
+   "coverage": 1.0,
+   "problems": {}
+  },
+  "Pantheon": {
+   "damaging": 4,
+   "ok": 3,
+   "coverage": 0.75,
+   "problems": {
+    "R": "no resolvable damage value"
+   }
+  },
+  "Poppy": {
+   "damaging": 4,
+   "ok": 4,
+   "coverage": 1.0,
+   "problems": {}
+  },
+  "Pyke": {
+   "damaging": 3,
+   "ok": 3,
+   "coverage": 1.0,
+   "problems": {}
+  },
+  "Qiyana": {
+   "damaging": 4,
+   "ok": 4,
+   "coverage": 1.0,
+   "problems": {}
+  },
+  "Quinn": {
+   "damaging": 3,
+   "ok": 3,
+   "coverage": 1.0,
+   "problems": {}
+  },
+  "Rakan": {
+   "damaging": 3,
+   "ok": 3,
+   "coverage": 1.0,
+   "problems": {}
+  },
+  "Rammus": {
+   "damaging": 3,
+   "ok": 3,
+   "coverage": 1.0,
+   "problems": {}
+  },
+  "RekSai": {
+   "damaging": 3,
+   "ok": 2,
+   "coverage": 0.667,
+   "problems": {
+    "E": "no resolvable damage value"
+   }
+  },
+  "Rell": {
+   "damaging": 4,
+   "ok": 3,
+   "coverage": 0.75,
+   "problems": {
+    "W": "no resolvable damage value"
+   }
+  },
+  "Renata": {
+   "damaging": 2,
+   "ok": 2,
+   "coverage": 1.0,
+   "problems": {}
+  },
+  "Renekton": {
+   "damaging": 4,
+   "ok": 4,
+   "coverage": 1.0,
+   "problems": {}
+  },
+  "Rengar": {
+   "damaging": 4,
+   "ok": 4,
+   "coverage": 1.0,
+   "problems": {}
+  },
+  "Riven": {
+   "damaging": 3,
+   "ok": 3,
+   "coverage": 1.0,
+   "problems": {}
+  },
+  "Rumble": {
+   "damaging": 3,
+   "ok": 3,
+   "coverage": 1.0,
+   "problems": {}
+  },
+  "Ryze": {
+   "damaging": 3,
+   "ok": 0,
+   "coverage": 0.0,
+   "problems": {
+    "Q": "qdamagecalc: part AbilityResourceByCoefficientCalculationPart",
+    "W": "wdamagecalc: part AbilityResourceByCoefficientCalculationPart",
+    "E": "edamagecalc: part AbilityResourceByCoefficientCalculationPart"
+   }
+  },
+  "Samira": {
+   "damaging": 4,
+   "ok": 4,
+   "coverage": 1.0,
+   "problems": {}
+  },
+  "Sejuani": {
+   "damaging": 4,
+   "ok": 4,
+   "coverage": 1.0,
+   "problems": {}
+  },
+  "Senna": {
+   "damaging": 3,
+   "ok": 3,
+   "coverage": 1.0,
+   "problems": {}
+  },
+  "Seraphine": {
+   "damaging": 3,
+   "ok": 3,
+   "coverage": 1.0,
+   "problems": {}
+  },
+  "Sett": {
+   "damaging": 4,
+   "ok": 3,
+   "coverage": 0.75,
+   "problems": {
+    "R": "percent component of unknown basis"
+   }
+  },
+  "Shaco": {
+   "damaging": 4,
+   "ok": 4,
+   "coverage": 1.0,
+   "problems": {}
+  },
+  "Shen": {
+   "damaging": 2,
+   "ok": 2,
+   "coverage": 1.0,
+   "problems": {}
+  },
+  "Shyvana": {
+   "damaging": 4,
+   "ok": 4,
+   "coverage": 1.0,
+   "problems": {}
+  },
+  "Singed": {
+   "damaging": 2,
+   "ok": 2,
+   "coverage": 1.0,
+   "problems": {}
+  },
+  "Sion": {
+   "damaging": 4,
+   "ok": 4,
+   "coverage": 1.0,
+   "problems": {}
+  },
+  "Sivir": {
+   "damaging": 2,
+   "ok": 1,
+   "coverage": 0.5,
+   "problems": {
+    "Q": "totaldamage: stat 8/None"
+   }
+  },
+  "Skarner": {
+   "damaging": 4,
+   "ok": 4,
+   "coverage": 1.0,
+   "problems": {}
+  },
+  "Smolder": {
+   "damaging": 4,
+   "ok": 3,
+   "coverage": 0.75,
+   "problems": {
+    "Q": "totaldamage: stat 8/None"
+   }
+  },
+  "Sona": {
+   "damaging": 2,
+   "ok": 2,
+   "coverage": 1.0,
+   "problems": {}
+  },
+  "Soraka": {
+   "damaging": 2,
+   "ok": 2,
+   "coverage": 1.0,
+   "problems": {}
+  },
+  "Swain": {
+   "damaging": 4,
+   "ok": 4,
+   "coverage": 1.0,
+   "problems": {}
+  },
+  "Sylas": {
+   "damaging": 3,
+   "ok": 3,
+   "coverage": 1.0,
+   "problems": {}
+  },
+  "Syndra": {
+   "damaging": 4,
+   "ok": 4,
+   "coverage": 1.0,
+   "problems": {}
+  },
+  "TahmKench": {
+   "damaging": 3,
+   "ok": 3,
+   "coverage": 1.0,
+   "problems": {}
+  },
+  "Taliyah": {
+   "damaging": 2,
+   "ok": 2,
+   "coverage": 1.0,
+   "problems": {}
+  },
+  "Talon": {
+   "damaging": 3,
+   "ok": 3,
+   "coverage": 1.0,
+   "problems": {}
+  },
+  "Taric": {
+   "damaging": 1,
+   "ok": 1,
+   "coverage": 1.0,
+   "problems": {}
+  },
+  "Teemo": {
+   "damaging": 3,
+   "ok": 3,
+   "coverage": 1.0,
+   "problems": {}
+  },
+  "Thresh": {
+   "damaging": 3,
+   "ok": 2,
+   "coverage": 0.667,
+   "problems": {
+    "E": "pattackdamagemin: part BuffCounterByCoefficientCalculationPart"
+   }
+  },
+  "Tristana": {
+   "damaging": 3,
+   "ok": 3,
+   "coverage": 1.0,
+   "problems": {}
+  },
+  "Trundle": {
+   "damaging": 2,
+   "ok": 2,
+   "coverage": 1.0,
+   "problems": {}
+  },
+  "Tryndamere": {
+   "damaging": 1,
+   "ok": 1,
+   "coverage": 1.0,
+   "problems": {}
+  },
+  "TwistedFate": {
+   "damaging": 3,
+   "ok": 2,
+   "coverage": 0.667,
+   "problems": {
+    "W": "bluedamage: stat 8/None"
+   }
+  },
+  "Twitch": {
+   "damaging": 1,
+   "ok": 1,
+   "coverage": 1.0,
+   "problems": {}
+  },
+  "Udyr": {
+   "damaging": 2,
+   "ok": 2,
+   "coverage": 1.0,
+   "problems": {}
+  },
+  "Urgot": {
+   "damaging": 4,
+   "ok": 4,
+   "coverage": 1.0,
+   "problems": {}
+  },
+  "Varus": {
+   "damaging": 4,
+   "ok": 4,
+   "coverage": 1.0,
+   "problems": {}
+  },
+  "Vayne": {
+   "damaging": 4,
+   "ok": 4,
+   "coverage": 1.0,
+   "problems": {}
+  },
+  "Veigar": {
+   "damaging": 3,
+   "ok": 3,
+   "coverage": 1.0,
+   "problems": {}
+  },
+  "Velkoz": {
+   "damaging": 4,
+   "ok": 4,
+   "coverage": 1.0,
+   "problems": {}
+  },
+  "Vex": {
+   "damaging": 4,
+   "ok": 3,
+   "coverage": 0.75,
+   "problems": {
+    "R": "no resolvable damage value"
+   }
+  },
+  "Vi": {
+   "damaging": 4,
+   "ok": 4,
+   "coverage": 1.0,
+   "problems": {}
+  },
+  "Viego": {
+   "damaging": 3,
+   "ok": 3,
+   "coverage": 1.0,
+   "problems": {}
+  },
+  "Viktor": {
+   "damaging": 3,
+   "ok": 3,
+   "coverage": 1.0,
+   "problems": {}
+  },
+  "Vladimir": {
+   "damaging": 4,
+   "ok": 4,
+   "coverage": 1.0,
+   "problems": {}
+  },
+  "Volibear": {
+   "damaging": 4,
+   "ok": 4,
+   "coverage": 1.0,
+   "problems": {}
+  },
+  "Warwick": {
+   "damaging": 2,
+   "ok": 2,
+   "coverage": 1.0,
+   "problems": {}
+  },
+  "Xayah": {
+   "damaging": 3,
+   "ok": 2,
+   "coverage": 0.667,
+   "problems": {
+    "E": "featherdamage: stat 8/None"
+   }
+  },
+  "Xerath": {
+   "damaging": 4,
+   "ok": 4,
+   "coverage": 1.0,
+   "problems": {}
+  },
+  "XinZhao": {
+   "damaging": 4,
+   "ok": 4,
+   "coverage": 1.0,
+   "problems": {}
+  },
+  "Yasuo": {
+   "damaging": 3,
+   "ok": 3,
+   "coverage": 1.0,
+   "problems": {}
+  },
+  "Yone": {
+   "damaging": 3,
+   "ok": 2,
+   "coverage": 0.667,
+   "problems": {
+    "W": "no resolvable damage value"
+   }
+  },
+  "Yorick": {
+   "damaging": 3,
+   "ok": 3,
+   "coverage": 1.0,
+   "problems": {}
+  },
+  "Yunara": {
+   "damaging": 2,
+   "ok": 2,
+   "coverage": 1.0,
+   "problems": {}
+  },
+  "Yuumi": {
+   "damaging": 3,
+   "ok": 3,
+   "coverage": 1.0,
+   "problems": {}
+  },
+  "Zaahen": {
+   "damaging": 4,
+   "ok": 4,
+   "coverage": 1.0,
+   "problems": {}
+  },
+  "Zac": {
+   "damaging": 4,
+   "ok": 4,
+   "coverage": 1.0,
+   "problems": {}
+  },
+  "Zed": {
+   "damaging": 3,
+   "ok": 3,
+   "coverage": 1.0,
+   "problems": {}
+  },
+  "Zeri": {
+   "damaging": 4,
+   "ok": 3,
+   "coverage": 0.75,
+   "problems": {
+    "E": "bonusdamagetotal: stat 8/None"
+   }
+  },
+  "Ziggs": {
+   "damaging": 4,
+   "ok": 4,
+   "coverage": 1.0,
+   "problems": {}
+  },
+  "Zilean": {
+   "damaging": 1,
+   "ok": 1,
+   "coverage": 1.0,
+   "problems": {}
+  },
+  "Zoe": {
+   "damaging": 3,
+   "ok": 3,
+   "coverage": 1.0,
+   "problems": {}
+  },
+  "Zyra": {
+   "damaging": 3,
+   "ok": 3,
+   "coverage": 1.0,
+   "problems": {}
+  }
+ }
+}

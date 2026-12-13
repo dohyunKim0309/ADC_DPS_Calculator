@@ -25,7 +25,8 @@ def test_q_auto_enabled_by_default_guards_both_default_lines():
 
 
 def test_empowered_attack_scales_p_base():
-    v = Vayne(level=11, q_level=5, w_level=5)   # Q5 → ratio 1.15
+    v = Vayne(level=11, q_level=5, w_level=5)   # Q5 → ratio 1.25 (16.24; 옛 1.15). AP 0 이라 Q AP 계수 무영향
+    assert Vayne.Q_AD_RATIO[4] == 1.25 and v.total_ap == 0
     v.init_combat_state()
     target = Target(hp=99999, armor=0, magic_resist=0, bonus_hp=0)  # 안 죽게 큰 HP
     # 비강화 평타 물리
@@ -36,7 +37,7 @@ def test_empowered_attack_scales_p_base():
     v2.init_combat_state()
     v2.q_empowered = True
     p_emp = v2.get_one_hit_damage(target)[0]
-    assert abs(p_emp - p_normal * (1.0 + 1.15)) < 1e-6
+    assert abs(p_emp - p_normal * (1.0 + 1.25)) < 1e-6
 
 
 def test_empowered_flag_consumed_after_one_attack():
@@ -118,8 +119,13 @@ def test_default_simulation_q_has_one_first_wall_reset_then_full_attack_timer():
     assert attack_times[0] == ANIM_CANCEL_CLIP
     # 2026-08-11 성장 곡선 정정(선형 → 실 LoL, adc_sim/growth.py)으로 레벨 11 공속이 낮아져
     # 평타 간격이 늘었다. 검증 대상은 '벽캔 1회 후 정상 타이머' 패턴이지 절대 시각이 아니다.
-    assert 1.51 in attack_times  # Q 쿨 완료 시 직전 평타가 0.1초 밖 → 일반 평타를 먼저 친다. (구 1.47)
-    assert 2.94 in attack_times  # 그 직후 Q 시전 0.25초 + 새 평타 간격 뒤 강화 평타. (구 2.87)
+    # 16.24 갱신(공속계수 0.658→0.67, 공속성장 3.3→2.8)으로 레벨 11 간격 1.178 → 1.215s.
+    interval = engine_vayne.get_attack_interval()
+    assert abs(interval - 1.2150668) < 1e-6
+    assert round(ANIM_CANCEL_CLIP + interval, 2) == 1.55
+    assert round(ANIM_CANCEL_CLIP + interval + Vayne.Q_CAST_TIME + interval, 2) == 3.01
+    assert 1.55 in attack_times  # Q 쿨 완료 시 직전 평타가 0.1초 밖 → 일반 평타를 먼저 친다. (구 1.47 → 1.51)
+    assert 3.01 in attack_times  # 그 직후 Q 시전 0.25초 + 새 평타 간격 뒤 강화 평타. (구 2.87 → 2.94)
 
 
 def test_auto_q_uses_recent_attack_window_or_defers_until_after_basic_attack():
@@ -178,7 +184,7 @@ def test_q_bonus_does_not_crit_with_crit_items():
       - Q 추가딜 = total_ad × ratio (크리 미포함)
       - 강화평타 p_base = total_ad × crit_dmg_mod + total_ad × ratio
     """
-    v = Vayne(level=11, q_level=5, w_level=5)  # ratio=1.15
+    v = Vayne(level=11, q_level=5, w_level=5)  # ratio=1.25 (16.24; 옛 1.15). AP 0 → Q AP 계수 무영향
     v.init_combat_state()
     # 100% 크리 강제 세팅(아이템 없이 필드 직접 조작 — 순수 산술 검증)
     v.crit_chance = 1.0
@@ -198,13 +204,13 @@ def test_q_bonus_does_not_crit_with_crit_items():
     v2.crit_chance = 1.0; v2.crit_damage_modifier = 2.0
     v2.q_empowered = True
     p_emp = v2.get_one_hit_damage(target)[0]
-    expected = total_ad * 2.0 + total_ad * 1.15
+    expected = total_ad * 2.0 + total_ad * 1.25
     assert abs(p_emp - expected) < 1e-6, (
         f"강화평타 = crit_base + Q(no-crit), expected {expected:.3f}, got {p_emp:.3f}")
 
-    # (핵심 회귀) 옛 버그였다면 p_emp = p_normal × (1+ratio) = total_ad × 2.0 × 2.15 = total_ad × 4.3
-    # 새 로직   p_emp = total_ad × 3.15. 두 값의 격차는 total_ad × 1.15 (Q 부분의 크리 배수 손실).
-    old_incorrect = p_normal * (1.0 + 1.15)
+    # (핵심 회귀) 옛 버그였다면 p_emp = p_normal × (1+ratio) = total_ad × 2.0 × 2.25 = total_ad × 4.5
+    # 새 로직   p_emp = total_ad × 3.25. 두 값의 격차는 total_ad × 1.25 (Q 부분의 크리 배수 손실).
+    old_incorrect = p_normal * (1.0 + 1.25)
     assert p_emp < old_incorrect, "Q 크리 미반영이면 p_emp < 이전 (p_normal × (1+ratio)) 여야 함"
 
 

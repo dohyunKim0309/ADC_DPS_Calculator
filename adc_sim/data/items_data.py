@@ -17,6 +17,10 @@ yuntal/yuntal25 의 crit 은 구매 코어 타이밍별 런타임 파라미터�
 (레지스트리가 yuntal_crit 으로 주입; None이면 yuntal_default_crit 사용).
 """
 
+# 이 파일의 수치가 맞춰져 있는 라이엇 패치(DDragon 16.24.1 = 시즌 패치 26.24). coach 가 현재 패치와
+# 비교해 오래된 데이터를 경고하는 데 쓴다(coach/data/item_map.adc_patch_marker). 숫자를 갱신하면 함께 올린다.
+PATCH = "26.24"
+
 # 엔진이 소비하는 스탯 키 (champion.add_item 이 읽는 것과 동일)
 # 일부 키는 add_item 이 아직 읽지 않지만 데이터→인스턴스로 보존한다. 정적 카탈로그의
 # 추가 스탯 키는 CATALOG_STAT_KEYS 에 별도로 보관하며, 엔진 주입 키와 혼동하지 않는다.
@@ -82,7 +86,7 @@ ADC_PACKAGES_VIABLE = ADC_PACKAGES + (
 ITEMS = {
     # key          name                            cost  behavior(=역할별 동작 클래스)       stats
     "kraken":      {"name": "Kraken Slayer",            "cost": 3000, "behavior": "KrakenSlayer",        "stats": {"ad": 45, "as": 0.40}, "recipe": ("꽁지깃", "온기가 필요한 자의 도끼", "곡궁")},
-    "storm":       {"name": "Stormrazor",               "cost": 3200, "behavior": "Stormrazor",          "stats": {"ad": 50, "as": 0.20, "crit": 0.25}, "recipe": ("B.F. 대검", "민첩성의 망토", "정찰병의 새총")},
+    "storm":       {"name": "Stormrazor",               "cost": 3200, "behavior": "Stormrazor",          "stats": {"ad": 50, "as": 0.25, "crit": 0.25}, "recipe": ("B.F. 대검", "민첩성의 망토", "정찰병의 새총")},  # 16.24 갱신(사용자 승인 2026-12-13, docs/coach/patch_diff.md): 공속 0.20→0.25
     "statikk":     {"name": "Statikk Shiv",             "cost": 3000, "behavior": "StatikkShiv",         "stats": {"ad": 45, "ap": 45, "as": 0.30}, "recipe": ("곡괭이", "에테르 환영", "정찰병의 새총")},
     "c44":         {"name": "Hextech Scope C44",        "cost": 2800, "behavior": "HextechScopeC44",     "stats": {"ad": 55, "crit": 0.25}, "recipe": ("곡괭이", "절정의 화살", "롱소드")},
     "bot":         {"name": "Blade of the Ruined King", "cost": 3200, "behavior": "BladeOfRuinedKing",   "stats": {"ad": 40, "as": 0.25, "lifesteal": 0.10}, "recipe": ("흡혈의 낫", "곡궁", "곡괭이")},
@@ -119,10 +123,10 @@ ITEMS = {
     "zhonya":      {"name": "Zhonya's Hourglass",       "cost": 3250, "behavior": "ZhonyasHourglass",  "stats": {"ap": 105, "armor": 50}, "tags": ("defense",)},
     "void":        {"name": "Void Staff",               "cost": 3000, "behavior": "VoidStaff",           "stats": {"ap": 95, "magic_pen_percent": 0.40}, "recipe": ("역병의 보석", "방출의 마법봉")},
     "shieldbow":   {"name": "Immortal Shieldbow",       "cost": 3000, "behavior": "ImmortalShieldbow",   "stats": {"ad": 55, "crit": 0.25}, "recipe": ("곡괭이", "절정의 화살"), "tags": ("defense",)},
-    "trinity":     {"name": "Trinity Force",            "cost": 3333, "behavior": "TrinityForce",        "stats": {"ad": 36, "as": 0.30, "cdr": 15}},
+    "trinity":     {"name": "Trinity Force",            "cost": 3333, "behavior": "TrinityForce",        "stats": {"ad": 36, "as": 0.30, "cdr": 15, "hp": 333}},  # 16.24 갱신(사용자 승인 2026-12-13, docs/coach/patch_diff.md): 체력 333 추가(생존 지표 전용)
     "essence":     {"name": "Essence Reaver",           "cost": 3050, "behavior": "EssenceReaver",       "stats": {"ad": 50, "crit": 0.25, "cdr": 20}, "recipe": ("광휘의 검", "콜필드의 전투 망치", "민첩성의 망토")},
-    # 황혼과 새벽: AP60/AH20(cdr)/AS20% 는 DPS 반영. 체력300 은 STAT_KEYS 미포함이라 보존 안 됨(DPS 무영향, 가격엔 포함).
-    "dawn":        {"name": "Dusk and Dawn",            "cost": 3100, "behavior": "DuskAndDawn",         "stats": {"ap": 60, "as": 0.20, "cdr": 20}},
+    # 황혼과 새벽: AP60/AH20(cdr)/AS20% 는 DPS 반영. 체력300 은 hp 스탯으로 보존한다(생존·EHP 지표 전용, DPS 무영향; 16.24 갱신 때 추가).
+    "dawn":        {"name": "Dusk and Dawn",            "cost": 3100, "behavior": "DuskAndDawn",         "stats": {"ap": 60, "as": 0.20, "cdr": 20, "hp": 300}},  # 16.24 갱신(사용자 승인 2026-12-13, docs/coach/patch_diff.md): 체력 300 추가(생존 지표 전용)
     # 마법사의 최후: 공속50%/MR45(보존,DPS무영향) + 온힛 45마법(클래스). 인내20%는 미모델.
     "wit":         {"name": "Wit's End",               "cost": 2800, "behavior": "WitsEnd",            "stats": {"as": 0.50, "mr": 45}, "recipe": ("곡궁", "음전자 망토", "곡궁")},
     # 나보리: 공속40%/치확25% + 패시브(평타마다 Q/W/E 쿨 15%↓, CogMaw.on_basic_attack에서 처리). 이속4%는 미모델.
@@ -136,9 +140,9 @@ ITEMS = {
     "plated":      {"name": "Plated Steelcaps",         "cost": 1200, "behavior": "Plated_Steelcaps",    "stats": {}},
     # 광전사의 신발: 2026-08-11 패치 버프 공속 25% → 30% (+5%p). 이속 45 는 DPS 모델 무영향.
     "berserker":   {"name": "Berserker Greaves",        "cost": 1100, "behavior": "BerserkerGreaves",    "stats": {"as": 0.30}},
-    "glutton":     {"name": "Gluttonous Greaves",       "cost": 1000, "behavior": "GluttonousGreaves",   "stats": {"omnivamp": 0.04}},
+    "glutton":     {"name": "Gluttonous Greaves",       "cost": 1100, "behavior": "GluttonousGreaves",   "stats": {"omnivamp": 0.04}},  # 16.24 갱신(사용자 승인 2026-12-13, docs/coach/patch_diff.md): 1000→1100
     "doranblade":  {"name": "Doran's Blade",            "cost": 450,  "behavior": "Doranblade",          "stats": {"ad": 10, "hp": 80, "omnivamp": 0.025}},
-    "doranbow":    {"name": "Doran's Bow",              "cost": 400,  "behavior": "DoransBow",           "stats": {"ad": 8, "as": 0.15, "omnivamp": 0.015}},
+    "doranbow":    {"name": "Doran's Bow",              "cost": 400,  "behavior": "DoransBow",           "stats": {"ad": 7, "as": 0.15, "omnivamp": 0.015}},  # 16.24 갱신(사용자 승인 2026-12-13, docs/coach/patch_diff.md): AD 8→7
     "yuntal":      {"name": "Yun Tal Wildarrows",       "cost": 3000, "behavior": "YunTalWildarrows",    "stats": {"ad": 50, "as": 0.45}, "recipe": ("B.F. 대검", "정찰병의 새총", "롱소드"), "yuntal_default_crit": 0.25},  # [Patch 2026-07-26 buff: -100g, AS 40→45%]
     "yuntal25":    {"name": "Yun Tal Wildarrows",       "cost": 3000, "behavior": "YunTalWildarrows",    "stats": {"ad": 50, "as": 0.45}, "recipe": ("B.F. 대검", "정찰병의 새총", "롱소드"), "yuntal_default_crit": 0.25},  # [Patch 2026-07-26 buff: -100g, AS 40→45%]
     # 칠흑의 양날도끼 [H-CLEAVER-1] (사용자 제공 수치, 나무위키 × 최신 패치노트 교차검증 2026-08-11):
@@ -162,7 +166,7 @@ ITEMS = {
     "liandry":     {"name": "Liandry's Torment",        "cost": 3000, "behavior": "LiandrysTorment",     "stats": {"ap": 60, "hp": 300}},
     "lichbane":    {"name": "Lich Bane",                "cost": 2900, "behavior": "LichBane",            "stats": {"ap": 100, "cdr": 10}},   # 이속 6% 미모델
     "cryptbloom":  {"name": "Cryptbloom",               "cost": 3000, "behavior": "Cryptbloom",          "stats": {"ap": 75, "magic_pen_percent": 0.30, "cdr": 20}},
-    "bloodletter": {"name": "Bloodletter's Curse",      "cost": 2500, "behavior": "BloodlettersCurse",   "stats": {"ap": 60, "hp": 350, "cdr": 15}},
+    "bloodletter": {"name": "Bloodletter's Curse",      "cost": 2900, "behavior": "BloodlettersCurse",   "stats": {"ap": 65, "hp": 400, "cdr": 15}},  # 16.24 갱신(사용자 승인 2026-12-13, docs/coach/patch_diff.md): 2500→2900, AP 60→65, 체력 350→400
     "stormsurge":  {"name": "Stormsurge",               "cost": 2800, "behavior": "Stormsurge",          "stats": {"ap": 90, "magic_pen_flat": 15}},  # 이속 6% 미모델
     "ludens":      {"name": "Luden's Echo",             "cost": 2750, "behavior": "LudensEcho",          "stats": {"ap": 100, "mana": 600, "cdr": 10}},
     "blackfire":   {"name": "Blackfire Torch",          "cost": 2800, "behavior": "BlackfireTorch",      "stats": {"ap": 80, "mana": 600, "cdr": 20}},
@@ -171,7 +175,7 @@ ITEMS = {
     "archangel":   {"name": "Archangel's Staff",        "cost": 2900, "behavior": "ArchangelsStaff",     "stats": {"ap": 70, "mana": 600, "cdr": 25}},
     "seraph":      {"name": "Seraph's Embrace",         "cost": 2900, "behavior": "SeraphsEmbrace",      "stats": {"ap": 70, "mana": 1000, "cdr": 25}},
     "rylai":       {"name": "Rylai's Crystal Scepter",  "cost": 2600, "behavior": "RylaisCrystalScepter","stats": {"ap": 65, "hp": 400}},   # 둔화 미모델
-    "belt":        {"name": "Hextech Rocketbelt",       "cost": 2650, "behavior": "HextechRocketbelt",   "stats": {"ap": 60, "hp": 350, "cdr": 20}},
+    "belt":        {"name": "Hextech Rocketbelt",       "cost": 2650, "behavior": "HextechRocketbelt",   "stats": {"ap": 60, "hp": 350, "cdr": 10}},  # 16.24 갱신(사용자 승인 2026-12-13, docs/coach/patch_diff.md): 가속 20→10
     "banshee":     {"name": "Banshee's Veil",           "cost": 3000, "behavior": "BansheesVeil",        "stats": {"ap": 105, "mr": 40}, "tags": ("defense",)},
     "horizon":     {"name": "Horizon Focus",            "cost": 2700, "behavior": "HorizonFocus",        "stats": {"ap": 75, "cdr": 25}},
     "cosmic":      {"name": "Cosmic Drive",             "cost": 3000, "behavior": "CosmicDrive",         "stats": {"ap": 70, "hp": 350, "cdr": 25}},   # 이속 미모델
@@ -805,7 +809,7 @@ ITEM_CATALOG = {'곡괭이': {'tier': 'basic',
             'source_file': 'item_start'},
  '도란의 활': {'tier': 'starter',
            'cost': 400,
-           'stats': {'ad': 8, 'as': 0.15, 'omnivamp': 0.015},
+           'stats': {'ad': 7, 'as': 0.15, 'omnivamp': 0.015},  # 16.24: AD 8→7
            'builds_from': (),
            'builds_into': (),
            'effect_status': 'unsupported',
