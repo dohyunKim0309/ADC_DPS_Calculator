@@ -6,6 +6,10 @@
 · 캐시 쓰기 ×1.25, 캐시 읽기 ×0.1 (입력 단가 기준).
 · 파일이 없으면 0 에서 시작, 깨졌으면 ``.bak`` 로 보존하고 0 에서 시작한다. 상한(``cap_usd``)은 계속 지킨다.
 · 초기화는 수동(``reset``). 코치가 돌고 있지 않을 때 하는 것을 전제로 한다(아래 ``add`` 의 병합 규칙 참조).
+· 파일 읽기·쓰기 문제(못 읽음·깨짐·못 씀)는 ``last_error`` 에 남는다. ``CoachAgent`` 가 새 오류를 한 번씩 로그로 알린다
+  — 장부를 못 쓰면 다음 실행이 0 에서 시작해 실행 간 상한이 약해지므로 조용히 넘기지 않는다.
+· 프로세스 간 잠금은 없다(스레드 잠금만). 두 실행이 **동시에** 쓰면 읽기→쓰기 사이에 끼어든 쪽의 몫이 빠져
+  적게 셀 수 있다. 코치는 한 번에 하나만 돈다는 전제.
 
 이 장부는 **추정치**다. 실제 청구와 다를 수 있는 지점:
   [Hypothesis] 캐시 읽기 ×0.1 은 스펙 값. 2026-11 문서 기준 Opus 5.5($0.20)·Sonnet 5.5($0.10) 캐시 읽기는
@@ -84,10 +88,12 @@ def usage_cost(model: Optional[str], usage: Any) -> float:
 
 
 def _now_iso() -> str:
+    """지금 시각(UTC, 초 단위 ISO-8601 ``YYYY-MM-DDTHH:MM:SSZ``) — 장부의 ``updated`` 칸."""
     return _dt.datetime.now(_dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
 def _empty() -> dict:
+    """빈 장부 dict(합계 0). 파일이 없거나 깨졌을 때·``reset`` 때 쓴다."""
     return {"v": 1, "total_usd": 0.0, "calls": 0, "by_model": {}, "updated": None}
 
 
@@ -108,7 +114,7 @@ class UsageLedger:
         self.cap_usd = float(cap_usd)
         self.last_error: Optional[str] = None
         self._lock = threading.Lock()
-        self._data = self._load()
+        self._data = self._load(in_run=False)
 
     # ── 조회 ──
     @property
@@ -134,7 +140,7 @@ class UsageLedger:
         cost = usage_cost(model, usage)
         key = str(model or "unknown")
         with self._lock:
-            disk = self._load()
+            disk = self._load(in_run=True)
             if float(disk["total_usd"]) > self.total:
                 self._data = disk
             d = self._data
@@ -160,14 +166,19 @@ class UsageLedger:
             self._save()
 
     # ── 파일 ──
-    def _load(self) -> dict:
-        """파일 → 장부 dict. 없으면 빈 장부, 깨졌으면 ``.bak`` 로 옮기고 빈 장부, 못 읽으면 빈 장부 + last_error."""
+    def _load(self, in_run: bool) -> dict:
+        """파일 → 장부 dict. 없으면 빈 장부, 깨졌으면 ``.bak`` 로 옮기고 빈 장부, 못 읽으면 빈 장부 + last_error.
+
+        in_run: ``add`` 도중 다시 읽는 경우 True — 빈 장부가 돌아와도 ``add`` 가 메모리 합계를 유지하므로
+        오류 문구를 그에 맞게 쓴다(시작 때는 "0 에서 시작").
+        """
         try:
             raw = self.path.read_text(encoding="utf-8")
         except FileNotFoundError:
             return _empty()
         except OSError as e:
-            self.last_error = f"장부 읽기 실패({type(e).__name__}: {e})"
+            after = "이번 실행 합계로 계속" if in_run else "0 에서 시작(이전 실행 누적액 모름)"
+            self.last_error = f"장부 읽기 실패({type(e).__name__}: {e}) — {after}"
             return _empty()
         try:
             data = json.loads(raw)
@@ -176,7 +187,7 @@ class UsageLedger:
             if not math.isfinite(total) or total < 0 or not isinstance(data.get("by_model", {}), dict):
                 raise ValueError("bad total_usd/by_model")
         except Exception:
-            self._backup_corrupt()
+            self._backup_corrupt(in_run)
             return _empty()
         out = _empty()
         out.update(data)
@@ -184,19 +195,20 @@ class UsageLedger:
         out["calls"] = calls
         return out
 
-    def _backup_corrupt(self) -> None:
-        """깨진 장부를 ``<이름>.bak`` 로 옮긴다(이미 있으면 시각을 붙여 덮지 않는다)."""
+    def _backup_corrupt(self, in_run: bool) -> None:
+        """깨진 장부를 ``<이름>.bak`` 로 옮긴다(이미 있으면 시각을 붙여 덮지 않는다). 결과는 last_error 에 남긴다."""
         bak = self.path.with_name(self.path.name + ".bak")
         if bak.exists():
             bak = self.path.with_name(f"{self.path.name}.bak.{time.time_ns()}")
+        after = "이번 실행 합계는 유지" if in_run else "0 에서 시작"
         try:
             os.replace(self.path, bak)
-            self.last_error = f"깨진 장부를 {bak.name} 로 보존하고 0 에서 시작"
+            self.last_error = f"깨진 장부를 {bak} 로 보존 — {after}"
         except OSError as e:
-            self.last_error = f"깨진 장부 보존 실패({type(e).__name__}: {e})"
+            self.last_error = f"깨진 장부 보존 실패({type(e).__name__}: {e}) — {after}"
 
     def _save(self) -> None:
-        """원자적 쓰기(같은 폴더 임시 파일 → os.replace). 실패는 last_error 에만 남긴다."""
+        """원자적 쓰기(같은 폴더 임시 파일 → os.replace). 실패는 last_error 에 남긴다(CoachAgent 가 로그로 알림)."""
         tmp = None
         try:
             self.path.parent.mkdir(parents=True, exist_ok=True)
@@ -206,7 +218,8 @@ class UsageLedger:
             os.replace(tmp, self.path)
             tmp = None
         except OSError as e:
-            self.last_error = f"장부 쓰기 실패({type(e).__name__}: {e})"
+            self.last_error = (f"장부 쓰기 실패({type(e).__name__}: {e}) — 이번 실행의 상한은 지키지만 "
+                               "다음 실행에 누적액이 남지 않을 수 있음")
         finally:
             if tmp is not None:
                 try:

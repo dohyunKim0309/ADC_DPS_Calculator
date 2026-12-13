@@ -321,6 +321,9 @@ class CoachAgent:
         self.busy = False
         self.ledger = ledger
         self._cap_notice_due = False
+        self._ledger_err_seen: Optional[str] = None
+        if ledger is not None:
+            self._report_ledger_error()      # 시작 때 장부를 못 읽었거나 깨져서 0 에서 시작했으면 알린다
         if not cfg["enabled"]:
             self.client = None
             self.disabled_reason = "설정 agent.enabled=false"
@@ -549,10 +552,22 @@ class CoachAgent:
         except Exception as e:  # 마지막 방어선 — 장부 add 는 파일 오류를 스스로 삼킨다
             self.log(f"usage ledger error: {type(e).__name__}: {e}")
             return
+        self._report_ledger_error()
         if self.ledger.over_cap and self.disabled_reason is None:
             self.disabled_reason = CAP_REASON
             self._cap_notice_due = True
             self.log(f"{CAP_REASON}: 누적 ${self.ledger.total:.4f} ≥ 상한 ${self.ledger.cap_usd:g} — LLM 끔")
+
+    def _report_ledger_error(self) -> None:
+        """장부의 새 파일 오류(``ledger.last_error``: 못 읽음·깨짐·못 씀)를 한 번 로그로 알린다.
+
+        장부를 못 쓰면 다음 실행이 0 에서 시작해 실행 간 상한이 약해지므로 조용히 넘기지 않는다.
+        같은 문구가 반복되면(예: 매 호출 같은 쓰기 실패) 다시 찍지 않는다.
+        """
+        err = getattr(self.ledger, "last_error", None)
+        if err and err != self._ledger_err_seen:
+            self.log(f"비용 장부: {err}")
+        self._ledger_err_seen = err
 
     def _emit(self, sentences: list, trigger: Trigger, res: TurnResult) -> None:
         """문장들을 출력 콜백으로 보내고 결과에 기록."""

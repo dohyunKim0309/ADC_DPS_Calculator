@@ -115,3 +115,43 @@ def test_ledger_two_runs_accumulate(tmp_path):
     b.add("claude-haiku-5-5", hk)                           # b 는 a 가 쓴 뒤의 파일 위에 더한다
     assert b.total == pytest.approx(0.0007)
     assert UsageLedger(path).total == pytest.approx(0.0007)
+
+
+def _fail_mkstemp(*a, **k):
+    raise PermissionError("denied")
+
+
+def test_write_failure_keeps_memory_total_and_reports(tmp_path, monkeypatch):
+    """쓰기에 실패해도 이번 실행의 합계·상한은 유지되고, 실패는 last_error 로 드러난다."""
+    import coach.agent.usage_ledger as ul
+    path = tmp_path / "usage.json"
+    led = UsageLedger(path, cap_usd=0.0005)
+    assert led.last_error is None
+    monkeypatch.setattr(ul.tempfile, "mkstemp", _fail_mkstemp)
+    hk = {"input_tokens": 1000, "output_tokens": 500}
+    assert led.add("claude-haiku-5-5", hk) == pytest.approx(0.00035)
+    led.add("claude-haiku-5-5", hk)
+    assert led.total == pytest.approx(0.0007) and led.over_cap
+    assert "쓰기 실패" in led.last_error and not path.exists()
+    assert list(tmp_path.iterdir()) == []                   # 임시 파일 찌꺼기 없음
+
+
+def test_read_failure_reports(tmp_path):
+    path = tmp_path / "usage.json"
+    path.mkdir()                                            # 파일 자리에 폴더 → 읽기 OSError
+    led = UsageLedger(path)
+    assert led.total == 0.0 and "읽기 실패" in led.last_error
+
+
+def test_corruption_during_run_keeps_memory_total(tmp_path):
+    """실행 도중 장부가 깨지면 .bak 로 보존하고, 메모리 합계를 유지한 채 다시 쓴다(상한이 0 으로 풀리지 않음)."""
+    path = tmp_path / "usage.json"
+    led = UsageLedger(path, cap_usd=0.0006)
+    hk = {"input_tokens": 1000, "output_tokens": 500}
+    led.add("claude-haiku-5-5", hk)
+    path.write_text("{garbage", encoding="utf-8")
+    led.add("claude-haiku-5-5", hk)
+    assert led.total == pytest.approx(0.0007) and led.over_cap
+    assert (tmp_path / "usage.json.bak").read_text(encoding="utf-8") == "{garbage"
+    assert json.loads(path.read_text(encoding="utf-8"))["total_usd"] == pytest.approx(0.0007)
+    assert "usage.json.bak" in led.last_error and "유지" in led.last_error

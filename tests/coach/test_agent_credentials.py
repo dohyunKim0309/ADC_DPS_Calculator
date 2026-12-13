@@ -206,3 +206,22 @@ def test_ledger_with_real_sdk_stream_offline(tmp_path):
     assert res.error is None and out == ["바텀으로 가세요."]
     assert ledger.total == pytest.approx(0.00035)
     assert json.loads((tmp_path / "usage.json").read_text(encoding="utf-8"))["by_model"]["claude-haiku-5-5"]["calls"] == 1
+
+
+def test_agent_logs_ledger_errors_once(tmp_path, monkeypatch):
+    """장부 오류(시작 시 깨짐, 실행 중 쓰기 실패)는 새로 생길 때 한 번씩 로그로 드러난다."""
+    import coach.agent.usage_ledger as ul
+    path = tmp_path / "usage.json"
+    path.write_text("{broken", encoding="utf-8")
+    ledger = UsageLedger(path)
+    logs = []
+    client = FakeClient([FakeResponse(text=f"답{i}.", model="claude-haiku-5-5", usage=HAIKU_USAGE) for i in range(3)])
+    agent = CoachAgent(_hub(), lambda s, t: None, client=client, ledger=ledger, log=logs.append)
+    assert sum("usage.json.bak" in m for m in logs) == 1     # 생성 시: 깨진 장부를 보존하고 0 에서 시작
+    agent.run_turn(Trigger("user", "a"))
+    assert len(logs) == 1                                    # 정상 기록은 조용하다
+    monkeypatch.setattr(ul.tempfile, "mkstemp", lambda *a, **k: (_ for _ in ()).throw(PermissionError("denied")))
+    agent.run_turn(Trigger("user", "b"))
+    agent.run_turn(Trigger("user", "c"))
+    assert sum("쓰기 실패" in m for m in logs) == 1           # 같은 실패가 반복돼도 한 번
+    assert agent.enabled and ledger.total == pytest.approx(3 * 0.00035)
