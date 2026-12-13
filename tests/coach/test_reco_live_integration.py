@@ -66,14 +66,18 @@ def test_absorb_matches_static_recipe_purchase(sd, key, owned):
     assert sorted(absorbed) == sorted(sd.catalog_name(c) for c in consumed)
 
 
-def test_buy_now_uses_current_patch_price_bloodletter(sd):
-    """지불액·구매 가능·남는 골드는 현재 패치 상점가(핏빛 저주: 시뮬 2500 / 16.24 상점 2900).
+def test_buy_now_uses_current_patch_price_bloodletter(sd, monkeypatch):
+    """지불액·구매 가능·남는 골드는 현재 패치 상점가, mDPG 분모는 시뮬가.
 
-    mDPG 분모는 시뮬가 그대로 — 가격 차 > 50G 라 [근사] 태그와 근거 문구가 붙는다.
+    16.24 갱신(사용자 승인 2026-12-13)으로 핏빛 저주 시뮬가가 상점가(2900)와 같아져 실데이터에는
+    더 이상 가격 차가 없다(ITEMS 전체에서 cost 차이 0건). 그래서 16.24 이전 시뮬가 2500 을
+    ITEMS 에 주입해 '시뮬 2500 / 상점 2900' 상황을 재현한다 — 가격 차 > 50G 라 [근사] 태그와
+    근거 문구가 붙어야 한다. 주입을 걷으면(실데이터) [근사] 가 붙지 않아야 한다.
     """
+    from adc_sim.data.items_data import ITEMS
     from coach.reco.types import RecoInput
     shop = sd.item(sd.item_id_for_adc_key("bloodletter")).gold_total
-    assert shop - 2500 > 50
+    assert shop == ITEMS["bloodletter"]["cost"] == 2900          # 실데이터: 시뮬가 = 상점가
     base = dict(champion_key="Azir", level=13, completed=("nashor",), doran_key="doranring",
                 boots_key="sorcerer", keystone="LethalTempo", quest_boots_slot=False,
                 enemies=(dict(champion="Ornn", role="TOP", hp=2600, armor=140, mr=80),))
@@ -83,12 +87,17 @@ def test_buy_now_uses_current_patch_price_bloodletter(sd):
         res = R.recommend_detailed(RecoInput(gold=gold, **base), cfg, sd=sd, memo=A.DpsMemo())
         return next(r for r in res.recommendations if r.target_key == "bloodletter")
 
+    real = blood(3000)                 # 가격이 같으면 [근사] 없음
+    assert real.buy_now_cost == shop and "[근사]" not in real.tags
+
+    monkeypatch.setitem(ITEMS["bloodletter"], "cost", 2500)    # 가격 차 주입(16.24 이전 시뮬가)
+    assert shop - ITEMS["bloodletter"]["cost"] > R.PRICE_DIFF_TOLERANCE
     poor = blood(2700)                 # 시뮬가로는 살 수 있지만 상점가로는 못 산다
     assert poor.buy_now_ids == () and poor.gold_after == 2700
     rich = blood(3000)
     assert rich.buy_now_cost == shop and rich.gold_after == 3000 - shop
     assert rich.buy_now_ids == (sd.item_id_for_adc_key("bloodletter"),)
-    assert "[근사]" in rich.tags and "상점 2900G" in rich.reason
+    assert "[근사]" in rich.tags and "상점 2900G" in rich.reason and "시뮬 2500G" in rich.reason
     # 효율 지표는 시뮬가 분모: step_mdpg = (dps_after − dps_now)/(2500/1000)
     assert rich.step_mdpg == pytest.approx((rich.dps_after - rich.dps_now) / 2.5)
 

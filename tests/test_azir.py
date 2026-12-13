@@ -19,12 +19,12 @@ def _azir(level=13, **kw):
 
 
 def test_azir_base_stats():
-    """AD 56(+3.5), AS 0.625(ratio 0.694, +5%/lvl), 사거리 525, 마나 320(+40), mp5 8(+0.8)."""
+    """AD 56(+3.5), AS 0.625(ratio 0.694, +5%/lvl), 사거리 550, 마나 320(+50), mp5 8(+0.8). (16.24: 사거리 525→550, 마나성장 40→50)"""
     a = Azir(level=1)
     assert a.base_ad == 56 and abs(a.ad_growth - 3.5) < 1e-9
     assert abs(a.base_as - 0.625) < 1e-9 and abs(a.as_ratio - 0.694) < 1e-9 and abs(a.as_growth - 5.0) < 1e-9
-    assert a.range == 525
-    assert a.base_mana == 320 and a.mana_growth == 40
+    assert a.range == 550
+    assert a.base_mana == 320 and a.mana_growth == 50
     assert abs(a.base_mp5 - 8.0) < 1e-9 and abs(a.mp5_growth - 0.8) < 1e-9
 
 
@@ -42,19 +42,21 @@ def test_w_damage_level_bonus_and_soldier_multiplier():
     assert Azir.W_AP == [0.35, 0.425, 0.50, 0.575, 0.65]
 
 
-def test_soldier_attack_replaces_aa_and_onhit_is_halved():
-    """병사 공격: 물리 기본 0, 마법 기본 = W, 아이템 온힛(내셔) ×0.5."""
+def test_soldier_attack_replaces_aa_and_onhit_scaled_by_onhit_mult():
+    """병사 공격: 물리 기본 0, 마법 기본 = W, 아이템 온힛(내셔) ×W_ONHIT_MULT(16.24: 0.5→0.67)."""
     a = _azir(fixed_soldiers=1)
     a.add_item(create_item_from_key("nashor"))
     t = Target(hp=3000, armor=100, magic_resist=50)
     p_base, m_base, p_on, m_on, tb, to = a.get_one_hit_damage(t, 0.0)
     assert p_base == 0.0 and tb == 0.0 and to == 0.0
     assert abs(m_base - a.w_damage(1)) < 1e-9
-    assert abs(m_on - 0.5 * (15.0 + 0.15 * a.total_ap)) < 1e-9
+    assert Azir.W_ONHIT_MULT == 0.67
+    assert abs(m_on - Azir.W_ONHIT_MULT * (15.0 + 0.15 * a.total_ap)) < 1e-9
 
 
-def test_rune_onhit_factor_pta_full_lt_half():
-    """PtA 3타 폭발 100%, LT 풀스택 온힛 50% — 사용자 확정 2026-08-27 (둘 다 적응형 → AP 빌드라 마법)."""
+def test_rune_onhit_factor_pta_full_lt_onhit_mult():
+    """PtA 3타 폭발 100%, LT 풀스택 온힛 ×W_ONHIT_MULT — 사용자 확정 2026-08-27 (당시 50%), 16.24 에서 0.67
+    (치속 온힛은 병사 온힛 배율을 그대로 받음; 둘 다 적응형 → AP 빌드라 마법)."""
     t = Target(hp=9999, armor=50, magic_resist=30)
     a = _azir(fixed_soldiers=1); a.bonus_ap = 100.0
     a.set_rune(PressTheAttack())
@@ -70,7 +72,8 @@ def test_rune_onhit_factor_pta_full_lt_half():
         b.get_one_hit_damage(t, 0.0)
     _, _, _, m_on_lt, _, _ = b.get_one_hit_damage(t, 0.0)
     _, rm = b.rune.get_on_hit_damage(t, b)
-    assert abs(m_on_lt - 0.5 * rm) < 1e-9 and rm > 0
+    assert Azir.RUNE_ONHIT_FACTOR["Lethal Tempo"] == Azir.W_ONHIT_MULT
+    assert abs(m_on_lt - Azir.W_ONHIT_MULT * rm) < 1e-9 and rm > 0
 
 
 def test_w_charges_and_soldier_lifetime_events():
@@ -179,8 +182,8 @@ def test_simulate_core_path_positive_and_control_in_pool():
         assert key in azir_sim.AZIR_CORE_CANDIDATES[slot]
 
 
-def test_full_sim_lichbane_spellblade_arms_on_w_and_halved():
-    """리치베인: W(스킬) 시전 후 다음 병사 타격에 (75%기본AD+45%AP) 마법 온힛 ×0.5, 준비 중 공속 +50%."""
+def test_full_sim_lichbane_spellblade_arms_on_w_and_scaled_by_onhit_mult():
+    """리치베인: W(스킬) 시전 후 다음 병사 타격에 (75%기본AD+45%AP) 마법 온힛 ×W_ONHIT_MULT(16.24: 0.67), 준비 중 공속 +50%."""
     a = _azir()
     a.add_item(create_item_from_key("lichbane"))
     a.init_combat_state({"manual_casts": [], "auto_cast": {"q": False, "w": True, "e": False, "r": False}})
@@ -189,7 +192,7 @@ def test_full_sim_lichbane_spellblade_arms_on_w_and_halved():
     assert a.inventory[0].is_spellblade_active
     as_armed = a.get_total_bonus_as_percent()
     _, _, _, m_on, _, _ = a.get_one_hit_damage(t, 0.3)
-    assert abs(m_on - 0.5 * (0.75 * a.base_attack_ad + 0.45 * a.total_ap)) < 1e-9
+    assert abs(m_on - Azir.W_ONHIT_MULT * (0.75 * a.base_attack_ad + 0.45 * a.total_ap)) < 1e-9
     assert abs(as_armed - a.get_total_bonus_as_percent() - 0.5) < 1e-9
 
 

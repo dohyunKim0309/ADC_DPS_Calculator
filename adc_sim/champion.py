@@ -576,7 +576,7 @@ class Champion:
 class Ashe(Champion):
     def __init__(self, level=1, q_level=5):
         # 성장 공속 3.33% 적용, 성장 공격력 3.5 적용 (버프 반영)
-        super().__init__(name="Ashe", base_ad=59, base_as=0.658, as_ratio=0.658, as_growth=3.33, base_range=600, level=level, ad_growth=3.5)
+        super().__init__(name="Ashe", base_ad=59, base_as=0.658, as_ratio=0.658, as_growth=3.0, base_range=600, level=level, ad_growth=3.0)  # 16.24 갱신(사용자 승인 2026-12-13, docs/coach/patch_diff*.md): AD성장 3.5→3.0, 공속성장 3.33→3.0
 
         # 방어 스탯 (EHP 전용, DDragon 16.16.1) — 딜 계산 무관
         self.base_hp = 610; self.hp_growth = 101
@@ -700,9 +700,10 @@ class Ashe(Champion):
 class Jinx(Champion):
     # W 재장전(Zap!) — 순수 스킬 넛지(물리, 크리·평타온힛 미적용). [검증 patch16.13: CDragon raw + Wiki V26.04 + Meraki]
     W_BASE = [10.0, 60.0, 110.0, 160.0, 210.0]   # 랭크별 기본 물리피해
-    W_BONUS_AD_RATIO = 1.40                        # +140% 추가AD(bonus AD — total_ad 아님)
+    # 16.24 갱신(사용자 승인 2026-12-13, docs/coach/patch_diff*.md): CDragon 16.24 bin `ADRatio`(mStatFormula 없음) = **총** AD. 옛 값은 추가 AD 1.4.
+    W_TOTAL_AD_RATIO = 1.40                        # +140% 총AD [Hypothesis: mStatFormula 생략 = 총 AD]
     W_CD = [8.0, 7.0, 6.0, 5.0, 4.0]               # 랭크별 쿨다운(초, AH 적용)
-    W_MANA = [40.0, 45.0, 50.0, 55.0, 60.0]        # 랭크별 마나
+    W_MANA = [45.0, 50.0, 55.0, 60.0, 65.0]        # 랭크별 마나  # 16.24 갱신(사용자 승인 2026-12-13, docs/coach/patch_diff*.md): 40~60→45~65
 
     def __init__(self, level=1, q_level=5, w_level=5, minigun_stacks=3, q_mode="minigun"):
         # 검증값(패치16.13 · CDragon raw + Wiki V26.04 + Meraki 3중교차): AD 59(+3.25), AS 0.625(+1% — V26.01 너프)
@@ -714,11 +715,11 @@ class Jinx(Champion):
             as_growth=1.0,
             base_range=525,
             level=level,
-            ad_growth=3.25,
+            ad_growth=3.0,   # 16.24 갱신(사용자 승인 2026-12-13, docs/coach/patch_diff*.md): 3.25→3.0
         )
 
         # 방어 스탯 (EHP 전용, DDragon 16.16.1) — 딜 계산 무관
-        self.base_hp = 630; self.hp_growth = 105
+        self.base_hp = 610; self.hp_growth = 105  # 16.24 갱신(사용자 승인 2026-12-13, docs/coach/patch_diff*.md): 체력 630→610
         self.base_armor = 26; self.armor_growth = 4.2
         self.base_mr = 33; self.mr_growth = 1.1
 
@@ -821,7 +822,7 @@ class Jinx(Champion):
         self._combat_time = time
         idx = self.w_level - 1
         bonus_ad = max(0.0, self.total_ad - self.base_attack_ad)
-        phys = self.W_BASE[idx] + (self.W_BONUS_AD_RATIO * bonus_ad)
+        phys = self.W_BASE[idx] + (self.W_TOTAL_AD_RATIO * self.total_ad)
         self.cooldowns_remaining["w"] = self.apply_haste_to_cooldown(self.W_CD[idx])
         self.cast_spell(time)   # 주문검 장전(있으면); 없으면 no-op
         return phys, 0.0
@@ -830,7 +831,8 @@ class Jinx(Champion):
 class Yunara(Champion):
     def __init__(self, level=1, q_level=5, w_level=5, r_level=3, w_enabled=True):
         # Base AD 55, AS 0.65, AS Ratio 0.65, AS Growth 2.75, AD Growth 3.0 (다음 패치 버프: 2.5→3.0)
-        super().__init__(name="Yunara", base_ad=55, base_as=0.650, as_ratio=0.650, as_growth=2.75, base_range=575, level=level, ad_growth=3.0)
+        super().__init__(name="Yunara", base_ad=55, base_as=0.650, as_ratio=0.650, as_growth=2.0,  # 16.24 갱신(사용자 승인 2026-12-13, docs/coach/patch_diff*.md): 공속성장 2.75→2.0
+            base_range=575, level=level, ad_growth=3.0)
 
         # 방어 스탯 (EHP 전용, DDragon 16.16.1) — 딜 계산 무관
         self.base_hp = 590; self.hp_growth = 110
@@ -856,7 +858,7 @@ class Yunara(Champion):
         # 추가 공속: 20 / 30 / 40 / 50 / 60%
         self.q_as_amounts = [0.20, 0.30, 0.40, 0.50, 0.60]
         # 적중 시 마법 피해: 5 / 10 / 15 / 20 / 25 (+0.1 AP)
-        self.q_onhit_base = [5, 10, 15, 20, 25]
+        self.q_onhit_base = [3, 8, 13, 18, 23]  # 16.24 갱신(사용자 승인 2026-12-13, docs/coach/patch_diff*.md): 5~25→3~23, AP 0.1→0.2
 
         # ---------------------------------------------------------
         # W: 심판의 궤적(기본) / 파멸의 궤적(궁 강화)
@@ -907,7 +909,7 @@ class Yunara(Champion):
     def get_champion_onhit(self, target):
         """유나라 Q 스킬 온힛 대미지 (구인수 적용)"""
         idx = self.q_level - 1
-        base_q_dmg = self.q_onhit_base[idx] + (0.1 * self.total_ap)
+        base_q_dmg = self.q_onhit_base[idx] + (0.2 * self.total_ap)
         
         # Q 활성화 시 추가 피해 적용 (기본 + 추가 = 2배)
         if self.q_active:
@@ -1185,7 +1187,7 @@ class KaiSa(Champion):
 
         # 스킬 데이터
         self.q_cd = [10, 9, 8, 7, 6]
-        self.q_missile_base = [40, 55, 70, 85, 100]
+        self.q_missile_base = [35, 50, 65, 80, 95]  # 16.24 갱신(사용자 승인 2026-12-13, docs/coach/patch_diff*.md): 미사일 40~100→35~95, 추가AD 0.5→0.55, AP 0.2→0.15
         self.w_cd = [22, 20, 18, 16, 14]
         self.w_base = [30, 55, 80, 105, 130]
         self.e_cd = [16, 14.5, 13, 11.5, 10]
@@ -1197,7 +1199,8 @@ class KaiSa(Champion):
         # 쿨타임/버프 상태
         self.cooldowns_remaining = {"q": 0.0, "w": 0.0, "e": 0.0, "r": 0.0}
         # 스킬 마나 비용 (Task 5 확정). [spec §3.5]
-        self.mana_cost = {"q": 55.0, "w": 75.0, "e": 30.0, "r": 100.0}
+        # 16.24 갱신(사용자 승인 2026-12-13, docs/coach/patch_diff*.md): W 마나 75 고정 → 랭크별 60/65/70/75/85
+        self.mana_cost = {"q": 55.0, "w": [60.0, 65.0, 70.0, 75.0, 85.0][self.w_level - 1], "e": 30.0, "r": 100.0}
         self.e_active = False
         self.e_end_time = 0.0
         self.e_buff_applied = False
@@ -1423,14 +1426,14 @@ class KaiSa(Champion):
 
         if self.has_q_evolved():
             # 진화 후 단일 대상 최대 피해
-            # 150 / 206.25 / 262.5 / 318.75 / 375
-            q_single_base_evolved = [150.0, 206.25, 262.5, 318.75, 375.0]
-            q_damage = q_single_base_evolved[idx] + (1.875 * bonus_ad_for_q) + (0.75 * self.total_ap)
+            # 미사일 × 3.75 = 131.25 / 187.5 / 243.75 / 300 / 356.25  (16.24)
+            q_single_base_evolved = [131.25, 187.5, 243.75, 300.0, 356.25]
+            q_damage = q_single_base_evolved[idx] + (2.0625 * bonus_ad_for_q) + (0.5625 * self.total_ap)
         else:
             # 진화 전 단일 대상 피해
-            # 90 / 123.75 / 157.5 / 191.25 / 225
-            q_single_base = [90.0, 123.75, 157.5, 191.25, 225.0]
-            q_damage = q_single_base[idx] + (1.125 * bonus_ad_for_q) + (0.45 * self.total_ap)
+            # 미사일 × 2.25 = 78.75 / 112.5 / 146.25 / 180 / 213.75  (16.24)
+            q_single_base = [78.75, 112.5, 146.25, 180.0, 213.75]
+            q_damage = q_single_base[idx] + (1.2375 * bonus_ad_for_q) + (0.3375 * self.total_ap)
 
         self.cooldowns_remaining["q"] = self.apply_haste_to_cooldown(self.q_cd[idx])
         self.q_cast_count += 1
@@ -1600,7 +1603,7 @@ class Corki(Champion):
         # R: 미사일 폭격
         self.r_charge_cd = 20.0
         self.r_cast_cd = 2.0
-        self.r_base = [90.0, 170.0, 250.0]
+        self.r_base = [100.0, 190.0, 280.0]  # 16.24 갱신(사용자 승인 2026-12-13, docs/coach/patch_diff*.md): 90/170/250→100/190/280, 추가AD 0.85→0.9
         self.r_initial_delay = 1.5
         self.r_charges = 4
         self.r_max_charges = 4
@@ -1674,9 +1677,9 @@ class Corki(Champion):
         is_big = (self.r_missile_count % 3 == 0)
 
         if is_big:
-            damage = (self.r_base[idx] * 2.0) + (1.7 * self._get_bonus_ad())
+            damage = (self.r_base[idx] * 2.0) + (1.8 * self._get_bonus_ad())
         else:
-            damage = self.r_base[idx] + (0.85 * self._get_bonus_ad())
+            damage = self.r_base[idx] + (0.9 * self._get_bonus_ad())
 
         self.r_charges -= 1
         if self.r_charges < self.r_max_charges and self.r_charge_remaining is None:
@@ -1882,13 +1885,13 @@ class Ezreal(Champion):
         self.q_cd = [5.5, 5.25, 5.0, 4.75, 4.5]
         self.q_base = [20.0, 45.0, 70.0, 95.0, 120.0]
         self.q_total_ad_ratio = 1.30
-        self.q_ap_ratio = 0.15
+        self.q_ap_ratio = 0.4  # 16.24 갱신(사용자 승인 2026-12-13, docs/coach/patch_diff*.md): 0.15→0.4
         self.q_cd_refund = 1.5
 
         self.w_cd = [8.0, 8.0, 8.0, 8.0, 8.0]
         self.w_base = [80.0, 135.0, 190.0, 245.0, 300.0]
-        self.w_bonus_ad_ratio = 1.0
-        self.w_ap_ratio = 0.9
+        self.w_bonus_ad_ratio = 1.15  # 16.24 갱신(사용자 승인 2026-12-13, docs/coach/patch_diff*.md): 1.0→1.15
+        self.w_ap_ratio = 1.0  # 16.24 갱신(사용자 승인 2026-12-13, docs/coach/patch_diff*.md): 0.9→1.0
 
         self.e_cd = [26.0, 23.0, 20.0, 17.0, 14.0]
         self.e_base = [80.0, 130.0, 180.0, 230.0, 280.0]
@@ -1903,7 +1906,8 @@ class Ezreal(Champion):
         self.auto_skill_enabled = {"q": True, "w": True, "e": True}
         self.auto_skill_order = ["q", "w", "e"]
         # 스킬 마나 비용 (Task 5 확정, R 미모델). [spec §3.5]
-        self.mana_cost = {"q": 40.0, "w": 50.0, "e": 70.0}
+        # 16.24 갱신(사용자 승인 2026-12-13, docs/coach/patch_diff*.md): Q 마나 40 고정 → 랭크별 31/34/37/40/43
+        self.mana_cost = {"q": [31.0, 34.0, 37.0, 40.0, 43.0][self.q_level - 1], "w": 50.0, "e": 70.0}
 
     # ---- 추가AD(W/E 계수용) ----
     def _bonus_ad(self):
@@ -2099,7 +2103,7 @@ class CogMaw(Champion):
     def __init__(self, level=1, q_level=5, w_level=5, e_level=5, r_level=3):
         super().__init__(
             name="Kog'Maw", base_ad=61, base_as=0.665, as_ratio=0.665,
-            as_growth=2.65, base_range=500, level=level, ad_growth=3.11,
+            as_growth=2.65, base_range=500, level=level, ad_growth=3.1,  # 16.24 갱신(사용자 승인 2026-12-13, docs/coach/patch_diff*.md): 3.11→3.1
         )
         # 보관(비-DPS): 미래 1대1 모델용
         self.base_range = 500
@@ -2119,7 +2123,7 @@ class CogMaw(Champion):
 
         # 스킬 마나비용 (spec §3.5). R은 동적(스택)이라 _r_mana_cost()로 계산.
         self.mana_cost = {"q": 40.0, "w": 40.0, "e": 0.0, "r": 0.0}
-        self.e_mana = [40.0, 55.0, 70.0, 85.0, 100.0]
+        self.e_mana = [55.0, 70.0, 85.0, 100.0, 110.0]  # 16.24 갱신(사용자 승인 2026-12-13, docs/coach/patch_diff*.md): 40~100→55~110
         self.mana_cost["e"] = self.e_mana[self.e_level - 1]
 
         # 이벤트/버프 상태 (Task 2~4에서 채움)
@@ -2356,11 +2360,12 @@ class Vayne(Champion):
     """
 
     # W 은화살 [H-VAYNE-W]: 3번째 연속 타격마다 max(floor, %최대체력) 고정피해.
-    W_PCT = [0.06, 0.07, 0.08, 0.09, 0.10]        # 최대체력 비율(랭크1~5)
-    W_FLOOR = [50.0, 65.0, 80.0, 95.0, 110.0]     # 최소 고정피해(랭크1~5)
+    W_PCT = [0.04, 0.055, 0.07, 0.085, 0.10]      # 최대체력 비율(랭크1~5)  # 16.24 갱신(사용자 승인 2026-12-13, docs/coach/patch_diff*.md): 6~10%→4~10%
+    W_FLOOR = [40.0, 55.0, 70.0, 85.0, 100.0]     # 최소 고정피해(랭크1~5)  16.24: 50~110→40~100
 
     # Q 구르기 [H-VAYNE-Q]: 다음 평타 추가 물리 = 총AD × ratio(랭크1~5). 치명 자연반영.
-    Q_AD_RATIO = [0.75, 0.85, 0.95, 1.05, 1.15]
+    Q_AD_RATIO = [0.85, 0.95, 1.05, 1.15, 1.25]  # 16.24 갱신(사용자 승인 2026-12-13, docs/coach/patch_diff*.md): 75~115%→85~125% 총AD, + AP 0.5
+    Q_AP_RATIO = 0.5
     Q_CD = [6.0, 5.0, 4.0, 3.0, 2.0]
     Q_MANA = 30.0
     # Q 시전 시간 [H-VAYNE-Q-CAST-1] (사용자 확정 2026-07-20):
@@ -2381,11 +2386,12 @@ class Vayne(Champion):
     def __init__(self, level=1, q_level=5, w_level=5, e_level=1, r_level=3,
                  q_wall_reset=False, q_first_wall_reset_only=False):
         super().__init__(
-            name="Vayne", base_ad=60, base_as=0.658, as_ratio=0.658,
-            as_growth=3.3, base_range=550, level=level, ad_growth=2.35,
+            # 16.24 갱신(사용자 승인 2026-12-13, docs/coach/patch_diff*.md): 공속계수 0.658→0.67, 공속성장 3.3→2.8, 체력 550→580, 체력성장 103→98
+            name="Vayne", base_ad=60, base_as=0.658, as_ratio=0.67,
+            as_growth=2.8, base_range=550, level=level, ad_growth=2.35,
         )
         # 보관(비-DPS): 미래 1대1 모델용
-        self.base_hp = 550; self.hp_growth = 103
+        self.base_hp = 580; self.hp_growth = 98
         self.base_armor = 23; self.armor_growth = 4.6
         self.base_mr = 33; self.mr_growth = 1.1
         # 마나 (spec §3.1). base_mp5/mp5_growth = Champion.mana_regen_per_sec 가 읽는 이름.
@@ -2434,7 +2440,8 @@ class Vayne(Champion):
         if self.q_empowered:
             self.q_empowered = False
             ratio = self.Q_AD_RATIO[self.q_level - 1]
-            p_base += self.total_ad * ratio * self._last_damage_amp
+            # 16.24: AP 0.5 계수 추가. 물리 피해로 들어가는 것으로 본다(Q 추가 피해 전체가 물리) [Hypothesis].
+            p_base += (self.total_ad * ratio + self.Q_AP_RATIO * self.total_ap) * self._last_damage_amp
 
         # W 은화살: 3번째 타격마다 고정피해 = max(floor, %maxHP). 대미지증가로 증폭·경감(방/마저) 우회.
         # 스택은 이번 평타의 총 온힛 적용 횟수(_last_onhit_applications)만큼 소비 — 구인수 팬텀히트가
@@ -2662,19 +2669,19 @@ class Azir(Champion):
     W_AP = [0.35, 0.425, 0.50, 0.575, 0.65]
     W_LEVEL_BONUS_START = 10       # 레벨 10부터 +8/레벨 (lv18 = 72) — bin TotalDamage breakpoint
     W_LEVEL_BONUS_PER = 8.0
-    W_ONHIT_MULT = 0.5             # bin OnHitMultiplier
+    W_ONHIT_MULT = 0.67            # bin OnHitMultiplier  # 16.24 갱신(사용자 승인 2026-12-13, docs/coach/patch_diff*.md): 0.5→0.67(사용자 확인)
     W_EXTRA_SOLDIER_RATIO = 0.25   # bin SubsequentDamageMod (2번째 병사부터 25%)
     W_DURATION = 10.0              # bin SoldierDuration
     W_RECHARGE = [12.0, 10.5, 9.0, 7.5, 6.0]   # bin mAmmoRechargeTime
     W_MAX_CHARGES = 2
     W_CD = 1.5
-    W_MANA = [40.0, 35.0, 30.0, 25.0, 20.0]
+    W_MANA = [35.0, 30.0, 25.0, 20.0, 20.0]  # 16.24 갱신(사용자 승인 2026-12-13, docs/coach/patch_diff*.md): 40~20→35~20
     W_CAST_TIME = 0.25
     # ── Q 사막의 맹습 ──
     Q_BASE = [75.0, 95.0, 115.0, 135.0, 155.0]
     Q_AP = [0.35, 0.40, 0.45, 0.50, 0.55]
     Q_CD = [14.0, 12.0, 10.0, 8.0, 6.0]
-    Q_MANA = [70.0, 80.0, 90.0, 100.0, 110.0]
+    Q_MANA = [80.0, 90.0, 100.0, 110.0, 110.0]  # 16.24 갱신(사용자 승인 2026-12-13, docs/coach/patch_diff*.md): 70~110→80~110
     Q_CAST_TIME = 0.25
     # ── E 신기루 ──
     E_BASE = [70.0, 110.0, 150.0, 190.0, 230.0]
@@ -2690,7 +2697,8 @@ class Azir(Champion):
     R_CAST_TIME = 0.5
     # ── 룬 온힛 배율 — **사용자 확정 2026-08-27**: PtA 3타 폭발=100%(온어택), LT 풀스택 온힛=50%,
     #    아이템 온힛(내셔·리치베인 등)=50%. 미등록 룬은 50%.
-    RUNE_ONHIT_FACTOR = {"Lethal Tempo": 0.5, "Press the Attack": 1.0}
+    # 치속 풀스택 온힛은 병사 온힛 배율(bin OnHitMultiplier)을 그대로 받는다 → W_ONHIT_MULT 와 같이 0.67(16.24).
+    RUNE_ONHIT_FACTOR = {"Lethal Tempo": W_ONHIT_MULT, "Press the Attack": 1.0}
     # ── 미드 퀘스트 보상 [H-AZIR-4] (Wiki V26.11: 총AP 8% + 추가AD 8%)
     QUEST_AP_MULT = 1.08
     QUEST_BONUS_AD_MULT = 1.08
@@ -2702,7 +2710,7 @@ class Azir(Champion):
         정수면 항상 그 수의 병사가 있다고 가정(W 자동시전 끔 — 검증/AB용)."""
         super().__init__(
             name="Azir", base_ad=56, base_as=0.625, as_ratio=0.694,
-            as_growth=5.0, base_range=525, level=level, ad_growth=3.5,
+            as_growth=5.0, base_range=550, level=level, ad_growth=3.5,  # 16.24 갱신(사용자 승인 2026-12-13, docs/coach/patch_diff*.md): 사거리 525→550
         )
         # EHP 전용 방어 스탯 (bin+DDragon 16.17.1)
         self.base_hp = 575; self.hp_growth = 108
@@ -2710,7 +2718,7 @@ class Azir(Champion):
         self.base_mr = 30; self.mr_growth = 1.3
         self.base_move_speed = 330.0   # 신속행진 적응형 환산용
         # 마나 (bin primaryAbilityResource)
-        self.base_mana = 320; self.mana_growth = 40
+        self.base_mana = 320; self.mana_growth = 50  # 16.24 갱신(사용자 승인 2026-12-13, docs/coach/patch_diff*.md): 마나성장 40→50
         self.base_mp5 = 8.0; self.mp5_growth = 0.8
 
         self.q_level = q_level; self.w_level = w_level

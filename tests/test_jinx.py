@@ -12,55 +12,58 @@ from adc_sim.data.items_data import ITEMS
 
 
 def test_jinx_base_stats():
-    """검증값(패치16.13): AD 59(+3.25), AS 0.625(ratio 0.625, +1%/lvl), 마나 260(+50), mp5 6.7(+1.0)."""
+    """검증값(패치16.13, 16.24 갱신): AD 59(+3.0; 16.13 의 3.25 에서 16.24 하향), AS 0.625(ratio 0.625, +1%/lvl), 마나 260(+50), mp5 6.7(+1.0)."""
     j = Jinx(level=1)
-    assert j.base_ad == 59 and abs(j.ad_growth - 3.25) < 1e-9   # 3.15(스테일) → 3.25
+    assert j.base_ad == 59 and abs(j.ad_growth - 3.0) < 1e-9    # 3.15(스테일) → 3.25 → 16.24: 3.0
     assert abs(j.base_as - 0.625) < 1e-9 and abs(j.as_ratio - 0.625) < 1e-9
     assert abs(j.as_growth - 1.0) < 1e-9                         # V26.01 너프(1.4→1.0)
     assert j.base_mana == 260.0 and j.mana_growth == 50.0
     assert abs(j.base_mp5 - 6.7) < 1e-9 and abs(j.mp5_growth - 1.0) < 1e-9
-    # 레벨 11 기본 AD = 59 + 3.25 × g(11) = 59 + 3.25 × 8.775 = 87.51875
+    # 레벨 11 기본 AD = 59 + 3.0 × g(11) = 59 + 3.0 × 8.775 = 85.325  (16.24; 성장 3.25 시절 87.51875)
     # 2026-08-11 성장 곡선 정정(선형 → 실 LoL g×(n-1)×(0.7025+0.0175(n-1)), adc_sim/growth.py).
-    # 선형 근사였을 때의 91.5 대비 -4.35%.
-    assert abs(Jinx(level=11).base_attack_ad - 87.51875) < 1e-9
+    assert abs(Jinx(level=11).base_attack_ad - 85.325) < 1e-9
 
 
 def test_jinx_w_data():
-    """W(Zap!) 상수: base [10,60,110,160,210], 140% 추가AD, 쿨 8→4, 마나 40→60(랭크별)."""
+    """W(Zap!) 상수: base [10,60,110,160,210], 140% 총AD(16.24; 옛 추가AD), 쿨 8→4, 마나 45→65(랭크별, 16.24; 옛 40→60)."""
     assert Jinx.W_BASE == [10.0, 60.0, 110.0, 160.0, 210.0]
-    assert abs(Jinx.W_BONUS_AD_RATIO - 1.40) < 1e-9
+    assert abs(Jinx.W_TOTAL_AD_RATIO - 1.40) < 1e-9
+    assert not hasattr(Jinx, "W_BONUS_AD_RATIO")   # 옛 추가AD 상수가 남아 혼동을 부르지 않게
     assert Jinx.W_CD == [8.0, 7.0, 6.0, 5.0, 4.0]
-    assert Jinx.W_MANA == [40.0, 45.0, 50.0, 55.0, 60.0]
+    assert Jinx.W_MANA == [45.0, 50.0, 55.0, 60.0, 65.0]
     # w_level 랭크별 마나 게이트가 mana_cost 로 세팅
-    assert Jinx(w_level=1).mana_cost["w"] == 40.0
-    assert Jinx(w_level=5).mana_cost["w"] == 60.0
+    assert Jinx(w_level=1).mana_cost["w"] == 45.0
+    assert Jinx(w_level=5).mana_cost["w"] == 65.0
 
 
-def test_jinx_w_damage_is_bonus_ad_physical():
-    """W = base + 1.40*(추가AD). 물리(방어 경감·방관 적용), 마법 성분 0."""
+def test_jinx_w_damage_is_total_ad_physical():
+    """W = base + 1.40*(총AD) (16.24 갱신, CDragon bin ADRatio [Hypothesis: mStatFormula 생략 = 총AD]; 옛 추가AD).
+    물리(방어 경감·방관 적용), 마법 성분 0."""
     j = Jinx(level=11, w_level=3)
     j.init_combat_state()
     j.add_item(create_item_from_key("kraken"))     # +45 AD → 추가AD 45
     bonus_ad = j.total_ad - j.base_attack_ad
     assert abs(bonus_ad - 45.0) < 1e-9
+    total_ad = j.total_ad                           # 기본AD 85.325(lv11) + 45 = 130.325
+    assert abs(total_ad - (85.325 + 45.0)) < 1e-9
     p, m = j._cast_w(0.0)
-    assert abs(p - (110.0 + 1.40 * 45.0)) < 1e-9   # 110 + 63 = 173
+    assert abs(p - (110.0 + 1.40 * total_ad)) < 1e-9   # 110 + 182.455 = 292.455
+    assert abs(p - (110.0 + 1.40 * bonus_ad)) > 1.0    # 추가AD 만 쓰는 옛 공식이 아님
     assert m == 0.0                                 # 순수 물리(마법 0)
     # 물리라서 방어력엔 경감되고 마저엔 무영향
     ap, am = calculate_mitigation(p, 0.0, Target(hp=1, armor=100, magic_resist=100), j)
-    assert abs(ap - 173.0 * 100.0 / 200.0) < 1e-6 and am == 0.0
+    assert abs(ap - p * 100.0 / 200.0) < 1e-6 and am == 0.0
 
 
 def test_jinx_w_is_pure_no_crit_no_onhit():
-    """핵심: W는 크리·평타온힛 미적용. 크리+온힛 아이템을 껴도 W raw = base + 1.40*추가AD 그대로."""
+    """핵심: W는 크리·평타온힛 미적용. 크리+온힛 아이템을 껴도 W raw = base + 1.40*총AD 그대로(16.24)."""
     j = Jinx(level=13, w_level=5)
     j.init_combat_state()
     for k in ("ie", "guinsoo", "pd"):              # ie/pd=크리, guinsoo=온힛
         j.add_item(create_item_from_key(k))
     j.crit_chance = 1.0                             # 치명타 100% 강제
-    bonus_ad = j.total_ad - j.base_attack_ad
     p, m = j._cast_w(0.0)
-    assert abs(p - (210.0 + 1.40 * bonus_ad)) < 1e-9  # 크리 배수·구인수 온힛 안 섞임
+    assert abs(p - (210.0 + 1.40 * j.total_ad)) < 1e-9  # 크리 배수·구인수 온힛 안 섞임
     assert m == 0.0                                    # 구인수 온힛 마법 미포함
 
 

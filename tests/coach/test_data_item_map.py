@@ -79,14 +79,42 @@ def test_coverage_report(sd):
     assert not unmodeled & {6672, 3031, 3036, 3153}
 
 
-def test_numeric_diffs_and_staleness(sd):
-    """adc_sim 수치 vs 16.24.1: 알려진 차이(도란의 활 AD 8→7)를 잡고, 의도적 변형은 표시."""
+def test_numeric_diffs_and_staleness(sd, monkeypatch):
+    """adc_sim 수치 vs 16.24.1: 차이를 잡고, 의도적 변형은 표시하고, 패치 표기로 낡음을 판정.
+
+    16.24 갱신(사용자 승인 2026-12-13) 이후 도란의 활 AD 는 7 로 일치하고 items_data.PATCH = "26.24"
+    표기가 생겼다. 그래서 '알려진 차이' 검출은 옛 값(AD 8)을 주입해 검사하고, 낡음 판정은
+    (a) 현재 표기 = 일치, (b) 옛 패치 표기 = 낡음, (c) 표기 없음 = 수치 차이 개수로 판정 세 경로를 본다.
+    """
     diffs = item_map.numeric_diffs(sd)
-    assert any(d.name == "doranbow" and d.field == "ad" and d.patch_value == 7 for d in diffs)
+    assert not any(d.name == "doranbow" and d.field == "ad" for d in diffs)   # 16.24 갱신으로 일치
     b18 = [d for d in diffs if d.name == "bot_as18"]
     assert b18 and all(d.intentional for d in b18)
+
+    # 차이 검출: 16.24 이전 값(도란의 활 AD 8)을 주입하면 잡아낸다.
+    monkeypatch.setitem(ITEMS["doranbow"]["stats"], "ad", 8)
+    injected = item_map.numeric_diffs(sd)
+    assert any(d.name == "doranbow" and d.field == "ad" and d.adc_value == 8 and d.patch_value == 7
+               and not d.intentional for d in injected)
+
+    # (a) 현재 패치 표기 26.24 ↔ DDragon 16.24.1 → 낡지 않음, 경고 없음.
+    monkeypatch.undo()
     rep = sd.staleness()
-    assert rep.adc_patch is None          # items_data.py 에 패치 표기 없음
-    assert rep.is_stale and "16.24.1" in rep.message
+    assert rep.adc_patch == "16.24"
+    assert not rep.is_stale and "16.24" in rep.message
+    assert sd.warn_if_stale() is None
+
+    # (b) 옛 패치 표기 → 버전 비교로 낡음 + 경고.
+    monkeypatch.setattr(item_map, "adc_patch_marker", lambda: ("16.13", "테스트 주입"))
+    rep = sd.staleness()
+    assert rep.adc_patch == "16.13" and rep.is_stale and "16.24.1" in rep.message
+    with pytest.warns(UserWarning):
+        assert sd.warn_if_stale()
+
+    # (c) 표기 없음 → 실 차이(가격/주요 스탯) 개수로 판정. 주입한 차이 1건이면 낡음.
+    monkeypatch.setattr(item_map, "adc_patch_marker", lambda: (None, "테스트 주입"))
+    monkeypatch.setitem(ITEMS["doranbow"]["stats"], "ad", 8)
+    rep = sd.staleness()
+    assert rep.adc_patch is None and rep.is_stale and "16.24.1" in rep.message
     with pytest.warns(UserWarning):
         assert sd.warn_if_stale()
