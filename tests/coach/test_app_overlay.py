@@ -342,6 +342,27 @@ def test_chat_line_applied_only_when_fresh_and_announced_once():
     app.shutdown()
 
 
+def test_chat_freshness_window_boundaries():
+    """신선도 창 = 지금 게임 시각 기준 [−2초, +30초] 과거. 지금은 마지막 폴 시각(최대 0.5초 과거)이라 방금 찍힌 줄이
+    살짝 '미래'로 보일 수 있다(−2초까지 받는다). 더 먼 미래(OCR 오독)·30초 넘게 지난 줄은 버린다."""
+    lines = []
+    app = CoachApp(_opts(lines))
+    app.build()
+    app.on_data(_snaps()[0])                                     # 9:00 = 540초
+    tr = app.hub.spells
+    app.on_chat_line("09:02 나 (Jinx): Yorick 점멸 - 100초")      # now − t = −2 → 받음
+    app.on_chat_line("09:03 나 (Jinx): Hwei 점멸 - 100초")        # −3 → 버림
+    app.on_chat_line("08:30 나 (Jinx): Janna 점멸 - 100초")       # +30 → 받음
+    app.on_chat_line("08:29 나 (Jinx): Caitlyn 점멸 - 100초")     # +31 → 버림
+    yorick = tr.status("Player7#TEST", "SummonerFlash", 540.0)
+    assert yorick.tracked and yorick.remaining == pytest.approx(102.0, abs=0.01)   # 그 줄의 시각(542) 기준
+    assert tr.status("Player9#TEST", "SummonerFlash", 540.0).tracked is False
+    janna = tr.status("Player11#TEST", "SummonerFlash", 540.0)
+    assert janna.tracked and janna.remaining == pytest.approx(70.0, abs=0.01)
+    assert tr.status(CAIT, "SummonerFlash", 540.0).tracked is False
+    app.shutdown()
+
+
 def test_chat_feature_gating(tmp_path, monkeypatch):
     """chat.enabled auto 는 실게임에서만, --no-chat 은 끔, true 면 리플레이에서도 ChatReader(설정 영역) 를 만든다."""
     import coach.vision.chat_ocr as chat_ocr
@@ -601,22 +622,45 @@ class _FakeApp:
         return True
 
 
-class _FakeOpen:
-    """`open -W` 흉내: 첫 wait 에서 Ctrl+C(SIGINT 처리기 호출)를 겪고, 그 뒤엔 신호로 끝난 것처럼 -2."""
+class _Apps:
+    """가짜 실행 앱 목록(NSRunningApplication): 시작 때 남아 있던 옛 인스턴스(111, 선택), open 뒤 새 인스턴스(222).
+    terminate 를 받으면 바로 끝난 것으로 본다."""
 
-    def __init__(self, cmd):
-        self.cmd = cmd
+    def __init__(self, leftover=False):
+        self.old, self.new = _FakeApp(), _FakeApp()
+        self.leftover = leftover
+        self.launched = False
+
+    def __call__(self):
+        out = []
+        if self.leftover and not self.old.terminated:
+            out.append((111, self.old))
+        if self.launched and not self.new.terminated:
+            out.append((222, self.new))
+        return out
+
+    def alive(self, pid):
+        return any(p == pid for p, _a in self())
+
+
+class _FakeOpen:
+    """`open -W` 흉내: 첫 wait 에서 신호(sig — 설치된 처리기를 그대로 부른다)를 겪고, 그 뒤엔 그 신호로 끝난 것처럼 -sig.
+    만들어지면 새 앱 묶음 인스턴스가 뜬다(apps.launched)."""
+
+    def __init__(self, cmd, sig, apps):
+        self.cmd, self.sig = cmd, sig
         self.calls = 0
         self.returncode = None
+        apps.launched = True
 
     def wait(self, timeout=None):
         self.calls += 1
         if self.calls == 1:
-            h = signal.getsignal(signal.SIGINT)
-            h(signal.SIGINT, None)               # 설치된 처리기를 그대로 부른다(기본 처리기면 KeyboardInterrupt)
+            h = signal.getsignal(self.sig)
+            h(self.sig, None)                    # 처리기가 없으면(기본값) 여기서 TypeError/KeyboardInterrupt
             raise subprocess.TimeoutExpired(self.cmd, timeout)
-        self.returncode = -2
-        return -2
+        self.returncode = -self.sig
+        return -self.sig
 
     def poll(self):
         return self.returncode
@@ -625,23 +669,64 @@ class _FakeOpen:
         self.returncode = -9
 
 
-def test_run_bundle_ctrl_c_terminates_bundle_app():
-    """Ctrl+C 는 터미널 쪽 open 에만 간다 → 새로 뜬 앱 묶음 인스턴스만 terminate 하고 130 을 돌려준다."""
-    old, new = _FakeApp(), _FakeApp()
-    calls = {"n": 0}
+STOP_SIGNALS = [signal.SIGINT, signal.SIGHUP, signal.SIGTERM]
 
-    def apps():
-        calls["n"] += 1
-        return [(111, old)] if calls["n"] == 1 else [(111, old), (222, new)]
 
+@pytest.mark.parametrize("sig", STOP_SIGNALS, ids=["SIGINT", "SIGHUP", "SIGTERM"])
+def test_run_bundle_stop_signals_terminate_bundle_app(sig):
+    """Ctrl+C·터미널 닫힘(SIGHUP)·종료(SIGTERM) 모두 터미널 쪽(부모·open)에만 간다 → 이번에 띄운 앱 묶음을
+    terminate 하고 128+신호 번호를 돌려준다. 처리기는 원복. 터미널이 닫혀 출력이 실패해도(OSError) 끝까지 정리한다."""
+    apps = _Apps()
+    prev = {s: signal.getsignal(s) for s in STOP_SIGNALS}
     printed = []
-    prev = signal.getsignal(signal.SIGINT)
-    rc = app_mod._run_bundle(["open", "-W"], printed.append, popen=_FakeOpen, apps_fn=apps,
-                             alive_fn=lambda pid: not new.terminated, sleep=lambda s: None)
-    assert rc == 130
-    assert new.terminated and not old.terminated and not new.forced
-    assert signal.getsignal(signal.SIGINT) is prev               # 처리기 원복
-    assert any("중단" in l for l in printed)
+
+    def say(s):
+        printed.append(s)
+        if sig == signal.SIGHUP:
+            raise OSError(5, "Input/output error")    # 닫힌 터미널에 쓰기
+
+    rc = app_mod._run_bundle(["open", "-W"], say, popen=lambda cmd: _FakeOpen(cmd, sig, apps), apps_fn=apps,
+                             alive_fn=apps.alive, sleep=lambda s: None)
+    assert rc == 128 + sig
+    assert apps.new.terminated and not apps.new.forced
+    assert {s: signal.getsignal(s) for s in STOP_SIGNALS} == prev
+    assert printed
+
+
+def test_run_bundle_second_signal_forces_quit():
+    """정리를 기다리는 중 멈춤 신호가 또 오면(Ctrl+C 두 번) 기다리지 않고 forceTerminate."""
+    apps = _Apps()
+    sent = []
+
+    def sleep(s):
+        if not sent:
+            sent.append(1)
+            signal.getsignal(signal.SIGINT)(signal.SIGINT, None)
+    rc = app_mod._run_bundle(["open"], lambda s: None, popen=lambda cmd: _FakeOpen(cmd, signal.SIGINT, apps),
+                             apps_fn=apps, alive_fn=lambda pid: pid == 222, sleep=sleep)   # 앱이 안 끝남
+    assert rc == 130 and sent and apps.new.terminated and apps.new.forced
+
+
+def test_run_bundle_stops_leftover_instance_first():
+    """시작할 때 같은 번들 ID 의 옛 인스턴스(부모가 Ctrl+C 외 경로로 죽어 남은 보이지 않는 코치)가 있으면 끄고 한 줄 알린다."""
+    apps = _Apps(leftover=True)
+
+    class Done:
+        def __init__(self, cmd):
+            apps.launched = True
+            self.returncode = 0
+
+        def wait(self, timeout=None):
+            return 0
+
+        def poll(self):
+            return 0
+    printed = []
+    rc = app_mod._run_bundle(["open"], printed.append, popen=Done, apps_fn=apps, alive_fn=apps.alive,
+                             sleep=lambda s: None)
+    assert rc == 0
+    assert apps.old.terminated and not apps.new.terminated
+    assert sum("이전" in l and "111" in l for l in printed) == 1
 
 
 def test_run_bundle_normal_exit_returns_code():
@@ -656,3 +741,32 @@ def test_run_bundle_normal_exit_returns_code():
             return 0
     assert app_mod._run_bundle(["open"], lambda s: None, popen=Done, apps_fn=lambda: [],
                                alive_fn=lambda pid: False, sleep=lambda s: None) == 0
+
+
+def test_bundle_console_eof_stops_app(tmp_path, monkeypatch):
+    """앱 묶음 안에서는 콘솔 EOF(터미널이 닫힘·Ctrl+D)에 stop() — 보이지 않는 코치로 남지 않게. 밖에서는 기존대로(None)."""
+    import coach.io.input as inp
+    got = {}
+
+    class Cons:
+        def __init__(self, on_line, on_eof=None, **kw):
+            got["on_eof"] = on_eof
+
+        def start(self):
+            pass
+    monkeypatch.setattr(inp, "ConsoleInput", Cons)
+    cfg = tmp_path / "c.yaml"
+    cfg.write_text('voice:\n  ptt: ""\n  hotkey: ""\n', encoding="utf-8")
+    monkeypatch.setenv("LOLCOACH_IN_BUNDLE", "1")
+    lines = []
+    app = CoachApp(_opts(lines, no_input=False, config_path=str(cfg)))
+    app.build()
+    assert callable(got["on_eof"]) and not app.stop_event.is_set()
+    got["on_eof"]()
+    assert app.stop_event.is_set()
+    app.shutdown()
+    monkeypatch.delenv("LOLCOACH_IN_BUNDLE")
+    app = CoachApp(_opts(lines, no_input=False, config_path=str(cfg)))
+    app.build()
+    assert got["on_eof"] is None
+    app.shutdown()

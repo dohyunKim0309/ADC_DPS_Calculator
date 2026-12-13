@@ -57,6 +57,9 @@ ACK_TTL = 5.0                 # 받기·채팅 알림 TTL(게임 초)
 # [Hypothesis] 채팅 타임스탬프는 게임 시계다(chat_ocr.chat_line_game_time). 지금 게임 시각보다 이 초 이내 과거인
 # 줄만 반영한다 — 첫 폴이 화면에 남은 옛 줄을 다 내보내고, OCR 이 "13:50" 을 "3.50" 으로 읽을 수 있어서다.
 CHAT_FRESH_S = 30.0
+# 하한: '지금'은 마지막 폴 시각(최대 폴 간격만큼 과거)이고 타임스탬프는 초 단위라, 방금 찍힌 줄이 지금보다 조금 '미래'로
+# 보일 수 있다 — 그 줄을 버리면 중복 제거 때문에 다시 오지 않는다. 이만큼 미래까지는 받는다(더 먼 미래 = OCR 오독, 버림).
+CHAT_FUTURE_TOL_S = 2.0
 CHAT_SAME_TOL_S = 3.0         # 복귀 시각 차가 이 이내면 이미 같은 기록(내 기록·OCR 재방출) → 말하지 않는다
 CHAT_ANNOUNCE_PRIORITY = 0    # 채팅 소식 발화 우선순위(계획 Task 7: 받기와 같이 0 — 팀원 주문 소식은 교전 중에 가장 중요)
 WORKER_JOIN_S = 5.0           # 오버레이를 닫은 뒤 폴링 스레드를 기다리는 시간
@@ -651,7 +654,9 @@ class CoachApp:
             self.features.append(Feature("입력", False, "--no-input"))
             return
         from coach.io.input import ConsoleInput
-        self._console = ConsoleInput(self._on_line, on_eof=None)
+        # 앱 묶음 안에서는 콘솔 EOF(터미널이 닫힘·Ctrl+D)에 멈춘다 — Dock·메뉴가 없는(LSUIElement) 코치가 오버레이·
+        # 마우스 탭·마이크를 쥔 채 남지 않게. 밖(터미널 직접 실행)은 기존대로 EOF 를 무시한다.
+        self._console = ConsoleInput(self._on_line, on_eof=self.stop if _in_bundle() else None)
         hotkey = str(_cfg_get(self.cfg, "voice.hotkey", "") or "")
         approve_key = str(_cfg_get(self.cfg, "voice.approve_hotkey", "") or "")
         ptt = str(_cfg_get(self.cfg, "voice.ptt", "") or "").strip()
@@ -800,8 +805,9 @@ class CoachApp:
     def on_chat_line(self, line: str) -> None:
         """채팅 새 줄 → 적 주문 기록 반영 + 새 소식이면 "다리우스 노플이라고 합니다"(스펙 §6.9). [Experimental]
 
-        - 줄 앞 타임스탬프(``chat_line_game_time``)가 지금 게임 시각보다 0~``CHAT_FRESH_S``초 과거일 때만 반영한다
-          (첫 폴의 옛 줄·OCR 오독·타임스탬프 없음은 버린다). 반영은 그 시각 기준(``apply_chat_message(now=…)``).
+        - 줄 앞 타임스탬프(``chat_line_game_time``)가 지금 게임 시각 기준 ``CHAT_FUTURE_TOL_S``초 미래 ~
+          ``CHAT_FRESH_S``초 과거 안일 때만 반영한다(첫 폴의 옛 줄·먼 미래로 읽힌 OCR 오독·타임스탬프 없음은 버린다).
+          반영은 그 시각 기준(``apply_chat_message(now=…)``).
         - 반영 전후 그 주문의 복귀 시각이 ``CHAT_SAME_TOL_S`` 이내로 같으면(내가 이미 기록·OCR 재방출) 말하지 않는다.
         예외는 삼키고 ``[chat]`` 로그만(읽기 스레드가 죽지 않게).
         """
@@ -821,7 +827,7 @@ class CoachApp:
             return
         now = float(state.game_time)
         t = chat_line_game_time(line)
-        if t is None or not (0.0 <= now - t <= CHAT_FRESH_S):
+        if t is None or not (-CHAT_FUTURE_TOL_S <= now - t <= CHAT_FRESH_S):
             return
         keys = {(p.riot_id, normalize_spell(k) or k) for p in state.players for k in (p.summoner_spells or ()) if k}
         before = {pk: self._ready_at(tr, pk[0], pk[1], now) for pk in keys}
@@ -1391,98 +1397,139 @@ def _pid_alive(pid: int) -> bool:
     return True
 
 
-def _terminate_new_bundle_apps(before: set, say: Callable[[str], None], *, apps_fn: Callable = _bundle_apps,
-                               alive_fn: Callable[[int], bool] = _pid_alive, sleep: Callable[[float], Any] = time.sleep,
-                               appear_s: float = 3.0, exit_s: float = 8.0) -> None:
-    """이번에 띄운 앱 묶음 인스턴스(``before`` 에 없던 pid)에 종료 요청(``terminate``)을 보내고 끝날 때까지 기다린다.
+# 부모(터미널 쪽)가 받는 '멈춤' 신호: Ctrl+C·터미널 창 닫힘·종료 요청. 셋 다 앱 묶음에는 가지 않는다(LaunchServices 가
+# 띄운 앱은 터미널 프로세스 그룹 밖) → 부모가 받아서 앱 묶음을 끈다. 이유 문구는 콘솔 안내용.
+_STOP_SIGNALS = {"SIGINT": "중단 요청(Ctrl+C)", "SIGHUP": "터미널이 닫힘(SIGHUP)", "SIGTERM": "종료 신호(SIGTERM)"}
+
+
+def _quiet_say(say: Callable[[str], None]) -> Callable[[str], None]:
+    """출력이 실패해도(닫힌 터미널에 쓰기 — SIGHUP 뒤 EIO 등) 삼키는 say. 정리 경로가 출력 때문에 멈추지 않게."""
+    def f(s: str) -> None:
+        try:
+            say(s)
+        except Exception:
+            pass
+    return f
+
+
+def _stop_bundle_apps(targets: dict, say: Callable[[str], None], *, alive_fn: Callable[[int], bool] = _pid_alive,
+                      sleep: Callable[[float], Any] = time.sleep, exit_s: float = 8.0,
+                      hurry: Callable[[], bool] = lambda: False) -> list:
+    """앱 묶음 인스턴스들(``{pid: NSRunningApplication}``)에 종료 요청(``terminate``)을 보내고 끝날 때까지 기다린다.
 
     앱 쪽은 종료 요청을 오버레이 닫기 → 정리(shutdown) 로 받는다(``applicationShouldTerminate_``). ``exit_s`` 안에
-    안 끝나거나 기다리는 중 Ctrl+C 를 또 누르면 ``forceTerminate``. 막 띄워 아직 안 보이면 ``appear_s`` 동안 찾는다.
+    안 끝나거나 기다리는 중 ``hurry()`` 가 참이면(멈춤 신호를 또 받음) ``forceTerminate``. 강제 종료한 pid 목록을 돌려준다.
     """
+    for app in targets.values():
+        try:
+            app.terminate()
+        except Exception:
+            pass
+    deadline = time.monotonic() + exit_s
+    try:
+        while any(alive_fn(pid) for pid in targets) and time.monotonic() < deadline and not hurry():
+            sleep(0.1)
+    except KeyboardInterrupt:
+        pass
+    left = [pid for pid in targets if alive_fn(pid)]
+    for pid in left:
+        try:
+            targets[pid].forceTerminate()
+        except Exception:
+            pass
+    if left:
+        say("[overlay] 앱 묶음 코치가 제때 끝나지 않아 강제 종료했습니다.")
+    return left
+
+
+def _terminate_new_bundle_apps(before: set, say: Callable[[str], None], *, apps_fn: Callable = _bundle_apps,
+                               alive_fn: Callable[[int], bool] = _pid_alive, sleep: Callable[[float], Any] = time.sleep,
+                               appear_s: float = 3.0, exit_s: float = 8.0,
+                               hurry: Callable[[], bool] = lambda: False) -> None:
+    """이번에 띄운 앱 묶음 인스턴스(``before`` 에 없던 pid)를 끈다(``_stop_bundle_apps``). 막 띄워 아직 안 보이면
+    ``appear_s`` 동안 찾는다."""
     targets: dict = {}
     deadline = time.monotonic() + appear_s
     while True:
-        for pid, app in apps_fn():
-            if pid not in before and pid not in targets:
-                try:
-                    app.terminate()
-                except Exception:
-                    pass
-                targets[pid] = app
+        targets = {pid: app for pid, app in apps_fn() if pid not in before}
         if targets or time.monotonic() >= deadline:
             break
         sleep(0.1)
     if not targets:
         say("[overlay] 끌 앱 묶음 코치를 찾지 못했습니다.")
         return
-    deadline = time.monotonic() + exit_s
-    try:
-        while any(alive_fn(pid) for pid in targets) and time.monotonic() < deadline:
-            sleep(0.1)
-    except KeyboardInterrupt:
-        pass
-    left = [app for pid, app in targets.items() if alive_fn(pid)]
-    for app in left:
-        try:
-            app.forceTerminate()
-        except Exception:
-            pass
-    if left:
-        say("[overlay] 앱 묶음 코치가 제때 끝나지 않아 강제 종료했습니다.")
+    _stop_bundle_apps(targets, say, alive_fn=alive_fn, sleep=sleep, exit_s=exit_s, hurry=hurry)
 
 
 def _run_bundle(cmd: list, say: Callable[[str], None], *, popen: Callable = subprocess.Popen,
                 apps_fn: Callable = _bundle_apps, alive_fn: Callable[[int], bool] = _pid_alive,
                 sleep: Callable[[float], Any] = time.sleep) -> int:
-    """``open -W …`` 를 실행하고 끝날 때까지 기다린다. 종료 코드(``open`` 의 것)를 돌려준다.
+    """``open -W …`` 를 실행하고 끝날 때까지 기다린다. 종료 코드(``open`` 의 것, 멈춤 신호면 128+신호 번호)를 돌려준다.
 
-    Ctrl+C 는 터미널 전경 그룹(이 프로세스와 ``open``)에만 가고 앱 묶음에는 가지 않는다(Task 3 확인). 그래서 기다리는
-    동안 SIGINT 를 '플래그만 세우는' 처리기로 받아, 눌리면 이번에 띄운 앱 묶음 인스턴스를 ``terminate`` 하고 130 을
-    돌려준다. 처리기는 끝나면 원래대로 돌려놓는다(메인 스레드가 아니면 처리기 없이 KeyboardInterrupt 로 받는다).
+    - 시작 전: 같은 번들 ID 의 옛 인스턴스(부모가 Ctrl+C 외 경로로 죽어 남은, 보이지 않는 코치)가 있으면 한 줄 알리고
+      끈다 — ``open -n`` 이 매번 새 인스턴스를 띄워 겹치지 않게(코치는 한 번에 하나).
+    - 기다리는 동안: Ctrl+C(SIGINT)·터미널 닫힘(SIGHUP)·종료(SIGTERM)는 터미널 쪽(이 프로세스·``open``)에만 가고 앱 묶음
+      에는 가지 않는다(Task 3 확인). 그래서 셋을 '기록만 하는' 처리기로 받아, 오면 이번에 띄운 앱 묶음 인스턴스를
+      ``terminate`` 한다(정리 중 또 오면 강제 종료). ``open`` 이 신호로 먼저 끝나도 같은 경로. 처리기는 끝에 원래대로
+      돌려놓는다(메인 스레드가 아니면 처리기 없이 KeyboardInterrupt 로만 받는다).
+    - 출력 실패(닫힌 터미널)는 삼킨다.
     """
-    before = {pid for pid, _app in apps_fn()}
-    flag = threading.Event()
-    prev = None
-    try:
-        prev = signal.signal(signal.SIGINT, lambda signum, frame: flag.set())
-    except (ValueError, OSError):
-        prev = None
+    say = _quiet_say(say)
+    leftover = dict(apps_fn())
+    if leftover:
+        say(f"[overlay] 이전 코치(앱 묶음, pid {', '.join(str(p) for p in sorted(leftover))})가 남아 있어 끕니다.")
+        _stop_bundle_apps(leftover, say, alive_fn=alive_fn, sleep=sleep)
+    before = {pid for pid, _app in apps_fn()}        # 끄지 못한 것은 이후에도 건드리지 않는다
+    got: list = []                                    # 받은 멈춤 신호 번호(순서대로)
+    prev: dict = {}
+    for name in _STOP_SIGNALS:
+        sig = getattr(signal, name, None)
+        if sig is None:
+            continue
+        try:
+            prev[sig] = signal.signal(sig, lambda signum, frame: got.append(int(signum)))
+        except (ValueError, OSError):
+            pass
     proc = None
     rc: Optional[int] = None
     try:
-        proc = popen(cmd)
-        while not flag.is_set():
-            try:
-                rc = proc.wait(timeout=0.2)
-                break
-            except subprocess.TimeoutExpired:
-                continue
-        if rc is not None and rc < 0:
-            flag.set()                          # open 이 신호(Ctrl+C)로 끝남 — 앱은 아직 돌 수 있다
-    except KeyboardInterrupt:
-        flag.set()
-    finally:
-        if prev is not None:
-            try:
-                signal.signal(signal.SIGINT, prev)
-            except (ValueError, OSError):
-                pass
-    if not flag.is_set():
-        return int(rc or 0)
-    say("\n중단 요청 — 앱 묶음 코치를 끕니다.")
-    try:
-        _terminate_new_bundle_apps(before, say, apps_fn=apps_fn, alive_fn=alive_fn, sleep=sleep)
-    except KeyboardInterrupt:
-        pass
-    if proc is not None:
         try:
-            proc.wait(timeout=2.0)
-        except Exception:
+            proc = popen(cmd)
+            while not got:
+                try:
+                    rc = proc.wait(timeout=0.2)
+                    break
+                except subprocess.TimeoutExpired:
+                    continue
+            if rc is not None and rc < 0 and not got:
+                got.append(-rc)                  # open 이 신호로 먼저 끝남 — 앱은 아직 돌 수 있다
+        except KeyboardInterrupt:
+            got.append(int(signal.SIGINT))
+        if not got:
+            return int(rc or 0)
+        sig = got[0]
+        names = {int(getattr(signal, n)): why for n, why in _STOP_SIGNALS.items() if hasattr(signal, n)}
+        say(f"\n{names.get(sig, f'신호 {sig}')} — 앱 묶음 코치를 끕니다.")
+        try:
+            _terminate_new_bundle_apps(before, say, apps_fn=apps_fn, alive_fn=alive_fn, sleep=sleep,
+                                       hurry=lambda: len(got) > 1)
+        except KeyboardInterrupt:
+            pass
+        if proc is not None:
             try:
-                proc.kill()
+                proc.wait(timeout=2.0)
             except Exception:
+                try:
+                    proc.kill()
+                except Exception:
+                    pass
+        return 128 + sig
+    finally:
+        for s, h in prev.items():
+            try:
+                signal.signal(s, h)
+            except (ValueError, OSError, TypeError):
                 pass
-    return 130
 
 
 def _reset_usage(say: Callable[[str], None]) -> int:
