@@ -107,7 +107,8 @@ def test_detect_empty_and_unrelated_image(icons):
 
 
 # ── 캡처/보정 ────────────────────────────────────────────
-@pytest.mark.skipif(sys.platform == "win32", reason="non-Windows behaviour")
+@pytest.mark.skipif(sys.platform != "linux",
+                    reason="캡처 백엔드가 없는 리눅스 동작. macOS 에 pyobjc(Quartz)가 깔리면 find_game_window 는 정상 동작한다")
 def test_screen_capture_raises_clearly_on_linux():
     from coach.vision.capture import ScreenMinimapSource, find_game_window, grab_screen
 
