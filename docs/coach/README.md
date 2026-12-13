@@ -239,7 +239,7 @@ iTerm), PyCharm에서 실행했다면 "PyCharm"을 켭니다. 권한을 바꾼 �
 | 교전 판정·알림 빈도(대포 웨이브 알림이 잦은지 등) | 플레이 소감 | `coach/config/rules.yaml`, `coach/app.py`의 `FightDetector` |
 | LLM 응답 지연(질문 2초, 브리핑 5초 목표) | 실제 사용 | `coach/config/default.yaml`의 `agent` |
 
-Claude Code에서 이어서 작업할 때는 이 표와 `docs/coach/DESIGN.md`를 먼저 보면 됩니다. 녹화 파일은
+Claude Code에서 이어서 작업할 때는 **`docs/coach/NEXT.md`(로컬 인계 문서: 음성 입력·오버레이·미니맵 보정 순서)**와 이 표, `docs/coach/DESIGN.md`를 먼저 보면 됩니다. 녹화 파일은
 `--replay`로 그대로 재생해 재현할 수 있습니다.
 
 ## 10. 개발자용
