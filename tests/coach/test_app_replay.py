@@ -41,8 +41,9 @@ def test_replay_with_fake_agent_death_briefing():
     app.run()
     app.shutdown(drain_s=3.0)
     assert len(client.calls) >= 1
-    req = client.calls[0]["messages"][-1]["content"]
-    assert "[부활 대기]" in req[1]["text"] and '"dead"' in req[0]["text"]
+    reqs = [c["messages"][-1]["content"] for c in client.calls]
+    death = [r for r in reqs if "[부활 대기]" in r[1]["text"]]
+    assert death and '"dead"' in death[0][0]["text"]
     assert any("부활하면 바텀 웨이브부터 받으세요." in l for l in lines), lines
 
 

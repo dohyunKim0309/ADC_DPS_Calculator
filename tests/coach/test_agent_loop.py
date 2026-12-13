@@ -201,3 +201,21 @@ def test_disabled_without_client_credentials(monkeypatch):
     agent = CoachAgent(hub, lambda s, t: None, config={}, log=lambda m: None)
     assert not agent.enabled and agent.disabled_reason
     assert agent.ask("hi")[0] is False
+
+
+def test_objective_triggers_when_timer_starts_inside_window_and_death_bypasses_interval():
+    """회귀(통합 리플레이, 2026-12-13): ① 용 처치 직후 리스폰 타이머가 정확히 5:00 에서 시작하면 '경계 통과'가
+    없어 계획 브리핑이 안 나왔다. ② 직전 오브젝트 브리핑의 60초 간격 제한이 사망 브리핑을 막았다."""
+    import dataclasses
+    agent, client, out, hub = make([FakeResponse(text="a")] * 4, min_auto_interval=60)
+    st = make_state(900.0)
+    hub.timers.v["dragon_spawn_in"] = 0.0            # 용 살아 있음
+    agent.on_state(st)
+    hub.timers.v["dragon_spawn_in"] = 300.0          # 처치 직후: 리스폰까지 정확히 5:00
+    agent.on_state(dataclasses.replace(st, game_time=905.0))
+    hub.timers.v["dragon_spawn_in"] = 295.0          # 창 안에 계속 있으면 다시 트리거하지 않는다
+    agent.on_state(dataclasses.replace(st, game_time=910.0))
+    players = tuple(dataclasses.replace(p, is_dead=True, respawn_timer=20.0) if p.is_me else p for p in st.players)
+    agent.on_state(dataclasses.replace(st, game_time=930.0, players=players))   # 25초 뒤 사망
+    agent.drain()
+    assert [k for _, k in out] == ["objective", "death"]

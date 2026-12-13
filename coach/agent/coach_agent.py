@@ -288,7 +288,10 @@ class CoachAgent:
         if trigger.auto:
             if self.calls_used >= self.cfg["calls_per_game"] * self.cfg["auto_budget_frac"]:
                 return False, "자동 브리핑 예산 소진(남은 예산은 질문용)"
-            if trigger.game_time - self._last_auto_t < float(self.cfg["min_auto_interval"]):
+            # 사망 브리핑은 간격 제한을 받지 않는다: 부활 대기는 플레이어가 말을 들을 수 있는 가장 좋은
+            # 시간이고, 직전 오브젝트 브리핑 때문에 버려지면 안 된다(통합 리플레이에서 발견, 2026-12-13).
+            if trigger.kind != "death" and \
+                    trigger.game_time - self._last_auto_t < float(self.cfg["min_auto_interval"]):
                 return False, "자동 브리핑 간격 미달"
             if not self.cfg["briefings"].get(trigger.kind, True):
                 return False, f"브리핑 {trigger.kind} 꺼짐"
@@ -335,7 +338,10 @@ class CoachAgent:
             lead = float(self.cfg["objective_lead"])
             for key, name in (("dragon_spawn_in", "용"), ("baron_spawn_in", "바론")):
                 cur, prev = tv.get(key), self._prev_timer_vars.get(key)
-                if isinstance(cur, (int, float)) and isinstance(prev, (int, float)) and prev > lead >= cur > 0:
+                # 창(0 < 남은 시간 ≤ lead)에 "들어온" 순간 1회. 위에서 내려오며 지나는 경우뿐 아니라
+                # 타이머가 lead 이하로 새로 시작되는 경우(용 처치 직후 리스폰 5:00, 첫 용)도 포함한다.
+                was_in = isinstance(prev, (int, float)) and 0 < prev <= lead
+                if isinstance(cur, (int, float)) and 0 < cur <= lead and not was_in:
                     self.submit(Trigger("objective",
                                         f"{prompts.TRIGGER_PREFIX['objective']} {name} 준비 계획을 짧게 알려줘.", t))
             self._prev_timer_vars = tv
