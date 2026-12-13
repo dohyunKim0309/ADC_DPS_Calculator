@@ -72,22 +72,22 @@ def _safe(fn: Callable[[], Any], default: Any, what: str) -> Any:
 
 
 # ───────────────────────── 구매 ─────────────────────────
-def _to_complete(hub, state, target_id: int, now_ids: list) -> Optional[int]:
-    """'지금 살 것'을 산 **뒤** 목표 완성까지 더 낼 골드(현재 패치 상점가, 보유 하위템 반영).
+def _to_complete(hub, state, target_id: int, gold: int) -> Optional[int]:
+    """보유 골드를 다 쓰고도 목표 완성에 더 필요한 골드(공유 계약, 시안 "완성까지 1,760g").
 
-    정적 데이터(``hub.static.recipe_cost``)가 없거나 목표 id 를 모르면 None. 지금 살 것에 목표 자체가
-    들어 있으면(바로 완성) 0.
+    = ``max(0, 목표의 남은 조합 비용 − gold)``. 남은 조합 비용 = ``hub.static.recipe_cost(목표, 내 보유 아이템)``
+    (현재 패치 상점가, 보유 하위템 반영 — '지금 살 것'은 아직 안 산 것으로 본다).
+    예: 크라켄 3000, 하위템 없음, 보유 1240 → 1760. 정적 데이터가 없거나 목표 id 를 모르면 None.
     """
     sd = getattr(hub, "static", None)
     if target_id <= 0 or sd is None or not hasattr(sd, "recipe_cost"):
         return None
-    if target_id in now_ids:
-        return 0
     mp = state.me_player() if state is not None else None
     owned = []
     for it in (getattr(mp, "items", ()) or ()):
         owned += [int(it.id)] * max(1, int(getattr(it, "count", 1) or 1))
-    return _int(sd.recipe_cost(target_id, owned + [i for i in now_ids if i > 0]))
+    remaining = _int(sd.recipe_cost(target_id, owned))
+    return None if remaining is None else max(0, remaining - int(gold))
 
 
 def _buy(hub, state) -> Optional[dict]:
@@ -95,7 +95,7 @@ def _buy(hub, state) -> Optional[dict]:
 
     이름·비용·mDPG 는 LLM 요약과 같은 ``coach.agent.summary._reco`` 로, id 는 추천 객체에서 직접 꺼낸다.
     gold = 지금 보유 골드(나 없음=관전이면 0), affordable = 지금 살 것이 있고 비용 ≤ 보유 골드
-    (추천은 백그라운드 계산이라 그 사이 골드가 바뀌었을 수 있다).
+    (추천은 백그라운드 계산이라 그 사이 골드가 바뀌었을 수 있다), to_complete = ``_to_complete`` 참조.
     """
     if state is None:
         return None
@@ -116,7 +116,7 @@ def _buy(hub, state) -> Optional[dict]:
         "cost": cost,
         "gold": gold,
         "affordable": bool(now_ids) and cost <= gold,
-        "to_complete": _safe(lambda: _to_complete(hub, state, target_id, now_ids), None, "to_complete"),
+        "to_complete": _safe(lambda: _to_complete(hub, state, target_id, gold), None, "to_complete"),
         "mdpg": _num(d.get("mdpg"), 1),
     }
 

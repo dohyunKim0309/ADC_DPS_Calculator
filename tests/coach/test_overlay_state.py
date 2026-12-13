@@ -149,8 +149,9 @@ def test_state_matches_contract():
     assert darius_flash["remaining"] == pytest.approx(30.0, abs=0.05)
     assert darius_flash["total"] == pytest.approx(45.8, abs=0.05)
     assert s["enemies"][1]["spells"][1]["key"] == "SummonerSmite"           # S5_SummonerSmitePlayerGanker 접기
+    # to_complete = max(0, 구인수 남은 조합 비용 3000(하위템 없음) − 보유 1180) = 1820
     assert s["buy"] == {"target": {"id": 3124, "name": "구인수의 격노검"}, "now": [{"id": 1043}], "cost": 700,
-                        "gold": 1180, "affordable": True, "to_complete": 2300, "mdpg": 78.2}
+                        "gold": 1180, "affordable": True, "to_complete": 1820, "mdpg": 78.2}
     assert [t["key"] for t in s["timers"]] == ["cannon", "dragon", "herald", "baron"]   # 유충 3마리 처치됨(HordeKill ×3)
     assert s["timers"][1]["label"] == "드래곤 · 화염"
     assert s["timers"][2]["seconds"] == pytest.approx(900 - 872.5)
@@ -243,6 +244,29 @@ def test_state_tolerates_broken_modules():
     check_contract(s)
     assert s["buy"]["now"] == [] and s["buy"]["affordable"] is False
     assert s["buy"]["mdpg"] is None and s["buy"]["to_complete"] is None
+
+
+@pytest.mark.parametrize("owned,gold,target,now,expected", [
+    ((), 1240, 6672, (1043, 1042), 1760),        # 계약 예시: 크라켄 3000, 보유 하위템 없음 → 3000 − 1240
+    ((), 3500, 6672, (6672,), 0),                # 보유 골드가 남은 비용 이상 → 0
+    ((1043,), 1000, 6672, (3051,), 1300),        # 보유 곡궁(700) 반영 → 2300 − 1000
+    ((1043,), 1000, 3124, (1037,), 1300),        # 구인수 3000, 곡궁 보유 → 2300 − 1000
+])
+def test_to_complete_is_shortfall_after_gold(owned, gold, target, now, expected):
+    """to_complete = max(0, 목표의 남은 조합 비용(보유 하위템 반영) − 보유 골드) — 공유 계약(컨트롤러 결정)."""
+    from coach.data.static import StaticData
+
+    raw = _raw()
+    raw["activePlayer"]["currentGold"] = gold
+    me = next(p for p in raw["allPlayers"] if p["riotId"] == raw["activePlayer"]["riotId"])
+    me["items"] = [{"itemID": i, "displayName": str(i), "count": 1, "slot": n} for n, i in enumerate(owned)]
+    reco = Recommendation(
+        target_item_id=target, target_name="목표", buy_now_ids=now, buy_now_cost=0, gold_after=0, mdpg_now=50.0,
+        score=1.0, dps_now=1.0, dps_after=1.0, per_target={}, defense=None, tags=(), reason="")
+    hub = CoachHub(reco_get=lambda: [reco], static=StaticData.load("16.24.1", allow_fetch=False))
+    hub.set_state(parse_allgamedata(raw))
+    b = overlay_state(hub)["buy"]
+    assert b["gold"] == gold and b["to_complete"] == expected
 
 
 @pytest.mark.parametrize("terrain,label", [("Default", "드래곤"), ("", "드래곤"), ("Infernal", "드래곤 · 화염"),
