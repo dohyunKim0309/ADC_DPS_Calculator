@@ -2,12 +2,21 @@
 
 - 런타임(Windows): ``dxcam``(Desktop Duplication, 빠름) 우선, 없으면 ``mss``. 게임 창
   ("League of Legends (TM) Client") 의 클라이언트 영역을 ctypes/user32 로 찾는다(pywin32 불필요).
+- 런타임(macOS): 게임 창을 Quartz ``CGWindowListCopyWindowInfo`` 로 찾고(pyobjc-framework-Quartz),
+  ``mss`` 로 캡처한다. 화면 기록 권한이 필요하다(`SCREEN_RECORDING_HELP`).
+  **좌표 규약**: 이 모듈의 창 좌표·ROI(`MinimapRect`)는 플랫폼과 무관하게 **캡처 프레임의 픽셀** 이다.
+  Quartz 창 경계는 포인트(pt) 단위라 Retina 배율(`mac_backing_scale`, 보통 2.0)을 곱해 픽셀로 바꾸고,
+  mss 에 넘길 때만 다시 포인트로 나눈다(`pixels_to_points`). 그래서 보정 스크린샷·추정식·실시간 ROI 가
+  같은 픽셀 공간을 쓴다.
+  [Hypothesis] macOS 게임 창의 소유자/제목(``"League of Legends"`` / ``"League of Legends (TM) Client"``)은
+  미확인 — 정규화 부분 일치로 관대하게 찾고(`pick_mac_game_window`), 무엇을 찾았는지 로그로 남긴다.
+  진단: ``python -m coach.vision.capture`` (창 목록·배율·권한·game.cfg 위치 출력).
 - ROI: (1) 저장된 보정 파일 → (2) `calibrate_from_screenshot` 자동 보정 → (3) game.cfg 의
   MinimapScale/FlipMiniMap 기반 추정식 순으로 쓴다.
 - 테스트: `ImageFileSource(paths)` — 이미지 파일을 프레임으로 재생.
 
-Windows 전용 import 는 전부 함수 안에서 지연 실행된다. Linux 에서 이 모듈은 import 되고,
-실제 캡처를 시도할 때만 `CaptureUnavailable` 을 던진다.
+플랫폼 전용 import(ctypes.windll / Quartz / mss / dxcam)는 전부 함수 안에서 지연 실행된다. Linux 에서
+이 모듈은 import 되고, 실제 캡처를 시도할 때만 `CaptureUnavailable` 을 던진다.
 
 [Hypothesis] 미니맵 크기 추정식(`estimate_minimap_rect`)은 docs/coach/research.md §3.3 의 타 프로젝트
 실측 근사식(Amberstone, 2560×1440 실측 4점)이다: side = (0.0764·clamp(MinimapScale,0,3) + 0.1651)·H
@@ -18,6 +27,8 @@ GlobalScale 영향·다른 해상도는 미확인 → 실제 사용은 보정(�
 from __future__ import annotations
 
 import json
+import logging
+import os
 import sys
 import time
 from dataclasses import asdict, dataclass
@@ -37,10 +48,47 @@ GAME_CFG_CANDIDATES = (
     r"C:\Riot Games\League of Legends\Config\game.cfg",
     r"C:\Riot Games\League of Legends\Game\Config\game.cfg",
 )
+WIN_CONFIG_DIRS = (
+    r"C:\Riot Games\League of Legends\Config",
+    r"C:\Riot Games\League of Legends\Game\Config",
+)
+# [Hypothesis] macOS 설치 위치: Riot 클라이언트가 "League of Legends.app" 을 /Applications 에 설치하고,
+# 설정은 번들 안 Contents/LoL/Config 에 둔다고 알려져 있다(실기 미확인). ~/Applications 설치도 후보로 둔다.
+MAC_LOL_APP_DIRS = (
+    "/Applications/League of Legends.app",
+    "~/Applications/League of Legends.app",
+)
+MAC_CONFIG_SUBDIRS = (
+    "Contents/LoL/Config",
+    "Contents/LoL/Game/Config",
+)
+SUPPORTED_CAPTURE_PLATFORMS = ("win32", "darwin")
+# [Hypothesis] macOS 게임 창 식별: 소유자(프로세스) 또는 제목을 소문자·영숫자만 남겨 비교한다.
+# 로비/런처(LeagueClientUx, Riot Client)는 같은 이름을 써도 게임 화면이 아니라 제외한다.
+MAC_GAME_HINTS = ("leagueoflegends",)
+MAC_EXCLUDE_OWNER_HINTS = ("leagueclient", "riotclient")
+MAC_MIN_WINDOW_PT = 200          # 이보다 작은 창(알림·툴팁)은 후보에서 뺀다
+BLANK_FRAME_MAX = 8              # 모든 화소가 이 값 미만이면 "검은 프레임"으로 본다
+BLANK_FRAMES_BEFORE_WARN = 10    # 실시간 캡처에서 연속 검은 프레임이 이만큼이면 권한 경고 1회
+
+SCREEN_RECORDING_HELP = (
+    "macOS 화면 기록 권한이 없어 게임 화면을 캡처할 수 없습니다. "
+    "시스템 설정 → 개인정보 보호 및 보안 → 화면 기록에서 코치를 실행한 앱(터미널, iTerm, PyCharm 등)을 켠 뒤, "
+    "그 앱을 완전히 종료했다가 다시 실행하세요."
+)
+
+log = logging.getLogger("coach.vision.capture")
 
 
 class CaptureUnavailable(RuntimeError):
-    """이 플랫폼/환경에서 화면 캡처를 할 수 없음(Windows 아님, 백엔드 미설치, 창 없음)."""
+    """이 플랫폼/환경에서 화면 캡처를 할 수 없음(미지원 플랫폼, 백엔드 미설치, 권한 없음, 창 없음)."""
+
+
+class ScreenRecordingPermissionMissing(CaptureUnavailable):
+    """macOS 화면 기록 권한이 없음. 메시지는 `SCREEN_RECORDING_HELP`(한국어 안내)."""
+
+    def __init__(self, detail: str = ""):
+        super().__init__(SCREEN_RECORDING_HELP + (f" ({detail})" if detail else ""))
 
 
 @dataclass
@@ -104,35 +152,86 @@ class ImageFileSource:
 
 
 class ScreenMinimapSource:
-    """실시간 화면 캡처 FrameSource (Windows 전용).
+    """실시간 화면 캡처 FrameSource (Windows / macOS).
 
     Args:
-        rect: 게임 창 클라이언트 기준 미니맵 사각형(보정 결과).
-        backend: "auto" | "dxcam" | "mss".
-        window_title: 게임 창 제목.
+        rect: 게임 창(클라이언트) 기준 미니맵 사각형(보정 결과) — **캡처 프레임 픽셀** 좌표.
+        backend: "auto" | "dxcam" | "mss". macOS 는 mss 만 쓴다.
+        window_title: 게임 창 제목(macOS 에서는 부분 일치 힌트).
     """
 
     def __init__(self, rect: MinimapRect, backend: str = "auto", window_title: str = LOL_WINDOW_TITLE):
-        _require_windows()
+        _require_capture_platform()
         self.rect = rect
         self.window_title = window_title
-        self.backend, self._grabber = _make_grabber(backend)
+        self._blank_run = 0
+        self._warned_blank = False
+        if sys.platform == "darwin":
+            _require_mac_screen_recording()
+            self.backend, self._mac_grabber = _make_mac_grabber()
+            self._grabber = None
+        else:
+            self.backend, self._grabber = _make_grabber(backend)
 
     def grab(self) -> np.ndarray | None:
+        """미니맵 ROI 한 장(BGR). 게임 창이 없으면 None."""
+        r = self.rect
+        if sys.platform == "darwin":
+            geo = _find_mac_game_window_geometry(self.window_title)
+            if geo is None:
+                return None
+            (left, top, _, _), scale = geo
+            img = self._mac_grabber(left + r.x, top + r.y, r.side, r.side, scale)
+            self._check_blank(img)
+            return img
         win = find_game_window(self.window_title)
         if win is None:
             return None
         left, top, _, _ = win
-        r = self.rect
         return self._grabber(left + r.x, top + r.y, r.side, r.side)
+
+    def _check_blank(self, img: np.ndarray | None) -> None:
+        """macOS: 연속 검은 프레임이 이어지면 화면 기록 권한 안내를 한 번 로그로 남긴다 [Hypothesis].
+
+        권한이 없을 때 mss(CGWindowListCreateImage)는 다른 앱 창을 빼고 그린다 — 전체화면 게임이면
+        검은 화면, 창 모드면 바탕화면이 나올 수 있다. 검은 프레임만 잡아낼 수 있으므로 보조 신호로만 쓴다.
+        """
+        if img is not None and frame_looks_blank(img):
+            self._blank_run += 1
+            if self._blank_run >= BLANK_FRAMES_BEFORE_WARN and not self._warned_blank:
+                self._warned_blank = True
+                log.warning("미니맵 캡처가 %d프레임 연속 검은 화면입니다. %s", self._blank_run, SCREEN_RECORDING_HELP)
+        else:
+            self._blank_run = 0
 
     def close(self) -> None:
         self._grabber = None
+        self._mac_grabber = None
 
 
 def grab_screen(region: tuple[int, int, int, int] | None = None, backend: str = "auto") -> np.ndarray:
-    """전체 화면 또는 region=(left, top, w, h) 캡처(BGR). 보정용 스크린샷 1장에 쓴다."""
-    _require_windows()
+    """전체 화면 또는 region=(left, top, w, h) 캡처(BGR). 보정용 스크린샷 1장에 쓴다.
+
+    macOS: region 은 픽셀 좌표. region 이 없으면 게임 창이 있으면 **게임 창**을, 없으면 주 화면 전체를
+    잡는다(보정 결과가 실시간 캡처와 같은 창 기준 좌표가 되도록). 검은 프레임이면 화면 기록 권한 오류.
+    """
+    _require_capture_platform()
+    if sys.platform == "darwin":
+        _require_mac_screen_recording()
+        _, grabber = _make_mac_grabber()
+        if region is None:
+            geo = _find_mac_game_window_geometry(LOL_WINDOW_TITLE)
+            if geo is None:
+                geo = _mac_main_display_geometry()
+        else:
+            geo = (region, mac_backing_scale())
+        (left, top, w, h), scale = geo
+        img = grabber(left, top, w, h, scale)
+        if img is None:
+            raise CaptureUnavailable("screen grab returned no frame")
+        if frame_looks_blank(img):
+            raise ScreenRecordingPermissionMissing("캡처 결과가 검은 화면")
+        return img
     _, grabber = _make_grabber(backend)
     if region is None:
         import ctypes
@@ -145,10 +244,257 @@ def grab_screen(region: tuple[int, int, int, int] | None = None, backend: str = 
     return img
 
 
-def _require_windows() -> None:
-    if sys.platform != "win32":
+def _require_capture_platform() -> None:
+    """화면 캡처 지원 플랫폼(Windows/macOS)이 아니면 CaptureUnavailable."""
+    if sys.platform not in SUPPORTED_CAPTURE_PLATFORMS:
         raise CaptureUnavailable(
-            f"screen capture is Windows-only (platform={sys.platform}); use ImageFileSource for tests")
+            f"screen capture supports Windows/macOS only (platform={sys.platform}); "
+            "use ImageFileSource for tests")
+
+
+def capture_support() -> tuple[bool, str]:
+    """(실시간 캡처 가능?, 사유 한 줄) — 앱 자기 점검용. 실제 캡처는 하지 않는다.
+
+    macOS 는 Quartz·mss import 와 화면 기록 권한(preflight)까지 본다.
+    """
+    if sys.platform == "win32":
+        return True, "Windows(dxcam/mss)"
+    if sys.platform != "darwin":
+        return False, f"화면 캡처는 Windows/macOS 전용(platform={sys.platform})"
+    try:
+        _quartz()
+    except CaptureUnavailable as e:
+        return False, str(e)
+    try:
+        import mss  # type: ignore  # noqa: F401
+    except Exception as e:  # noqa: BLE001
+        return False, f"mss 없음({type(e).__name__}) — `pip install mss`"
+    try:
+        _require_mac_screen_recording()
+    except ScreenRecordingPermissionMissing as e:
+        return False, str(e)
+    return True, "macOS(Quartz+mss)"
+
+
+def frame_looks_blank(img: np.ndarray, max_value: int = BLANK_FRAME_MAX) -> bool:
+    """모든 화소가 max_value 미만이면 True(권한 없음·창 가림 의심). 빈 배열도 True."""
+    return img is None or img.size == 0 or int(img.max()) < max_value
+
+
+# ── macOS(Quartz + mss) ─────────────────────────────────────
+@dataclass
+class MacWindow:
+    """Quartz 창 정보 한 건. 좌표는 **포인트(pt)**, 전역 화면 좌표(주 화면 왼쪽 위 원점)."""
+
+    owner: str
+    name: str
+    left: float
+    top: float
+    width: float
+    height: float
+    layer: int = 0
+    pid: int = 0
+    window_id: int = 0
+
+
+def _quartz():
+    """Quartz 모듈 지연 import(pyobjc-framework-Quartz). 없으면 CaptureUnavailable."""
+    try:
+        import Quartz  # type: ignore
+    except Exception as e:  # noqa: BLE001
+        raise CaptureUnavailable(
+            f"Quartz 없음({type(e).__name__}) — `pip install pyobjc-framework-Quartz`") from e
+    return Quartz
+
+
+def list_mac_windows(quartz=None) -> list[MacWindow]:
+    """화면에 보이는 창 목록(Quartz `CGWindowListCopyWindowInfo`) → MacWindow 리스트.
+
+    화면 기록 권한이 없으면 다른 앱 창의 ``kCGWindowName`` 이 빠진다(소유자 이름은 남는다) — 이름은 "" 로 둔다.
+    """
+    q = quartz or _quartz()
+    opts = q.kCGWindowListOptionOnScreenOnly | q.kCGWindowListExcludeDesktopElements
+    infos = q.CGWindowListCopyWindowInfo(opts, q.kCGNullWindowID) or []
+    out = []
+    for d in infos:
+        b = d.get("kCGWindowBounds") or {}
+        try:
+            out.append(MacWindow(
+                owner=str(d.get("kCGWindowOwnerName") or ""), name=str(d.get("kCGWindowName") or ""),
+                left=float(b.get("X", 0)), top=float(b.get("Y", 0)),
+                width=float(b.get("Width", 0)), height=float(b.get("Height", 0)),
+                layer=int(d.get("kCGWindowLayer", 0) or 0), pid=int(d.get("kCGWindowOwnerPID", 0) or 0),
+                window_id=int(d.get("kCGWindowNumber", 0) or 0)))
+        except (TypeError, ValueError):
+            continue
+    return out
+
+
+def _norm(s: str) -> str:
+    """비교용 정규화: 소문자 영숫자만."""
+    return "".join(ch for ch in s.lower() if ch.isalnum())
+
+
+def pick_mac_game_window(windows: Iterable[MacWindow], title: str = LOL_WINDOW_TITLE) -> MacWindow | None:
+    """창 목록에서 게임 창 하나를 고른다 [Hypothesis — mac 창 이름 미확인].
+
+    후보: 일반 창 레이어(0), 한 변 ≥ MAC_MIN_WINDOW_PT, 소유자/제목에 title 또는 "leagueoflegends" 포함,
+    소유자가 로비/런처(LeagueClient*, Riot Client)가 아님. 우선순위: 제목이 title 과 정확히 일치 →
+    제목에 title 포함 → 넓이 큰 것.
+    """
+    t = _norm(title or "")
+    best, best_key = None, None
+    for w in windows:
+        if w.layer != 0 or w.width < MAC_MIN_WINDOW_PT or w.height < MAC_MIN_WINDOW_PT:
+            continue
+        on, nn = _norm(w.owner), _norm(w.name)
+        if any(h in on for h in MAC_EXCLUDE_OWNER_HINTS):
+            continue
+        hit = (t and (t in nn or t in on)) or any(h in on or h in nn for h in MAC_GAME_HINTS)
+        if not hit:
+            continue
+        key = (bool(t) and nn == t, bool(t) and t in nn, w.width * w.height)
+        if best_key is None or key > best_key:
+            best, best_key = w, key
+    return best
+
+
+def points_to_pixels(rect: tuple[float, float, float, float], scale: float) -> tuple[int, int, int, int]:
+    """(left, top, w, h) 포인트 → 픽셀(반올림). Retina 면 scale=2.0."""
+    return tuple(int(round(v * scale)) for v in rect)  # type: ignore[return-value]
+
+
+def pixels_to_points(rect: tuple[float, float, float, float], scale: float) -> tuple[float, float, float, float]:
+    """(left, top, w, h) 픽셀 → 포인트(mss/Quartz 입력용). scale ≤ 0 이면 1 로 본다."""
+    s = scale if scale and scale > 0 else 1.0
+    return tuple(v / s for v in rect)  # type: ignore[return-value]
+
+
+def mac_backing_scale(quartz=None, rect_pt: tuple[float, float, float, float] | None = None) -> float:
+    """창(또는 주 화면)이 있는 디스플레이의 포인트→픽셀 배율. Retina 2.0, 일반 1.0.
+
+    1순위 Quartz 디스플레이 모드(`CGDisplayModeGetPixelWidth / CGDisplayModeGetWidth`), 2순위
+    AppKit `NSScreen.mainScreen().backingScaleFactor()`, 둘 다 실패하면 1.0.
+    [Hypothesis] "더 많은 공간" 같은 배율 해상도에서도 모드 픽셀/포인트 비가 mss 결과와 같다고 가정 —
+    실시간 캡처는 결과를 요청 픽셀 크기로 다시 맞추므로(`_make_mac_grabber`) 어긋나도 ROI 크기는 유지된다.
+    """
+    try:
+        q = quartz or _quartz()
+        display = q.CGMainDisplayID()
+        if rect_pt is not None and hasattr(q, "CGGetDisplaysWithRect"):
+            try:
+                err, ids, count = q.CGGetDisplaysWithRect(q.CGRectMake(*rect_pt), 1, None, None)
+                if not err and count and ids:
+                    display = ids[0]
+            except Exception:  # noqa: BLE001
+                pass
+        mode = q.CGDisplayCopyDisplayMode(display)
+        pw, w = q.CGDisplayModeGetPixelWidth(mode), q.CGDisplayModeGetWidth(mode)
+        if pw and w:
+            return float(pw) / float(w)
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        import AppKit  # type: ignore
+
+        return float(AppKit.NSScreen.mainScreen().backingScaleFactor())
+    except Exception:  # noqa: BLE001
+        return 1.0
+
+
+def mac_screen_recording_allowed(quartz=None, windows: list[MacWindow] | None = None) -> bool | None:
+    """화면 기록 권한 여부. True/False, 판단 불가면 None.
+
+    1순위 `CGPreflightScreenCaptureAccess()`(macOS 10.15+, 묻지 않고 확인만). 없으면 휴리스틱:
+    이 프로세스가 아닌 일반 창이 있는데 전부 제목이 비어 있으면 권한 없음으로 본다 [Hypothesis].
+    """
+    q = quartz or _quartz()
+    f = getattr(q, "CGPreflightScreenCaptureAccess", None)
+    if f is not None:
+        try:
+            return bool(f())
+        except Exception:  # noqa: BLE001
+            pass
+    wins = windows if windows is not None else list_mac_windows(q)
+    me = os.getpid()
+    others = [w for w in wins if w.pid != me and w.layer == 0]
+    if others and all(not w.name for w in others):
+        return False
+    return True if any(w.name for w in others) else None
+
+
+def _require_mac_screen_recording(quartz=None) -> None:
+    """권한이 확실히 없을 때만 ScreenRecordingPermissionMissing(판단 불가는 통과)."""
+    if mac_screen_recording_allowed(quartz) is False:
+        log.warning(SCREEN_RECORDING_HELP)
+        raise ScreenRecordingPermissionMissing()
+
+
+_LAST_MAC_LOG: list = [None]   # 같은 내용 로그를 프레임마다 반복하지 않기 위한 마지막 메시지
+
+
+def _log_once(level: int, msg: str, *args) -> None:
+    text = msg % args if args else msg
+    if _LAST_MAC_LOG[0] != text:
+        _LAST_MAC_LOG[0] = text
+        log.log(level, text)
+
+
+def _find_mac_game_window_geometry(title: str = LOL_WINDOW_TITLE, quartz=None):
+    """macOS 게임 창 → ((left, top, w, h) 픽셀, scale). 없으면 None. 찾은/못 찾은 결과를 로그로 남긴다."""
+    q = quartz or _quartz()
+    wins = list_mac_windows(q)
+    w = pick_mac_game_window(wins, title)
+    if w is None:
+        league = [f"{x.owner!r}/{x.name!r}" for x in wins if "league" in _norm(x.owner + x.name)
+                  or "riot" in _norm(x.owner)]
+        _log_once(logging.WARNING, "게임 창을 찾지 못했습니다(창 %d개 중 League/Riot 관련: %s)",
+                  len(wins), ", ".join(league) or "없음")
+        return None
+    rect_pt = (w.left, w.top, w.width, w.height)
+    scale = mac_backing_scale(q, rect_pt)
+    px = points_to_pixels(rect_pt, scale)
+    _log_once(logging.INFO, "게임 창: owner=%r name=%r %gx%gpt ×%g → %dx%dpx",
+              w.owner, w.name, w.width, w.height, scale, px[2], px[3])
+    return px, scale
+
+
+def _mac_main_display_geometry(quartz=None):
+    """주 화면 전체 → ((0, 0, w, h) 픽셀, scale)."""
+    q = quartz or _quartz()
+    b = q.CGDisplayBounds(q.CGMainDisplayID())
+    rect_pt = (float(b.origin.x), float(b.origin.y), float(b.size.width), float(b.size.height))
+    scale = mac_backing_scale(q, rect_pt)
+    return points_to_pixels(rect_pt, scale), scale
+
+
+def _make_mac_grabber():
+    """macOS mss 캡처 함수 → ("mss", grab(left, top, w, h, scale)->BGR|None).
+
+    입력은 **픽셀**. mss 에는 포인트로 넘기고(pixels_to_points), 돌아온 이미지가 요청 픽셀 크기와
+    다르면(배율 추정 오차) 그 크기로 다시 맞춘다 — 출력 프레임은 항상 (h, w) 픽셀이다.
+    """
+    try:
+        import mss  # type: ignore
+
+        sct = mss.mss()
+    except Exception as e:  # noqa: BLE001
+        raise CaptureUnavailable(f"mss 없음({type(e).__name__}: {e}) — `pip install mss`") from e
+
+    def g(left, top, w, h, scale=1.0):
+        lp, tp, wp, hp = pixels_to_points((left, top, w, h), scale)
+        mon = {"left": int(round(lp)), "top": int(round(tp)),
+               "width": max(1, int(round(wp))), "height": max(1, int(round(hp)))}
+        shot = np.asarray(sct.grab(mon))
+        if shot.size == 0:
+            return None
+        img = np.ascontiguousarray(shot[:, :, :3])  # BGRA → BGR
+        if img.shape[0] != h or img.shape[1] != w:
+            import cv2
+
+            img = cv2.resize(img, (int(w), int(h)), interpolation=cv2.INTER_AREA)
+        return img
+    return "mss", g
 
 
 def _make_grabber(backend: str):
@@ -182,8 +528,16 @@ def _make_grabber(backend: str):
 
 
 def find_game_window(title: str = LOL_WINDOW_TITLE) -> tuple[int, int, int, int] | None:
-    """게임 창 클라이언트 영역 (left, top, width, height) — 화면 좌표. 없으면 None (Windows 전용)."""
-    _require_windows()
+    """게임 창 (클라이언트) 영역 (left, top, width, height) — **픽셀** 화면 좌표. 없으면 None.
+
+    Windows: user32 FindWindowW(정확한 제목) + 클라이언트 영역(per-monitor DPI aware → 물리 픽셀).
+    macOS: Quartz 창 목록에서 관대하게 고른 창의 경계(포인트) × Retina 배율. 창 모드면 제목 표시줄이
+    포함된다 [Hypothesis] — 테두리 없는 창/전체 화면을 권한다(보정 스크린샷도 같은 영역이라 ROI 는 일관).
+    """
+    _require_capture_platform()
+    if sys.platform == "darwin":
+        geo = _find_mac_game_window_geometry(title)
+        return None if geo is None else geo[0]
     import ctypes
     from ctypes import wintypes
 
@@ -206,13 +560,78 @@ def find_game_window(title: str = LOL_WINDOW_TITLE) -> tuple[int, int, int, int]
 
 
 # ── game.cfg ─────────────────────────────────────────────
+def config_dirs(platform: str | None = None) -> list[Path]:
+    """플랫폼별 LoL Config 디렉터리 후보(존재 여부 무관, 우선순위 순).
+
+    Windows: C:\\Riot Games\\League of Legends\\{Config, Game\\Config}.
+    macOS [Hypothesis]: {/Applications, ~/Applications}/League of Legends.app/{Contents/LoL/Config,
+    Contents/LoL/Game/Config}. 그 외 플랫폼: 빈 리스트.
+    """
+    plat = platform or sys.platform
+    if plat == "win32":
+        return [Path(p) for p in WIN_CONFIG_DIRS]
+    if plat == "darwin":
+        return [Path(os.path.expanduser(app)) / sub for app in MAC_LOL_APP_DIRS for sub in MAC_CONFIG_SUBDIRS]
+    return []
+
+
+def game_cfg_candidates(platform: str | None = None) -> list[Path]:
+    """game.cfg 경로 후보. Windows 는 기존 `GAME_CFG_CANDIDATES` 그대로."""
+    plat = platform or sys.platform
+    if plat == "win32":
+        return [Path(p) for p in GAME_CFG_CANDIDATES]
+    return [d / "game.cfg" for d in config_dirs(plat)]
+
+
+def persisted_settings_candidates(platform: str | None = None) -> list[Path]:
+    """PersistedSettings.json 경로 후보(game.cfg 와 같은 디렉터리)."""
+    return [d / "PersistedSettings.json" for d in config_dirs(platform)]
+
+
 def read_game_cfg(path: str | Path | None = None) -> dict[str, dict[str, str]]:
-    """game.cfg(INI 형식) → {section: {key: value}}. path 없으면 기본 설치 경로 탐색, 못 찾으면 {}."""
-    paths = [Path(path)] if path else [Path(p) for p in GAME_CFG_CANDIDATES]
-    for p in paths:
+    """game.cfg(INI 형식) → {section: {key: value}}. 못 찾으면 {}.
+
+    path 가 없으면 현재 플랫폼의 game.cfg 후보를 보고, 없으면 같은 폴더의 PersistedSettings.json 에서
+    Game.cfg 부분을 읽는다(`parse_persisted_settings`). path 가 .json 이면 PersistedSettings 로 읽는다.
+    """
+    if path:
+        p = Path(path)
+        if not p.is_file():
+            return {}
+        text = p.read_text(encoding="utf-8", errors="replace")
+        return parse_persisted_settings(text) if p.suffix.lower() == ".json" else parse_game_cfg(text)
+    for p in game_cfg_candidates():
         if p.is_file():
             return parse_game_cfg(p.read_text(encoding="utf-8", errors="replace"))
+    for p in persisted_settings_candidates():
+        if p.is_file():
+            out = parse_persisted_settings(p.read_text(encoding="utf-8", errors="replace"))
+            if out:
+                return out
     return {}
+
+
+def parse_persisted_settings(text: str) -> dict[str, dict[str, str]]:
+    """PersistedSettings.json → game.cfg 와 같은 {section: {key: value}} (Game.cfg 파일 부분만).
+
+    [Hypothesis] 형식: {"files": [{"name": "Game.cfg", "sections": [{"name": "HUD", "settings":
+    [{"name": "MinimapScale", "value": "1.0"}]}]}]} — 공개 커뮤니티 자료 기준, 실제 파일로 미검증.
+    읽을 수 없으면 {}.
+    """
+    try:
+        data = json.loads(text)
+    except ValueError:
+        return {}
+    out: dict[str, dict[str, str]] = {}
+    for f in (data.get("files") or []) if isinstance(data, dict) else []:
+        if str(f.get("name", "")).lower() != "game.cfg":
+            continue
+        for sec in f.get("sections") or []:
+            d = out.setdefault(str(sec.get("name", "")), {})
+            for st in sec.get("settings") or []:
+                if "name" in st:
+                    d[str(st["name"])] = str(st.get("value", ""))
+    return out
 
 
 def parse_game_cfg(text: str) -> dict[str, dict[str, str]]:
@@ -385,3 +804,34 @@ def resolve_minimap_rect(width: int, height: int, *, screenshot: np.ndarray | No
             return r
     s = minimap_settings(cfg if cfg is not None else read_game_cfg())
     return estimate_minimap_rect(width, height, s["scale"], s["flip"])
+
+
+# ── 진단 CLI ─────────────────────────────────────────────
+def probe_lines() -> list[str]:
+    """첫 실행 점검용 진단 줄: 캡처 지원·창 목록·배율·권한·game.cfg 위치. 캡처는 하지 않는다."""
+    ok, why = capture_support()
+    lines = [f"플랫폼 {sys.platform}: 캡처 {'가능' if ok else '불가'} — {why}"]
+    if sys.platform == "darwin":
+        try:
+            q = _quartz()
+            wins = list_mac_windows(q)
+            lines.append(f"화면 기록 권한: {mac_screen_recording_allowed(q, wins)} (None = 판단 불가)")
+            lines.append(f"주 화면 배율: {mac_backing_scale(q)}")
+            for w in wins:
+                if w.layer == 0:
+                    lines.append(f"  창 owner={w.owner!r} name={w.name!r} {w.width:g}x{w.height:g}pt @({w.left:g},{w.top:g})")
+            g = pick_mac_game_window(wins)
+            lines.append("게임 창: " + (f"owner={g.owner!r} name={g.name!r}" if g else "못 찾음(게임 실행 중인지 확인)"))
+        except CaptureUnavailable as e:
+            lines.append(f"Quartz 점검 불가: {e}")
+    found = [p for p in game_cfg_candidates() + persisted_settings_candidates() if p.is_file()]
+    lines.append("설정 파일: " + (", ".join(map(str, found)) if found else
+                             "못 찾음(후보: " + ", ".join(map(str, game_cfg_candidates())) + ")"))
+    if found:
+        lines.append(f"미니맵 설정: {minimap_settings(read_game_cfg())}")
+    return lines
+
+
+if __name__ == "__main__":
+    for _line in probe_lines():
+        print(_line)

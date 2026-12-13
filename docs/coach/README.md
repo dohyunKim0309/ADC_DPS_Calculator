@@ -37,8 +37,82 @@
    - 핫키: `keyboard` (게임 위에서 동작하려면 관리자 권한 터미널이 필요할 수 있습니다)
    - 한국어 음성 입력: `faster-whisper`, `sounddevice`
    - 미니맵 캡처: `dxcam` 또는 `mss`
+   - macOS는 아래 §2-1을 보세요.
 4. LLM 코치를 쓰려면 `ant auth login`으로 로그인하거나 환경 변수 `ANTHROPIC_API_KEY`를 설정합니다.
    자격 증명이 없어도 코치는 실행되고, 시작 점검에 "LLM 코치: OFF"가 표시됩니다.
+
+## 2-1. 설치와 실행(macOS)
+
+macOS용 League of Legends도 같은 Live Client Data API(`https://127.0.0.1:2999`)를 제공하므로 상태 폴링, 아이템 추천,
+타이머, 규칙, LLM 코치는 Windows와 똑같이 동작합니다. 플랫폼마다 다른 부분은 음성 출력(macOS 내장 `say`),
+핫키(`pynput`), 미니맵 캡처(Quartz + `mss`)뿐입니다.
+
+1. Python 3.10 이상이 필요합니다. 터미널에서 `python3 --version`을 확인하세요. Xcode 명령행 도구에 딸린
+   `/usr/bin/python3`는 3.9라서 쓸 수 없으므로, python.org 설치 파일이나 Homebrew(`brew install python@3.12`)로
+   새 Python을 설치합니다.
+2. 저장소 루트에서 가상 환경을 만들고 의존성을 설치합니다.
+   ```bash
+   python3 -m venv .venv
+   .venv/bin/python -m pip install -r requirements.txt -r requirements-coach.txt
+   ```
+3. 선택 기능이 필요하면 다음 패키지를 추가로 설치합니다. `requirements-coach.txt`의 해당 줄 주석을 풀어도 됩니다
+   (macOS 전용 줄에는 `sys_platform == "darwin"` 표시가 붙어 있어서 Windows에서는 설치되지 않습니다).
+   ```bash
+   .venv/bin/python -m pip install pynput                       # 핫키
+   .venv/bin/python -m pip install mss pyobjc-framework-Quartz  # 미니맵 캡처
+   .venv/bin/python -m pip install faster-whisper sounddevice   # 한국어 음성 질문(STT)
+   ```
+   음성 출력은 macOS에 들어 있는 `say` 명령을 쓰므로 따로 설치할 패키지가 없습니다.
+4. 한국어 목소리가 있는지 확인합니다.
+   ```bash
+   say -v '?' | grep ko
+   say -v Yuna "용 1분 전입니다"
+   ```
+   목록에 `ko_KR` 목소리가 없으면 시스템 설정 → 손쉬운 사용 → 읽기 및 말하기 → 시스템 음성에서 한국어 목소리(예: Yuna)를
+   내려받습니다(메뉴 이름은 macOS 버전에 따라 조금 다를 수 있습니다 [미확인]). 코치는 `Yuna`를 먼저 찾고, 없으면 처음
+   보이는 한국어 목소리를, 그것도 없으면 기본 목소리를 씁니다. 다른 목소리나 속도는 설정의 `voice.tts_voice`,
+   `voice.tts_rate`로 바꿉니다.
+5. 게임을 시작한 뒤(로딩 화면 이후) 실행합니다. 처음에는 녹화를 켜 두기를 권합니다.
+   ```bash
+   .venv/bin/python -m coach --live --record games/g1.jsonl.gz
+   ```
+   나머지 옵션은 아래 §3 표와 같습니다. 경로 구분자만 `/`로 쓰면 됩니다.
+
+### macOS 권한
+
+macOS는 기능마다 권한을 따로 묻습니다. 권한은 **코치를 실행한 앱**에 줍니다. 터미널에서 실행했다면 "터미널"(또는
+iTerm), PyCharm에서 실행했다면 "PyCharm"을 켭니다. 권한을 바꾼 뒤에는 그 앱을 완전히 종료했다가 다시 실행해야
+적용됩니다. 시작 시 자기 점검에 권한이 없어서 꺼진 기능과 그 이유가 한국어로 표시됩니다.
+
+| 기능 | 시스템 설정 → 개인정보 보호 및 보안 → | 없을 때 |
+|---|---|---|
+| 핫키(`pynput`) | 손쉬운 사용, 그리고 입력 모니터링 | 자기 점검에 "손쉬운 사용 권한 없음"이 뜨고 핫키만 꺼짐(콘솔 입력은 동작) |
+| 미니맵 캡처 | 화면 기록 | 자기 점검에 "화면 기록 권한이 없어…"가 뜨고 미니맵만 꺼짐 |
+| 음성 질문(STT) | 마이크 | 처음 녹음할 때 macOS가 묻습니다. 거절했다면 마이크 항목에서 켭니다 |
+
+음성 출력(`say`)에는 권한이 필요 없습니다.
+
+### macOS 참고 사항
+
+- **기본 핫키는 `ctrl+shift+space`입니다.** macOS에서는 ⌃Space와 ⌃⌥Space가 입력 소스(한/영) 전환 기본 단축키라서,
+  Windows 기본값인 `ctrl+alt+space`를 그대로 쓰면 한/영이 바뀌어 버립니다. 설정 `voice.hotkey`의 기본값 `"auto"`가
+  플랫폼에 맞는 값을 고릅니다. 직접 정할 때는 `"ctrl+alt+v"`, `"cmd+shift+k"`처럼 씁니다(`alt`는 ⌥, `cmd`는 ⌘).
+- **게임은 창 모드나 테두리 없는 창 모드를 권합니다.** 미니맵 캡처는 게임 창의 위치를 찾아서 그 안을 잘라내는데,
+  macOS 전체 화면은 별도의 Space로 넘어가서 창 정보와 캡처가 어긋날 수 있습니다 [미확인]. 창 모드에서는 제목 표시줄이
+  캡처 영역에 포함되므로, 미니맵 위치 보정은 실제로 쓸 창 모드에서 하세요.
+- **Retina 화면**: 창 위치는 포인트 단위, 캡처 이미지는 픽셀 단위라서 코치가 배율(보통 2배)을 곱해 맞춥니다. 미니맵
+  보정 결과(`minimap_calibration.json`)는 픽셀 기준 창 크기(예: `2560x1440`)로 저장됩니다.
+- **첫 실행 진단**: 게임을 켠 상태에서 아래 명령을 실행하면 화면 기록 권한, 화면 배율, 보이는 창 목록, 코치가 고른
+  게임 창, `game.cfg` 위치를 출력합니다. 미니맵 기능이 이상하면 이 출력을 공유해 주세요.
+  ```bash
+  .venv/bin/python -m coach.vision.capture
+  ```
+- **게임 설정 파일**: `/Applications/League of Legends.app/Contents/LoL/Config/game.cfg`와 같은 폴더의
+  `PersistedSettings.json`을 찾습니다(`~/Applications` 설치도 찾습니다). 이 경로는 실제 Mac에서 확인하지 못했습니다 [미확인].
+- **안티치트**: Riot Vanguard는 Windows 전용이라 macOS에는 설치되지 않는 것으로 알려져 있습니다 [미확인]. 코치는 어느
+  플랫폼에서든 메모리를 읽거나 입력을 자동화하지 않습니다. 위의 정책 위험 안내는 macOS에서도 똑같이 적용됩니다.
+- 추천 계산 프로세스는 macOS에서도 같은 방식(별도 프로세스, 낮은 우선순위)으로 돌아갑니다. `faster-whisper`는 Apple
+  Silicon에서 CPU로 돌며, 첫 실행 때 모델(약 0.5GB)을 내려받습니다.
 
 ## 3. 실행
 
@@ -64,7 +138,8 @@
 
 ## 4. 게임 중 입력
 
-콘솔에 입력하거나, 음성 입력을 켰다면 핫키(`ctrl+alt+space`)를 누른 채 말합니다.
+콘솔에 입력하거나, 음성 입력을 켰다면 핫키(Windows `ctrl+alt+space`, macOS `ctrl+shift+space`)를 누른 채 말합니다.
+음성 입력을 켜지 않았다면 핫키를 누를 때 지금 살 것 브리핑(`/shop`)이 나옵니다.
 
 | 입력 | 동작 |
 |---|---|

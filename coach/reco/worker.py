@@ -1,6 +1,6 @@
 """추천 백그라운드 생산자 — DESIGN §2(비동기 생산자) / §4(선계산, 상점 열 때는 조회만).
 
-- 별도 **프로세스**(multiprocessing spawn 컨텍스트 — Windows 기본과 같은 방식이라 리눅스
+- 별도 **프로세스**(multiprocessing spawn 컨텍스트 — Windows·macOS 기본과 같은 방식이라 리눅스
   테스트에서도 같은 경로를 탄다), 시작 시 우선순위를 낮춘다(Windows BELOW_NORMAL, POSIX nice+10).
 - 재계산 조건: `state_digest` 가 바뀔 때만 — 골드 100 단위 버킷, 내 아이템, 내 레벨, 적 아이템.
   같은 digest 가 다시 오면 아무 것도 안 한다. 계산 중 새 요청이 쌓이면 **가장 최근 것만** 계산.
