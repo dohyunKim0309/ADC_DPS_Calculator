@@ -219,25 +219,108 @@ def test_push_to_talk_keyboard_ptt_value(monkeypatch):
     assert inp.PushToTalk("", on_text=lambda t: None, ptt="mouse4").mouse_button == 4
 
 
-def test_stt_mps_falls_back_to_cpu(monkeypatch):
-    """voice.stt_device=mps(CTranslate2 실험 백엔드)가 안 올라가면 같은 모델을 CPU 로 올린다."""
-    import faster_whisper
-    from coach.io import input as inp
-    made = []
+class _Seg:
+    def __init__(self, text):
+        self.text = text
 
-    class FakeModel:
+
+def fake_whisper(fail_load_on=(), fail_run_on=(), text="케틀 노플"):
+    """faster_whisper 가짜 모듈(선택 의존성 없이 돈다). 만든 모델·받아쓰기 호출을 기록한다.
+
+    fail_load_on : 이 장치로 모델을 만들면 예외. fail_run_on : 이 장치 모델은 받아쓰기(세그먼트 순회) 중 예외 —
+    faster-whisper 는 세그먼트가 지연 생성기라 오류가 순회 중에 난다.
+    """
+    fw = types.ModuleType("faster_whisper")
+    fw.made, fw.runs = [], []
+
+    class WhisperModel:
         def __init__(self, size, device="auto", compute_type="int8"):
-            if device == "mps":
-                raise RuntimeError("mps unsupported")
-            made.append((size, device, compute_type))
+            if device in fail_load_on:
+                raise RuntimeError(f"{device} unsupported")
+            self.device = device
+            fw.made.append((size, device, compute_type))
 
-    monkeypatch.setattr(faster_whisper, "WhisperModel", FakeModel)
-    stt = inp.STT(model_size="medium", device="mps")
+        def transcribe(self, audio, **kw):
+            fw.runs.append(self.device)
+
+            def gen():
+                if self.device in fail_run_on:
+                    raise RuntimeError(f"{self.device} kernel error")
+                yield _Seg(text)
+            return gen(), None
+
+    fw.WhisperModel = WhisperModel
+    return fw
+
+
+def test_stt_mps_falls_back_to_cpu(monkeypatch):
+    """voice.stt_device=mps(CTranslate2 실험 백엔드)가 안 올라가면 같은 모델을 CPU(int8)로 올리고 한 번 알린다."""
+    from coach.io import input as inp
+    fw = fake_whisper(fail_load_on=("mps",))
+    monkeypatch.setitem(sys.modules, "faster_whisper", fw)
+    notes = []
+    stt = inp.STT(model_size="medium", device="mps", compute_type="float16", on_device_fallback=notes.append)
     stt._ensure()
-    assert made == [("medium", "cpu", "int8")] and stt.device_used == "cpu" and "mps" in stt.fallback_reason
+    assert fw.made == [("medium", "cpu", "int8")] and stt.device_used == "cpu"
+    assert "mps" in stt.fallback_reason and len(notes) == 1 and "mps" in notes[0]
     ok = inp.STT(model_size="small", device="cpu")
     ok._ensure()
     assert ok.device_used == "cpu" and ok.fallback_reason == ""
+
+
+def test_stt_mps_runtime_failure_retries_on_cpu(monkeypatch):
+    """로드는 됐는데 받아쓰기 중 mps 가 실패하면: CPU 로 다시 올려 그 말을 다시 받아쓰고, 한 번만 알린다."""
+    from coach.io import input as inp
+    fw = fake_whisper(fail_run_on=("mps",))
+    monkeypatch.setitem(sys.modules, "faster_whisper", fw)
+    notes = []
+    stt = inp.STT(model_size="medium", device="mps", on_device_fallback=notes.append)
+    audio = np.zeros(16000, dtype="float32")
+    assert stt.transcribe(audio) == "케틀 노플"                  # 이번 말도 잃지 않는다
+    assert fw.made == [("medium", "mps", "int8"), ("medium", "cpu", "int8")]
+    assert fw.runs == ["mps", "cpu"] and stt.device_used == "cpu"
+    assert len(notes) == 1 and "mps" in notes[0]
+    assert stt.transcribe(audio, initial_prompt="힌트") == "케틀 노플"
+    assert fw.runs[-1] == "cpu" and len(notes) == 1             # 두 번째부터는 CPU, 알림 없음
+    # CPU 에서 난 오류는 대체 없이 그대로 올린다(기존 동작)
+    fw2 = fake_whisper(fail_run_on=("cpu",))
+    monkeypatch.setitem(sys.modules, "faster_whisper", fw2)
+    with pytest.raises(RuntimeError):
+        inp.STT(model_size="small", device="cpu").transcribe(audio)
+
+
+def test_push_to_talk_device_fallback_logs_and_notifies(quartz, monkeypatch):
+    """PushToTalk: mps 실패 → 로그 한 줄 + on_device_fallback(앱이 말로 알림) 한 번, 음성 입력은 계속 된다."""
+    from coach.io import input as inp
+    q = quartz()
+    fw = fake_whisper(fail_run_on=("mps",))
+    monkeypatch.setitem(sys.modules, "faster_whisper", fw)
+    monkeypatch.setattr(inp, "_Recorder", FakeRecorder)
+    monkeypatch.setattr(inp.STT, "available", staticmethod(lambda: (True, "fake")))
+    spoken, logs, texts = [], [], []
+    got = threading.Event()
+    noted = threading.Event()
+
+    def on_fb(why):
+        spoken.append(why)
+        noted.set()
+
+    def on_text(t):
+        texts.append(t)
+        got.set()
+
+    ptt = inp.PushToTalk("", on_text=on_text, ptt="mouse4", use_stt=True, model_size="medium", stt_device="mps",
+                         on_device_fallback=on_fb, log=logs.append)
+    assert ptt.start()[0]
+    assert noted.wait(2.0)                                     # 미리 올리기(warmup) 에서 mps 실패 → CPU
+    ev = FakeEvent(4)
+    q.callback(None, DOWN, ev, None)
+    q.callback(None, UP, ev, None)
+    assert got.wait(2.0) and texts == ["케틀 노플"]
+    assert len(spoken) == 1 and "mps" in spoken[0]
+    assert len([m for m in logs if "CPU" in m]) == 1
+    assert not any("STT 실패" in m for m in logs)
+    ptt.stop()
 
 
 def test_push_to_talk_passes_model_and_device(quartz, monkeypatch):

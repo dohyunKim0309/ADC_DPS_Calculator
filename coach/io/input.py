@@ -224,16 +224,24 @@ class STT:
     """faster-whisper 한국어 받아쓰기(+ sounddevice 녹음). 둘 중 하나라도 없으면 사용 불가.
 
     device : "auto"(CTranslate2 기본 — 맥은 CPU) | "cpu" | "mps"(Apple GPU, CTranslate2 4.9 실험 백엔드).
-        "mps" 로드가 실패하면 같은 모델을 CPU 로 올리고 ``fallback_reason`` 에 이유를 남긴다.
         측정(stt_bench 2026-12-14, M4 Max, 게임 없이): medium int8 문장당 CPU 2.7초 / MPS 0.4초.
+    on_device_fallback : mps 를 버리고 CPU 로 바꿀 때 **한 번** 부르는 콜백(이유 문자열). 앱이 로그·짧은 발화로 알린다.
+
+    mps 대체 규칙: 로드가 실패하거나, 로드는 됐는데 받아쓰기(또는 미리 올리기) 중 실패하면 같은 모델 크기를
+    CPU·int8 로 다시 올리고 그 말을 CPU 로 다시 받아쓴다(말을 잃지 않음). 이후로는 계속 CPU.
+    [Hypothesis] mps 실패는 일시적이지 않다고 보고 되돌아가지 않는다(실험 백엔드 — 커널 미지원·메모리 부족 등).
+    cpu/auto 에서 난 오류는 예전처럼 그대로 올린다.
     """
 
     SAMPLE_RATE = 16000
+    CPU_FALLBACK_COMPUTE = "int8"            # CPU 는 float16 미지원 — 대체는 항상 int8
 
-    def __init__(self, model_size: str = "small", device: str = "auto", compute_type: str = "int8"):
+    def __init__(self, model_size: str = "small", device: str = "auto", compute_type: str = "int8",
+                 on_device_fallback: Optional[Callable[[str], None]] = None):
         self.model_size = model_size
         self.device = device
         self.compute_type = compute_type
+        self.on_device_fallback = on_device_fallback
         self.device_used = ""                # 실제로 올린 장치(로드 뒤)
         self.fallback_reason = ""            # mps → cpu 로 바꿨으면 그 이유
         self._model = None
@@ -252,8 +260,19 @@ class STT:
             return False, "sounddevice 없음 — `pip install sounddevice`"
         return True, "faster-whisper"
 
+    def _notify_fallback(self) -> None:
+        """대체 알림 콜백(실패해도 받아쓰기는 계속)."""
+        cb = self.on_device_fallback
+        if cb is None:
+            return
+        try:
+            cb(self.fallback_reason)
+        except Exception:
+            pass
+
     def _ensure(self):
-        """모델 로드(한 번만, 스레드 안전)."""
+        """모델 로드(한 번만, 스레드 안전). mps 로드 실패면 CPU 로 대체하고 알린다."""
+        fell_back = False
         with self._load_lock:
             if self._model is None:
                 from faster_whisper import WhisperModel
@@ -264,28 +283,58 @@ class STT:
                     if self.device != "mps":
                         raise
                     self.fallback_reason = f"mps 로드 실패({type(e).__name__}: {e}) — CPU 로 대체"
-                    self._model = WhisperModel(self.model_size, device="cpu", compute_type=self.compute_type)
+                    self._model = WhisperModel(self.model_size, device="cpu", compute_type=self.CPU_FALLBACK_COMPUTE)
                     self.device_used = "cpu"
-        return self._model
+                    fell_back = True
+            model = self._model
+        if fell_back:
+            self._notify_fallback()
+        return model
+
+    def _fallback_to_cpu(self, failed_model, err: Exception):
+        """받아쓰기 중 mps 실패 → CPU 모델로 교체(동시에 여러 번 실패해도 교체·알림은 한 번). CPU 모델 반환."""
+        fell_back = False
+        with self._load_lock:
+            if self._model is failed_model and self.device_used == "mps":
+                from faster_whisper import WhisperModel
+                self.fallback_reason = f"mps 받아쓰기 실패({type(err).__name__}: {err}) — CPU 로 대체"
+                self._model = WhisperModel(self.model_size, device="cpu", compute_type=self.CPU_FALLBACK_COMPUTE)
+                self.device_used = "cpu"
+                fell_back = True
+            model = self._model
+        if fell_back:
+            self._notify_fallback()
+        return model
+
+    @staticmethod
+    def _run(model, audio, **opts) -> str:
+        """한 번 받아쓰기(세그먼트 생성기까지 다 돌려야 오류가 드러난다)."""
+        segments, _ = model.transcribe(audio, language="ko", beam_size=1, **opts)
+        return " ".join(seg.text.strip() for seg in segments).strip()
+
+    def _run_with_fallback(self, audio, **opts) -> str:
+        """받아쓰기. mps 에서 실패하면 CPU 로 바꿔 같은 말을 다시 받아쓴다."""
+        model = self._ensure()
+        try:
+            return self._run(model, audio, **opts)
+        except Exception as e:
+            if self.device_used != "mps":
+                raise
+            return self._run(self._fallback_to_cpu(model, e), audio, **opts)
 
     def warmup(self) -> None:
         """모델을 미리 올린다(첫 누름 지연 방지 — 처음엔 모델 다운로드까지). 0.5초 무음을 한 번 받아쓴다."""
         import numpy as np
-        model = self._ensure()
-        segments, _ = model.transcribe(np.zeros(self.SAMPLE_RATE // 2, dtype="float32"), language="ko",
-                                       vad_filter=False, beam_size=1, without_timestamps=True)
-        for _ in segments:
-            pass
+        self._run_with_fallback(np.zeros(self.SAMPLE_RATE // 2, dtype="float32"), vad_filter=False,
+                                without_timestamps=True)
 
     def transcribe(self, audio, initial_prompt: Optional[str] = None) -> str:
         """float32 모노 16kHz numpy 배열 → 한국어 텍스트.
 
         initial_prompt : whisper 힌트(그 판 챔피언 이름·명령 어휘, ``voice_text.hint_prompt``). None 이면 없음.
         """
-        model = self._ensure()
         kw = {"initial_prompt": initial_prompt} if initial_prompt else {}
-        segments, _ = model.transcribe(audio, language="ko", vad_filter=True, beam_size=1, **kw)
-        return " ".join(seg.text.strip() for seg in segments).strip()
+        return self._run_with_fallback(audio, vad_filter=True, **kw)
 
 
 class _Recorder:
@@ -334,6 +383,8 @@ class PushToTalk:
     enabled_fn : 마우스 버튼 푸시투토크를 켤지(게임 중 + 롤이 맨 앞, 스펙 §6.7). 핫키에는 적용하지 않는다.
     model_size : STT 를 새로 만들 때의 faster-whisper 모델 크기(설정 voice.stt_model).
     stt_device : STT 를 새로 만들 때의 장치("auto"|"cpu"|"mps", ``STT`` 참조).
+    on_device_fallback : STT 가 mps 를 버리고 CPU 로 바꿀 때 한 번 부를 콜백(이유). 앱이 짧은 발화
+        ("음성 인식을 CPU 로 바꿨어요")로 잇는다. 로그 한 줄은 이 클래스가 남긴다.
     """
 
     def __init__(self, hotkey: str, on_text: Callable[[str], None], *,
@@ -343,7 +394,7 @@ class PushToTalk:
                  log: Callable[[str], None] = lambda m: print(m, flush=True),
                  ptt: str = "", hint_fn: Optional[Callable[[], str]] = None,
                  enabled_fn: Optional[Callable[[], bool]] = None, model_size: str = "small",
-                 stt_device: str = "auto"):
+                 stt_device: str = "auto", on_device_fallback: Optional[Callable[[str], None]] = None):
         from coach.io.ptt_mouse import mouse_button_from_spec
         self.hotkey = resolve_hotkey(hotkey)
         self.ptt = str(ptt or "").strip()
@@ -361,6 +412,7 @@ class PushToTalk:
         self.enabled_fn = enabled_fn
         self.model_size = model_size
         self.stt_device = stt_device
+        self.on_device_fallback = on_device_fallback
         self._rec = None
         self._handles: list = []
         self._recording = False
@@ -397,10 +449,22 @@ class PushToTalk:
             return False
         stt_ok, stt_why = STT.available()
         if stt_ok and self.stt is None:
-            self.stt = STT(model_size=self.model_size, device=self.stt_device)
+            self.stt = STT(model_size=self.model_size, device=self.stt_device,
+                           on_device_fallback=self._device_fallback)
+        elif stt_ok and getattr(self.stt, "on_device_fallback", False) is None:
+            self.stt.on_device_fallback = self._device_fallback
         if not stt_ok:
             self.log(f"[input] STT 꺼짐: {stt_why}")
         return stt_ok
+
+    def _device_fallback(self, why: str) -> None:
+        """STT 가 mps → CPU 로 바꿨을 때(한 번): 로그 한 줄 + 앱 콜백."""
+        self.log(f"[input] STT {why} — 받아쓰기가 느려질 수 있음(CPU 면 small 권장)")
+        if self.on_device_fallback is not None:
+            try:
+                self.on_device_fallback(why)
+            except Exception as e:
+                self.log(f"[input] STT 대체 알림 실패: {type(e).__name__}: {e}")
 
     def _warmup_async(self) -> None:
         """첫 누름 전에 STT 모델을 백그라운드에서 올린다(실패는 로그만)."""
@@ -413,10 +477,6 @@ class PushToTalk:
                 fn()
             except Exception as e:
                 self.log(f"[input] STT 준비 실패: {type(e).__name__}: {e}")
-                return
-            why = getattr(self.stt, "fallback_reason", "")
-            if why:
-                self.log(f"[input] STT {why} — 받아쓰기가 느려질 수 있음(small 권장)")
 
         threading.Thread(target=run, name="coach-stt-warmup", daemon=True).start()
 
