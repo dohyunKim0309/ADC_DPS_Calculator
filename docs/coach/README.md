@@ -47,6 +47,11 @@ macOS용 League of Legends도 같은 Live Client Data API(`https://127.0.0.1:299
 타이머, 규칙, LLM 코치는 Windows와 똑같이 동작합니다. 플랫폼마다 다른 부분은 음성 출력(macOS 내장 `say`),
 핫키(`pynput`), 미니맵 캡처(Quartz + `mss`)뿐입니다.
 
+0. 이미 저장소를 받아 두었다면 먼저 최신 `main`으로 업데이트합니다.
+   ```bash
+   git checkout main
+   git pull origin main
+   ```
 1. Python 3.10 이상이 필요합니다. 터미널에서 `python3 --version`을 확인하세요. Xcode 명령행 도구에 딸린
    `/usr/bin/python3`는 3.9라서 쓸 수 없으므로, python.org 설치 파일이나 Homebrew(`brew install python@3.12`)로
    새 Python을 설치합니다.
@@ -72,7 +77,15 @@ macOS용 League of Legends도 같은 Live Client Data API(`https://127.0.0.1:299
    내려받습니다(메뉴 이름은 macOS 버전에 따라 조금 다를 수 있습니다 [미확인]). 코치는 `Yuna`를 먼저 찾고, 없으면 처음
    보이는 한국어 목소리를, 그것도 없으면 기본 목소리를 씁니다. 다른 목소리나 속도는 설정의 `voice.tts_voice`,
    `voice.tts_rate`로 바꿉니다.
-5. 게임을 시작한 뒤(로딩 화면 이후) 실행합니다. 처음에는 녹화를 켜 두기를 권합니다.
+5. 게임 없이 먼저 동작을 확인합니다. 합성 풀게임 리플레이(카이사 0:30~24:00, 각본)를 대기 없이 재생해서
+   알림이 `say` 목소리로 나오는지 봅니다.
+   ```bash
+   .venv/bin/python -m coach --replay tests/coach/fixtures/app/full_game_kaisa.jsonl.gz --speed 0 --no-llm
+   ```
+   소리 없이 글로만 보려면 `--text-only`를 붙입니다.
+6. LLM 코치를 쓰려면 `ant auth login`으로 로그인하거나 `export ANTHROPIC_API_KEY=...`를 설정합니다. 자격 증명이
+   없으면 LLM 기능만 꺼진 채로 실행됩니다.
+7. 게임을 시작한 뒤(로딩 화면 이후) 실행합니다. 처음에는 녹화를 켜 두기를 권합니다.
    ```bash
    .venv/bin/python -m coach --live --record games/g1.jsonl.gz
    ```
@@ -212,16 +225,22 @@ iTerm), PyCharm에서 실행했다면 "PyCharm"을 켭니다. 권한을 바꾼 �
 - 교전 판정은 체력 급감과 킬 이벤트에 기반한 휴리스틱입니다.
 - LLM 경로는 이 개발 환경에 자격 증명이 없어 실제 API로 호출해 보지 못했습니다(SDK 요청 형식은 오프라인으로 검증).
 
-## 9. 사용자 확인이 필요한 사항
+## 9. 첫 실게임에서 확인할 것
 
-이번 구현 중에 발견했지만, 저장소 규칙상 승인 없이 바꾸지 않은 것들입니다.
+16.24 수치 반영, 징크스 W 계수, 패치 표기는 2026-12-13에 반영을 마쳤습니다(`docs/coach/patch_diff*.md`).
+지금 남은 것은 **실제 게임에서만 확인할 수 있는 가정**들입니다. 첫 판을 녹화하면서 아래 자료를 모아 주세요.
 
-1. **`adc_sim` 수치가 현재 패치(16.24.1)와 다릅니다.** 아이템: 핏빛 저주 가격 2500→2900 등 가격 2건,
-   주요 스탯 11건. 챔피언: 애쉬·유나라·징크스·베인의 성장 수치. 전체 목록은
-   `python -m coach.data.item_map`으로 볼 수 있습니다. 시뮬 수치를 갱신할지 결정이 필요합니다.
-2. **징크스 W 계수**: CDragon 데이터상 `ADRatio`(총 공격력)로 보이는데, `adc_sim`은 추가 공격력 1.4로
-   모델링되어 있습니다 [Hypothesis].
-3. `adc_sim/data/items_data.py`에 패치 표기(예: `PATCH = "26.24"`)를 두면 코치가 패치 불일치를 정확히 경고합니다.
+| 확인할 것 | 자료 | 틀렸을 때 고칠 곳 |
+|---|---|---|
+| 적이 안개 속에 있을 때도 API의 적 아이템이 갱신되는가 [미확인] | 녹화 `games/g1.jsonl.gz` | `coach/reco/targets.py`(오래된 아이템 처리) |
+| 2026 시즌 대포 웨이브 주기·라인 도착 시간 [미확인] | 녹화 + 실제로 본 대포 웨이브 시각 | `coach/config/timings.yaml` |
+| macOS 게임 창 이름, `game.cfg` 위치, 권한 동작, Retina 배율 [Hypothesis] | `python -m coach.vision.capture` 출력 | `coach/vision/capture.py` |
+| 미니맵 테두리 색·아이콘 크기 [Experimental] | 게임 중 스크린샷 몇 장 | `coach/vision/config.py` |
+| 교전 판정·알림 빈도(대포 웨이브 알림이 잦은지 등) | 플레이 소감 | `coach/config/rules.yaml`, `coach/app.py`의 `FightDetector` |
+| LLM 응답 지연(질문 2초, 브리핑 5초 목표) | 실제 사용 | `coach/config/default.yaml`의 `agent` |
+
+Claude Code에서 이어서 작업할 때는 이 표와 `docs/coach/DESIGN.md`를 먼저 보면 됩니다. 녹화 파일은
+`--replay`로 그대로 재생해 재현할 수 있습니다.
 
 ## 10. 개발자용
 
