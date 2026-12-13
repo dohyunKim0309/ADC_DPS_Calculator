@@ -26,18 +26,24 @@ stop_reason 처리: ``refusal``(도구 실행 안 함, 대체 문장) · ``pause
 from __future__ import annotations
 
 import itertools
+import json
+import os
 import queue
 import re
 import sys
 import threading
 import time
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any, Callable, Optional
 
 from coach.agent import prompts, tools as _tools
 from coach.agent import summary as _summary
 
 FALLBACK_BETA = "server-side-fallback-2026-07-01"
+PI_AUTH_PATH = "~/.pi/agent/auth.json"
+CREDENTIAL_MODES = ("auto", "env", "pi")
+CAP_REASON = "비용 상한 도달"
 
 DEFAULTS = {
     "enabled": True,
@@ -57,10 +63,15 @@ DEFAULTS = {
     "objective_lead": 300.0,      # 오브젝트 몇 초 전 계획 브리핑
     "briefings": {"death": True, "objective": True, "shop": True},
     "rate_limit_cooldown": 30.0,  # 벽시계 초
+    # 클라이언트를 직접 만들 때의 자격 증명(auto|env|pi, 스펙 §6.6). 기본 "env" = 예전 동작(환경/프로필만).
+    # 앱 설정(default.yaml)의 agent.credentials 가 이 값을 덮는다.
+    "credentials": "env",
+    "pi_auth_path": PI_AUTH_PATH,
 }
 
 _REFUSAL_LINE = "그 요청에는 답하기 어려워요."
 _ERROR_LINE = "지금은 코치 답변을 가져오지 못했어요."
+_CAP_LINE = "LLM 비용 상한 {cap}달러에 도달해 코치 답변을 끕니다."
 
 
 # ─────────────────────────────── 문장 분할 ───────────────────────────────
@@ -138,18 +149,46 @@ class TurnResult:
 
 
 # ─────────────────────────────── 클라이언트 ───────────────────────────────
-def make_client(timeout: float = 20.0, max_retries: int = 1):
-    """무인자 ``anthropic.Anthropic()`` 클라이언트를 만든다(자격 증명: ``ant auth login`` 프로필 또는
-    ANTHROPIC_API_KEY/ANTHROPIC_AUTH_TOKEN). 자격 증명이 없으면 None.
+def make_client(timeout: float = 20.0, max_retries: int = 1, credentials: str = "auto",
+                pi_auth_path: str = PI_AUTH_PATH):
+    """Claude 클라이언트를 만든다. 자격 증명이 없으면 None.
+
+    credentials:
+      · ``"env"`` — 무인자 ``anthropic.Anthropic()``(ANTHROPIC_API_KEY/ANTHROPIC_AUTH_TOKEN 또는 ``ant auth login``
+        프로필). 예전 ``make_client`` 동작 그대로.
+      · ``"pi"`` — pi 에이전트 인증 파일(``pi_auth_path``)의 ``anthropic.key``(type api_key)를
+        ``anthropic.Anthropic(api_key=...)`` 에 넘긴다. 키는 메모리에서만 쓴다 — 출력·로그·사유 문자열에 넣지 않는다.
+      · ``"auto"`` — env 를 먼저 보고, 없으면 pi.
 
     Returns
     -------
-    (client | None, reason)
+    (client | None, reason) — reason 은 사람이 읽는 한국어 사유(키 문자열은 절대 포함하지 않음).
     """
     try:
         import anthropic
     except Exception as e:
         return None, f"anthropic 패키지 없음({type(e).__name__}) — `pip install anthropic`"
+    mode = str(credentials or "auto").strip().lower()
+    if mode not in CREDENTIAL_MODES:
+        # 값을 되풀이하지 않는다(키를 설정 칸에 잘못 넣었을 수 있음)
+        return None, "agent.credentials 값이 auto|env|pi 중 하나가 아님"
+    client, why = None, ""
+    if mode in ("auto", "env"):
+        client, why = _env_client(anthropic)
+    if client is None and mode in ("auto", "pi"):
+        client, pi_why = _pi_client(anthropic, pi_auth_path)
+        why = pi_why if (client is not None or mode == "pi") else f"{why}; {pi_why}"
+    if client is None:
+        return None, why
+    try:
+        client = client.with_options(timeout=timeout, max_retries=max_retries)
+    except Exception:
+        pass
+    return client, why
+
+
+def _env_client(anthropic):
+    """환경 변수·``ant auth login`` 프로필로 만든 클라이언트. ``(client | None, reason)``."""
     try:
         client = anthropic.Anthropic()
     except Exception as e:
@@ -158,11 +197,43 @@ def make_client(timeout: float = 20.0, max_retries: int = 1):
                      or getattr(client, "credentials", None) is not None)
     if not has_creds:
         return None, "자격 증명 없음 — `ant auth login` 또는 ANTHROPIC_API_KEY 설정"
-    try:
-        client = client.with_options(timeout=timeout, max_retries=max_retries)
-    except Exception:
-        pass
     return client, "Claude API 자격 증명 확인"
+
+
+def _read_pi_key(path) -> tuple[Optional[str], str]:
+    """pi 인증 파일에서 Anthropic API 키를 읽는다. ``(key | None, reason)``.
+
+    파일 형식: ``{"anthropic": {"type": "api_key", "key": "..."}, ...}``(다른 제공자 항목은 무시).
+    오류 사유에는 예외 형식 이름만 넣는다(파싱 오류 메시지·파일 내용에 키가 섞일 수 있음).
+    """
+    p = Path(os.path.expanduser(str(path)))
+    try:
+        data = json.loads(p.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return None, f"pi 자격 증명 파일 없음({path})"
+    except Exception as e:
+        return None, f"pi 자격 증명 파일을 읽지 못함({type(e).__name__})"
+    entry = data.get("anthropic") if isinstance(data, dict) else None
+    if not isinstance(entry, dict):
+        return None, "pi 자격 증명에 anthropic 항목 없음"
+    if entry.get("type", "api_key") != "api_key":
+        return None, "pi 의 anthropic 자격 증명이 API 키(type api_key)가 아님"
+    key = entry.get("key")
+    if not isinstance(key, str) or not key.strip():
+        return None, "pi 의 anthropic.key 가 비어 있음"
+    return key.strip(), "ok"
+
+
+def _pi_client(anthropic, path):
+    """pi 키로 만든 클라이언트. ``(client | None, reason)`` — 키는 클라이언트 객체 안에만 남는다."""
+    key, why = _read_pi_key(path)
+    if key is None:
+        return None, why
+    try:
+        client = anthropic.Anthropic(api_key=key)   # 명시 인자 → SDK 는 환경 자격 증명을 보지 않는다
+    except Exception as e:
+        return None, f"pi 키로 클라이언트 생성 실패({type(e).__name__})"
+    return client, f"pi 자격 증명 사용({path})"
 
 
 def _error_classes():
@@ -215,10 +286,14 @@ class CoachAgent:
     client : 이미 만든 클라이언트(테스트: FakeClient). None 이면 ``make_client`` 로 만든다.
     config : ``DEFAULTS`` 위에 덮을 dict(앱은 ``config.get("agent")`` 를 넘긴다).
     log : 진단 메시지 출력 함수(기본 stderr).
+    ledger : ``usage_ledger.UsageLedger``(선택). 있으면 응답마다 ``ledger.add(response.model, response.usage)`` 로
+        비용을 쌓고, 상한(``over_cap``)이면 에이전트를 끈다(``disabled_reason = "비용 상한 도달"``).
+        시작할 때 이미 상한이면 처음부터 꺼진다. None 이면 비용을 세지 않는다(예전 동작).
     """
 
     def __init__(self, hub, output: Callable[[str, Trigger], None], *, client=None,
-                 config: Optional[dict] = None, log: Optional[Callable[[str], None]] = None):
+                 config: Optional[dict] = None, log: Optional[Callable[[str], None]] = None,
+                 ledger=None):
         cfg = dict(DEFAULTS)
         for k, v in (config or {}).items():
             if k == "briefings" and isinstance(v, dict):
@@ -244,15 +319,20 @@ class CoachAgent:
         self._thread: Optional[threading.Thread] = None
         self._stop = threading.Event()
         self.busy = False
+        self.ledger = ledger
+        self._cap_notice_due = False
         if not cfg["enabled"]:
             self.client = None
             self.disabled_reason = "설정 agent.enabled=false"
         elif client is not None:
             self.client = client
         else:
-            self.client, why = make_client(float(cfg["timeout"]), int(cfg["max_retries"]))
+            self.client, why = make_client(float(cfg["timeout"]), int(cfg["max_retries"]),
+                                           credentials=cfg["credentials"], pi_auth_path=cfg["pi_auth_path"])
             if self.client is None:
                 self.disabled_reason = why
+        if self.disabled_reason is None and ledger is not None and ledger.over_cap:
+            self.disabled_reason = CAP_REASON
 
     # ── 상태 ──
     @property
@@ -446,9 +526,33 @@ class CoachAgent:
             return res
         self.busy = True
         try:
-            return self._run_turn(trigger, res)
+            res = self._run_turn(trigger, res)
+            if self._cap_notice_due:   # 이번 턴에 비용 상한을 넘김 → 답 뒤에 한 번 알린다(대화 기록에는 넣지 않음)
+                self._cap_notice_due = False
+                self._emit([_CAP_LINE.format(cap=f"{self.ledger.cap_usd:g}")], trigger, res)
+                res.text = " ".join(res.sentences)
+            return res
         finally:
             self.busy = False
+
+    def _charge(self, final) -> None:
+        """응답 1개의 사용량을 비용 장부에 더한다(장부가 있을 때만). 상한을 넘기면 에이전트를 끈다.
+
+        단가는 응답의 ``model``(서버 폴백이면 실제로 답한 모델) 기준. 응답에 model 이 없으면(가짜 클라이언트)
+        요청 모델로 센다. 장부 오류는 답변을 막지 않는다(로그만).
+        """
+        if self.ledger is None:
+            return
+        model = getattr(final, "model", None) or self.cfg["model"]
+        try:
+            self.ledger.add(model, getattr(final, "usage", None))
+        except Exception as e:  # 마지막 방어선 — 장부 add 는 파일 오류를 스스로 삼킨다
+            self.log(f"usage ledger error: {type(e).__name__}: {e}")
+            return
+        if self.ledger.over_cap and self.disabled_reason is None:
+            self.disabled_reason = CAP_REASON
+            self._cap_notice_due = True
+            self.log(f"{CAP_REASON}: 누적 ${self.ledger.total:.4f} ≥ 상한 ${self.ledger.cap_usd:g} — LLM 끔")
 
     def _emit(self, sentences: list, trigger: Trigger, res: TurnResult) -> None:
         """문장들을 출력 콜백으로 보내고 결과에 기록."""
@@ -469,6 +573,9 @@ class CoachAgent:
         while it < max_iter:
             if self.budget_left() <= 0:
                 res.error = "budget exhausted"
+                break
+            if self.disabled_reason is not None:   # 이번 턴 도중 비용 상한으로 꺼짐 → 다음 반복을 부르지 않는다
+                res.error = f"disabled: {self.disabled_reason}"
                 break
             last = (it == max_iter - 1)
             params = self._request_params(messages, last)
@@ -526,6 +633,7 @@ class CoachAgent:
                 self.log(res.error)
                 break
 
+            self._charge(final)                      # 응답마다 비용 장부(있으면). 상한이면 다음 반복 전에 멈춘다
             stop = getattr(final, "stop_reason", None)
             res.stop_reason = stop
             content = list(getattr(final, "content", None) or [])
@@ -598,6 +706,7 @@ class FakeResponse:
     tool_calls: [(name, input_dict)] → tool_use 블록.
     stop_reason: 기본은 도구가 있으면 "tool_use", 없으면 "end_turn".
     raise_exc: 이 응답 대신 던질 예외.
+    model / usage: 최종 메시지의 ``model``·``usage``(비용 장부 테스트용). 기본 None = 예전과 같이 usage 없음.
     """
 
     text: str = ""
@@ -607,6 +716,8 @@ class FakeResponse:
     raise_exc: Optional[BaseException] = None
     stop_details: Any = None
     extra_blocks: list = field(default_factory=list)
+    model: Optional[str] = None
+    usage: Any = None
 
 
 class _FakeEvent:
@@ -617,11 +728,12 @@ class _FakeEvent:
 
 
 class _FakeMessage:
-    def __init__(self, content, stop_reason, stop_details=None):
+    def __init__(self, content, stop_reason, stop_details=None, model=None, usage=None):
         self.content = content
         self.stop_reason = stop_reason
         self.stop_details = stop_details
-        self.usage = None
+        self.model = model
+        self.usage = usage
 
 
 class _FakeStream:
@@ -653,7 +765,7 @@ class _FakeStream:
         for i, (name, inp) in enumerate(r.tool_calls):
             content.append(FakeBlock("tool_use", id=f"toolu_{self.n}_{i}", name=name, input=inp))
         stop = r.stop_reason or ("tool_use" if r.tool_calls else "end_turn")
-        return _FakeMessage(content, stop, r.stop_details)
+        return _FakeMessage(content, stop, r.stop_details, model=r.model, usage=r.usage)
 
 
 class FakeClient:
