@@ -1,0 +1,17 @@
+<!DOCTYPE html>
+<html lang="ko"><head><meta charset="utf-8">
+<!-- 적 주문 패널. 호스트가 window.coach.update(state) 로 데이터를 넣는다(overlay.js).
+     coach-panel-size = 이 화면을 담을 창 크기(px). 내용은 이 크기에 딱 맞게 짰다. -->
+<meta name="coach-panel-size" content="140x272">
+<title>적 주문</title>
+<link rel="stylesheet" href="overlay.css"></head>
+<body data-page="spells">
+<div class="panel" id="panel">
+  <div class="hdr"><span class="logo"></span><span class="title">적 주문</span><span class="clk" id="clk">--:--</span><span class="min" id="min" role="button" aria-label="접기"></span></div>
+  <div class="body">
+    <div class="rows" id="rows"></div>
+    <div class="foot">클릭 = 기록 · 재클릭 = 취소</div>
+  </div>
+</div>
+<script src="overlay.js"></script>
+</body></html>
