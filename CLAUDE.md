@@ -36,6 +36,7 @@
   / `python -m coach.vision.capture`(캡처 진단: 권한·Retina 배율·창 목록·game.cfg 위치) / `--replay <jsonl.gz> --speed 0 --no-llm --text-only`
   (녹화 재생). 의존성은 `requirements-coach.txt`. 테스트 `python -m pytest tests/coach -q`(게임·네트워크 없이 동작).
   사용 안내 `docs/coach/README.md`, 모듈 계약 정본 `docs/coach/DESIGN.md`, 조사 근거 `docs/coach/research.md`.
+  **다음 작업(음성 우선 입력·오버레이·미니맵 실화면 보정)은 `docs/coach/NEXT.md`** 가 정본 인계 문서다.
   §실시간 코치 참조.
 - 리포트 저장은 기본 **꺼져 있음**. `adc_sim/settings.py`의 `SIMULATION_SETTINGS['result_export_enabled'] = True`로 켜면 **루트 `reports/`** 에 UTC 타임스탬프로 `.csv`/`.json` 저장(`result_export_format`: `csv`/`json`/`both`). `graph_style`은 `step`/`linear`. (`PROJECT_ROOT`는 `parent.parent`로 repo 루트를 가리키므로 출력은 항상 루트 기준.)
 
