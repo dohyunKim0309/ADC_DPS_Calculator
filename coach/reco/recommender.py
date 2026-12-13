@@ -535,34 +535,111 @@ def recommend_detailed(inp: RecoInput, config: RecoConfig | None = None, sd=None
 
 
 # ── buy-now ────────────────────────────────────────────────────────────────
+PRICE_DIFF_TOLERANCE = 50       # 시뮬 가격과 현재 패치 상점 가격 차가 이보다 크면 [근사]
+
+
+def _sim_price(name: str) -> int:
+    """adc_sim 가격(ITEMS 키 또는 카탈로그 이름) — mDPG/score 분모용."""
+    return ITEMS[name]["cost"] if name in ITEMS else ITEM_CATALOG[name]["cost"]
+
+
+class ShopPricer:
+    """현재 패치 상점 가격(StaticData). 지불액·구매 가능 여부·남는 골드는 이것만 쓴다.
+
+    sd 가 없거나 id 를 못 찾으면 adc_sim 가격으로 대체한다(그때는 가격 차를 알 수 없다).
+    """
+
+    def __init__(self, sd=None):
+        self.sd = sd
+        self.resolver = ItemIdResolver(sd)
+
+    def item_id(self, name: str) -> int:
+        return self.resolver.id_for_name(name)
+
+    def price(self, name: str) -> int:
+        """단품 총가(현재 패치)."""
+        iid = self.item_id(name)
+        if self.sd is not None and iid > 0:
+            try:
+                return int(self.sd.item(iid).gold_total)
+            except Exception:
+                pass
+        return _sim_price(name)
+
+    def price_diffs(self, names) -> dict[str, tuple[int, int]]:
+        """가격 차 > PRICE_DIFF_TOLERANCE 인 항목 {이름: (시뮬가, 상점가)}."""
+        out = {}
+        for n in dict.fromkeys(names):
+            sim, shop = _sim_price(n), self.price(n)
+            if abs(sim - shop) > PRICE_DIFF_TOLERANCE:
+                out[n] = (sim, shop)
+        return out
+
+    def purchase(self, names, owned) -> int:
+        """owned(하위템 멀티셋)를 가진 상태에서 names 를 사는 실제 지불액.
+
+        names 원소가 이미 보유분이면 그대로 둔다(0G). 아니면 sd.recipe_purchase 로 조합
+        할인을 받고 소비된 보유분을 뺀다. sd 가 없으면 adc_sim 트리 흡수로 계산.
+        """
+        pool = list(owned)
+        total = 0
+        for n in names:
+            if n in pool:
+                pool.remove(n)
+                continue
+            iid = self.item_id(n)
+            if self.sd is not None and iid > 0:
+                ids = [self.item_id(o) for o in pool]
+                try:
+                    gold, consumed = self.sd.recipe_purchase(iid, [i for i in ids if i > 0])
+                    for cid in consumed:
+                        cname = self.sd.catalog_name(cid)
+                        if cname in pool:
+                            pool.remove(cname)
+                    total += int(gold)
+                    continue
+                except Exception:
+                    pass
+            took, pool = absorb(pool, (n,), targets_are_roots=True)
+            total += _sim_price(n) - _cost(took)
+        return total
+
+
 def buy_now_options(inp: RecoInput, cache: LiveCache, x: str, dps_now: float, gold_now: float,
-                    cfg: RecoConfig | None = None):
+                    cfg: RecoConfig | None = None, pricer: ShopPricer | None = None):
     """x 경로 위(보유 하위템을 전부 흡수)이면서 지금 살 수 있는 상태들.
 
-    반환: [{names, pay, refund, step_mdpg, dps, sell_doran}] (완성 x 포함, 저축 미포함).
-    pay = 상태 총가 − 흡수한 보유 하위템 가 (= 실제 지불). 칸이 넘치면 도란 판매(환급 포함)
-    후에만 합법. 남는 골드 = gold − pay + refund.
+    반환: [{names, pay, pay_sim, refund, step_mdpg, dps, sell_doran, complete, price_diffs}]
+    (완성 x 포함, 저축 미포함).
+    - pay: **현재 패치 상점 지불액**(ShopPricer — sd.recipe_purchase / gold_total). 구매 가능
+      여부·남는 골드 계산은 이것만 쓴다.
+    - pay_sim: adc_sim 가격 기준 지불액 — step_mdpg 분모(점수 규약·골든 정합 유지).
+    - price_diffs: 관련 아이템 중 두 가격 차 > 50G 인 것 {이름: (시뮬가, 상점가)}.
+    칸이 넘치면 도란 판매(현재 패치 가격 40% 환급) 후에만 합법. 남는 골드 = gold − pay + refund.
     """
+    pricer = pricer or ShopPricer(None)
     fixed = tuple(inp.completed)
     absorbed, leftover = absorb(inp.components, (x,))
     absorbed_cost = _cost(absorbed)
     cfg = cfg or RecoConfig()
     max_slots = cfg.max_slots
     used = _slots_used(inp, cfg)
-    doran_refund = int(ITEMS[inp.doran_key]["cost"] * DORAN_SELL_RATIO) if inp.doran_key else 0
+    doran_refund = int(pricer.price(inp.doran_key) * DORAN_SELL_RATIO) if inp.doran_key else 0
     states = [(names, False) for _c, names in partial_states(x)] + [((x,), True)]
     out = []
     for names, complete in states:
         if complete:
-            took, pay_names = absorbed, None
-            pay = ITEMS[x]["cost"] - absorbed_cost
+            pay_sim = ITEMS[x]["cost"] - absorbed_cost
             new_slots = used - len(absorbed) + 1
         else:
             took, _left = absorb(absorbed, names, targets_are_roots=False)
             if len(took) != len(absorbed):
                 continue                      # 보유 하위템을 버리는 상태 = 경로 밖
-            pay = _cost(names) - absorbed_cost
+            pay_sim = _cost(names) - absorbed_cost
             new_slots = used - len(absorbed) + len(names)
+        if pay_sim <= 0:
+            continue
+        pay = pricer.purchase(names, absorbed)
         if pay <= 0:
             continue
         sell = False
@@ -578,9 +655,11 @@ def buy_now_options(inp: RecoInput, cache: LiveCache, x: str, dps_now: float, go
             d, _g = cache.sim_state(fixed + (x,), tuple(leftover), drop_doran=sell)
         else:
             d, _g = cache.sim_state(fixed, tuple(leftover) + tuple(names), drop_doran=sell)
-        out.append({"names": tuple(names), "pay": int(pay), "refund": refund, "dps": d,
-                    "step_mdpg": (d - dps_now) / (pay / 1000.0), "sell_doran": sell,
-                    "complete": complete})
+        involved = list(names)
+        out.append({"names": tuple(names), "pay": int(pay), "pay_sim": int(pay_sim),
+                    "refund": refund, "dps": d,
+                    "step_mdpg": (d - dps_now) / (pay_sim / 1000.0), "sell_doran": sell,
+                    "complete": complete, "price_diffs": pricer.price_diffs(involved)})
     return out
 
 
@@ -622,7 +701,8 @@ def _make_rec(r, inp, cache, champ, targets, ctx, dps_now, gold_now, snap_now, t
               basis, tags, resolver, model, cfg=None) -> Recommendation:
     """후보 행 → Recommendation(buy-now·방어·근거 포함)."""
     x = r["item"]
-    opts = buy_now_options(inp, cache, x, dps_now, gold_now, cfg)
+    pricer = ShopPricer(resolver.sd)
+    opts = buy_now_options(inp, cache, x, dps_now, gold_now, cfg, pricer)
     best = max(opts, key=lambda o: o["step_mdpg"]) if opts else None
     if best is not None and best["step_mdpg"] <= 0:
         best = None
@@ -645,7 +725,7 @@ def _make_rec(r, inp, cache, champ, targets, ctx, dps_now, gold_now, snap_now, t
     name = _item_name(x)
     if best is None:
         buy_names, buy_cost, gold_after, dps_after, step, sell = (), 0, int(inp.gold), dps_now, 0.0, False
-        buy_text = f"지금은 저축(완성까지 {r['pay']}G)"
+        buy_text = f"지금은 저축(완성까지 {pricer.purchase((x,), _absorbed)}G)"
     else:
         buy_names = best["names"]
         buy_cost, sell = best["pay"], best["sell_doran"]
@@ -656,6 +736,13 @@ def _make_rec(r, inp, cache, champ, targets, ctx, dps_now, gold_now, snap_now, t
     gain = 100.0 * (r["dps_x"] - dps_now) / dps_now if dps_now > 0 else 0.0
     score_txt = f", 미래점수 {r['score']:.0f}" if r["score"] is not None else ""
     reason = f"{name}: 완성 시 DPS +{gain:.1f}% (mDPG {r['mdpg']:.1f}{score_txt}) — {buy_text}"
+    # 시뮬(adc_sim) 가격과 현재 패치 상점 가격이 50G 넘게 다르면 [근사] + 근거에 명시.
+    diffs = pricer.price_diffs([x] + list(buy_names))
+    if diffs:
+        tags.append(TAG_APPROX)
+        reason += " (가격 차: " + ", ".join(
+            f"{_item_name(n) if n in ITEMS else n} 시뮬 {a}G/상점 {b}G" for n, (a, b) in diffs.items()
+        ) + " — 지불액은 상점가, 효율은 시뮬가 기준)"
     stale = [t.champion or t.label for t in targets if t.stale]
     if stale:
         reason += f" (적 {', '.join(stale)} 아이템은 오래된 관측값일 수 있음)"

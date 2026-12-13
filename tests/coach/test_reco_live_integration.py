@@ -64,3 +64,53 @@ def test_absorb_matches_static_recipe_purchase(sd, key, owned):
     absorbed, _ = R.absorb(owned, (key,))
     assert ITEMS[key]["cost"] - R._cost(absorbed) == gold
     assert sorted(absorbed) == sorted(sd.catalog_name(c) for c in consumed)
+
+
+def test_buy_now_uses_current_patch_price_bloodletter(sd):
+    """지불액·구매 가능·남는 골드는 현재 패치 상점가(핏빛 저주: 시뮬 2500 / 16.24 상점 2900).
+
+    mDPG 분모는 시뮬가 그대로 — 가격 차 > 50G 라 [근사] 태그와 근거 문구가 붙는다.
+    """
+    from coach.reco.types import RecoInput
+    shop = sd.item(sd.item_id_for_adc_key("bloodletter")).gold_total
+    assert shop - 2500 > 50
+    base = dict(champion_key="Azir", level=13, completed=("nashor",), doran_key="doranring",
+                boots_key="sorcerer", keystone="LethalTempo", quest_boots_slot=False,
+                enemies=(dict(champion="Ornn", role="TOP", hp=2600, armor=140, mr=80),))
+    cfg = R.RecoConfig(top_n=60, score_top=0, tie_pct=0.0)
+
+    def blood(gold):
+        res = R.recommend_detailed(RecoInput(gold=gold, **base), cfg, sd=sd, memo=A.DpsMemo())
+        return next(r for r in res.recommendations if r.target_key == "bloodletter")
+
+    poor = blood(2700)                 # 시뮬가로는 살 수 있지만 상점가로는 못 산다
+    assert poor.buy_now_ids == () and poor.gold_after == 2700
+    rich = blood(3000)
+    assert rich.buy_now_cost == shop and rich.gold_after == 3000 - shop
+    assert rich.buy_now_ids == (sd.item_id_for_adc_key("bloodletter"),)
+    assert "[근사]" in rich.tags and "상점 2900G" in rich.reason
+    # 효율 지표는 시뮬가 분모: step_mdpg = (dps_after − dps_now)/(2500/1000)
+    assert rich.step_mdpg == pytest.approx((rich.dps_after - rich.dps_now) / 2.5)
+
+
+def test_buy_now_component_price_matches_shop(sd):
+    """하위템 구매도 상점 지불액(recipe_purchase) — 가격이 같은 아이템엔 [근사] 가 안 붙는다."""
+    from coach.reco.types import RecoInput
+    inp = RecoInput("KaiSa", 11, 1000, game_time=600, completed=("kraken",),
+                    components=("곡궁",), doran_key="doranblade", boots_key="berserker",
+                    keystone="LethalTempo", abilities={"Q": 5, "W": 3, "E": 2, "R": 1},
+                    enemies=(dict(champion="Jhin", role="BOTTOM", hp=1650, armor=55, mr=35),))
+    recs = R.recommend(inp, R.RecoConfig(top_n=5), sd=sd, memo=A.DpsMemo())
+    gui = next(r for r in recs if r.target_key == "guinsoo")
+    owned = [sd.item_id_for_catalog_name("곡궁")]
+    expect = 0
+    pool = list(owned)
+    for iid in gui.buy_now_ids:
+        if iid in pool:
+            pool.remove(iid)
+            continue
+        g, cons = sd.recipe_purchase(iid, pool)
+        for c in cons:
+            pool.remove(c)
+        expect += g
+    assert gui.buy_now_cost == expect and gui.gold_after == 1000 - expect
