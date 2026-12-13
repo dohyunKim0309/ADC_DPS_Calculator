@@ -32,6 +32,10 @@
   산출물은 git 제외이고, 배포는 Artifact 로 **기존 URL 에 publish**(새로 만들지 말 것).
   데이터는 `target_archetypes` 표를 그대로 읽으므로 시뮬과 리포트가 갈라지지 않는다.
   가독성·레이아웃 수정은 **템플릿 파일**에서 한다(데이터가 안 섞여 diff 가 읽힌다).
+- **실시간 원딜 코치(`coach/`)**: `python -m coach --live`(게임 중, Windows) / `--replay <jsonl.gz> --speed 0 --no-llm --text-only`
+  (녹화 재생). 의존성은 `requirements-coach.txt`. 테스트 `python -m pytest tests/coach -q`(게임·네트워크 없이 동작).
+  사용 안내 `docs/coach/README.md`, 모듈 계약 정본 `docs/coach/DESIGN.md`, 조사 근거 `docs/coach/research.md`.
+  §실시간 코치 참조.
 - 리포트 저장은 기본 **꺼져 있음**. `adc_sim/settings.py`의 `SIMULATION_SETTINGS['result_export_enabled'] = True`로 켜면 **루트 `reports/`** 에 UTC 타임스탬프로 `.csv`/`.json` 저장(`result_export_format`: `csv`/`json`/`both`). `graph_style`은 `step`/`linear`. (`PROJECT_ROOT`는 `parent.parent`로 repo 루트를 가리키므로 출력은 항상 루트 기준.)
 
 ## 아키텍처 (데이터 흐름)
@@ -69,6 +73,10 @@ docs/reports/ ─ 코어 결정 탐색기 리포트: **챔피언 중립 템플�
   챔피언별 데이터(<champ>_explorer.json, 선택적 <champ>_curves.json). **편집 대상은 템플릿**,
   챔피언 이름·문구는 데이터의 `copy` 블록에만 둔다(README.md 참조)
 results/{ashe,yunara}/ ─ 결과 PNG(생성물, git 제외)    reports/ ─ export 리포트(생성물, git 제외)
+coach/ ─ 실시간 원딜 코치(adc_sim 을 읽기 전용으로 재사용; adc_sim 쪽은 coach 를 import 하지 않음)
+  data/ (DDragon/CDragon 정적 데이터 + 커밋된 정규화 스냅샷) · live/ (Live Client 상태·타이머·주문·규칙)
+  reco/ (라이브 상태용 시뮬 어댑터 + 하위템 단위 추천) · threat/ (킬각) · vision/ (미니맵, [Experimental])
+  agent/ (Claude 도구 루프) · io/ (음성·명령) · app.py · config/*.yaml (설정·규칙·패치 타이밍)
 experiments/ ─ 비패키지 스크래치(옛 테스트)   Archive/ ─ 수동 보관용   docs/ ─ superpowers 스펙·플랜 문서
 _to_delete/ ─ 교체돼 쓰이지 않는 코드 보관(어디서도 import 안 함; 지우기 전 근거를 남기는 용도)
 ```
@@ -295,6 +303,21 @@ _to_delete/ ─ 교체돼 쓰이지 않는 코드 보관(어디서도 import 안
   ludens/blackfire/malignance/archangel·seraph/rylai/belt/banshee/horizon/cosmic/riftmaker + doranring(`mana_regen` STAT_KEY 신설)/sorcerer/spellslinger/
   ionian/crimson/gunmetal/swift/swiftmarch. 선택적 훅(`on_spell_effect`/`apply_dot`/`get_bonus_ap`/`get_ap_multiplier`/`get_bonus_as`/`try_stormraider`/`active_damage`)은
   **Azir 만 호출** — 타 챔피언이 끼면 스탯만. 미반영 목록은 `docs/unmodeled.md` §2.
+
+### 실시간 코치 (`coach/`) [2026-12-13 신설]
+- **경계(사용자 합의)**: 화면에 보이는 정보 + 공식 Live Client Data API 만. 메모리 읽기·입력 자동화 금지.
+  Riot 서드파티 정책상 제재 위험은 사용자가 감수.
+- **adc_sim 은 읽기 전용**. `coach/reco/adapter.py` 가 챔피언 서브클래스·아이템·`Target` 을 직접 만들어
+  `engine.run_simulation(K=2)` 를 부른다(챔피언 sim 의 `simulate_*_core_path` 는 레벨·타깃·룬이 고정이라 못 씀).
+  어댑터는 `simulate_yunara_core_path`/`simulate_kaisa_core_path` 와 비트 단위로 같은 DPS 를 낸다(골든 테스트).
+- **추천 점수**는 `receding.score_combo` 를 라이브 상태에 앵커한 것(γ 하나로 즉시↔미래, 1차 mDPG·0.5% 동률 score).
+  "지금 살 것"은 골드 안에서 ΔDPS 최대, 지불액은 **현재 패치 상점가**(mDPG 분모는 adc_sim 가격).
+- **정적 데이터 함정**: DDragon 16.24.1 은 전 챔피언 `attackdamageperlevel=0`(데이터 버그) → 스냅샷은 CDragon
+  챔피언 레코드 사용. 아이템 스탯도 DDragon `stats` 에 치명타 피해·관통 등이 없어 설명문 `<stats>` 블록에서 파싱.
+- **adc_sim 수치 ≠ 16.24.1**(핏빛 저주 가격, 애쉬·유나라·징크스·베인 성장 등): `python -m coach.data.item_map` 으로
+  diff 확인. 갱신은 사용자 승인 사항(아직 미승인). 징크스 W 계수(총AD vs 추가AD)도 미결 [Hypothesis].
+- 새 패치: `python -m coach.data.fetch --build-snapshot` → `python -m coach.threat.build_spell_table` →
+  `coach/config/timings.yaml` 점검.
 
 ## 패치마다 갱신 (이 프로젝트의 일상)
 새 패치가 나오면 보통 아래를 손본 뒤 시뮬을 다시 돌려 랭킹을 갱신한다. **변경 전 `AGENTS.md`의 승인 절차를 따른다.**

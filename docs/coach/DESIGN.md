@@ -1,13 +1,13 @@
 # LoL 실시간 원딜 코치 (`coach/`) — 설계 문서
 
-> 상태: v0.1 설계 (2026-12-13). 이 문서가 모듈 간 **인터페이스 계약의 정본**이다.
+> 상태: v0.3 (2026-12-13, 구현 반영). 사용 안내는 `docs/coach/README.md`. 이 문서가 모듈 간 **인터페이스 계약의 정본**이다.
 > 구현 중 계약을 바꿔야 하면 이 문서를 먼저 고치고 변경 사유를 맨 아래 변경 이력에 남긴다.
 
 ## 0. 목적과 경계
 
 게임 중 원딜 플레이어 옆에서 "코치"처럼 말해 주는 로컬 프로그램.
 
-- 실시간 아이템 추천: 현재 골드·인벤토리·**적 아이템(Live Client API 로 항상 보임)** 기준,
+- 실시간 아이템 추천: 현재 골드·인벤토리·**적 아이템(Live Client API, 안개 속이면 마지막 관측값일 수 있음 [미확인])** 기준,
   하위템 단위 구매 후보를 "즉시 마지널 DPG ↔ 미래 가치" 블렌드로 순위화. `adc_sim` 엔진 재사용.
 - 웨이브/대포 타이밍, 오브젝트 타이머, 소환사 주문 쿨 추적(입력 기반 + 보조 자동 감지).
 - 규칙 기반 즉시 알림(예: 용 1분 전 귀환) — 규칙은 YAML, 사용자·LLM 이 의논해 수정.
@@ -50,7 +50,11 @@ coach/
   vision/              ← [에이전트 F] 미니맵 캡처·인식
   agent/               ← [에이전트 E2] LLM 에이전트(도구, 프롬프트, 대화 루프)
   io/                  ← [에이전트 E2] 출력(TTS/콘솔/오버레이), 입력(텍스트 명령, 핫키, STT)
-  app.py               ← [에이전트 E2] 메인 루프(`python -m coach.app --live | --replay <file>`)
+  app.py               ← [에이전트 E2] 메인 루프. 진입점은 `python -m coach --live | --replay <file>`
+                         (`--record`, `--no-llm`, `--no-reco`, `--no-vision`, `--text-only`)
+  reco/types.py · targets.py · worker.py · variables.py  ← Recommendation 계약, 대표 타깃, 백그라운드 워커,
+                         추천 → 규칙 변수
+  threat/api.py · my_burst.py · enemy_burst.py · spell_table.json  ← 킬각(§8)
 tests/coach/           각 모듈 테스트(픽스처: tests/coach/fixtures/)
 docs/coach/            설계·조사 문서
 ```
@@ -70,6 +74,7 @@ class PlayerState:
     team: str                              # "ORDER" | "CHAOS"
     is_ally: bool; is_me: bool
     position: str                          # "TOP"|"JUNGLE"|"MIDDLE"|"BOTTOM"|"UTILITY"|""
+    rune_trees: tuple = (); skin_id: int = 0   # skin_id 는 미니맵 아이콘 선택용
     level: int; items: tuple[ItemSlot, ...]
     summoner_spells: tuple[str, str]       # 안정 키(예 "SummonerFlash"); 표시명은 summoner_spell_names
     summoner_spell_names: tuple[str, str]  # displayName(클라 언어)
@@ -148,13 +153,17 @@ sd.catalog_name(item_id) -> str | None          # adc_sim ITEM_CATALOG 이름(�
 - 미래 가치 `F(a)` = a 이후 최적 연속 경로의 할인 합(저장소 receding-horizon 증분식과 같은 규약,
   γ = `settings.RANKING_GAMMA_OVERRIDES` 또는 `reco.gamma`).
 - ~~λ 블렌드~~ (v0.2 폐기: m_now 와 F 의 단위가 달라 λ 가 의미 있는 손잡이가 아님).
-  **최종 `score(a) = m(S→S+a) + γ^½ · V(S+a)`** = 저장소 `receding.score_combo` 를 라이브 상태에 앵커한 것.
+  **최종 `score(x) = h(x) + √γ·m_full(x) + γ·V(S+x)`** = 저장소 `receding.score_combo` 를 라이브 상태에 앵커한 것
+  (h = x 로 가는 하프 스텝, m_full = 완성 스텝, V = 이후 2개 완성템 룩어헤드). γ=0 이면 하프 스텝 mDPG 만 남는다.
   "즉시 ↔ 미래" 손잡이는 **γ 하나**(0 = 순수 즉시 mDPG, 1 = 무할인). 우선순위: `reco.gamma`(사용자 설정)
   > `settings.RANKING_GAMMA_OVERRIDES` > `settings.DEFAULT_DISCOUNT_GAMMA`.
   순위는 저장소 규약대로 **1차 mDPG_now, 0.5% 이내 동률이면 score**(설정 `reco.rank_by`로 변경 가능).
 - 미래 호라이즌: 현재 목표 이후 **완성템 2개**까지만(라이브 타깃이 계속 바뀌므로).
-- 하위템: (a) 목표 완성템 x 를 score 로 고르고 (b) x 의 `partial_states` 중 현재 보유의 상위집합이면서
-  골드로 살 수 있는 것 중 스텝 mDPG 최대를 "지금 살 것"으로 낸다. 경로 밖 하위템은 추천하지 않는다.
+- 하위템: (a) 목표 완성템 x 를 순위대로 고르고 (b) x 의 `partial_states` 중 현재 보유의 상위집합이면서
+  **현재 패치 상점가로** 살 수 있는 것 중 **DPS 증가량(절대값) 최대**(동률이면 싼 쪽)를 "지금 살 것"으로 낸다.
+  (v0.2 의 "스텝 mDPG 최대"는 1850G 보유 시 단검 250G 만 권하는 과소 지출을 낳아 v0.3 에서 바꿨다.)
+  지불액·잔액은 상점가, mDPG 분모는 adc_sim 가격(골든 정합); 두 가격 차 > 50G 면 `[근사]`.
+- 칸 수: 기본 6 + 26.1 원딜 퀘스트 완료 후 신발 전용 칸(`quest_boots_slot`, 조사 문서 §4). 경로 밖 하위템은 추천하지 않는다.
   "저축" 의사 행동(m=0)도 후보에 둔다.
 - 윤탈/마나무네 스택: 구매 시각 추적으로 추정, 불가하면 저장소 가정 사용 + `[가정]` 태그.
 - 도란 판매는 6칸이 찼을 때만. 신발은 DPG 순위에서 제외(이속 미모델), 타이밍만 규칙으로.
@@ -219,12 +228,33 @@ LLM 은 `propose_rule_change` 도구로 diff 를 제안 → 사용자 승인 시
 미니맵 좌표 → 맵 좌표(0~14870) → 구역 판정. 개발·테스트는 **DDragon 맵 이미지 + 초상화로 합성한
 미니맵**으로 한다. 조사 결과는 `docs/coach/research.md`.
 
+## 5.1 규칙 변수 제공자
+`coach.live.rules.KNOWN_VARIABLES` 가 정본이다. 타이머·주문·게임 상태는 live 가 직접 계산하고,
+reco(`coach.reco.variables.rule_variables`: `can_complete_item`, `reco_target_name`, `reco_buy_now_name` …),
+threat(`most_dangerous_enemy`, `enemy_combo_pct_max`, `enemy_danger_count`, 게임 5초 간격 스로틀),
+vision(`enemy_jungle_last_seen_zone`, `enemy_jungle_seen_ago`, `enemies_near_bot` …)은 앱이 `extra` 로 넘긴다.
+값이 없으면 None/False 이고 그 조건은 거짓이 된다.
+
+## 6.1 자동 브리핑 트리거(구현)
+- 사망 전이 → 부활 대기 브리핑. **간격 제한(60초) 예외**(부활 대기가 가장 좋은 발화 시간).
+- 용/바론까지 남은 시간이 `objective_lead`(300초) 창에 **들어오는 순간** 1회(위에서 내려오며 지나는 경우와
+  처치 직후 리스폰 타이머가 창 안에서 시작하는 경우 모두).
+- API 에 상점/귀환 신호가 없어 상점 브리핑은 `/shop`·핫키·사망 시점뿐이다(자동 귀환 감지는 미해결 과제).
+- 대화 기록은 텍스트만 유지(사고·도구 블록 미재전송), 마지막 반복은 `tool_choice` 없이 텍스트 답을 강제.
+
 ## 8. 킬각 (threat/)
 - v1 정식: **내 버스트 vs 적 EHP**(엔진 첫 N초 피해, 적 스탯은 계산값).
 - 적 버스트 → 내가 죽는가: [Experimental]. 평타 DPS(계산 스탯) + 데이터로 수치를 확보한 스킬만 근사,
   확보 못 한 챔피언은 "미지원"을 명시한다.
+- API: `estimate_kill(state, target, direction="me_vs"|"vs_me"|"both")`, `threat_summary`, `rule_variables`.
+- "N초 안 피해"는 adc_sim 을 고치지 않고 Target.current_hp 프로퍼티 후킹 + 인스턴스 시계로 잰다(K=1).
+- 스킬 계수: CDragon bin + DDragon 툴팁에서 추출한 `threat/spell_table.json`(피해 스킬 522/563 파싱),
+  재생성 `python -m coach.threat.build_spell_table`. 판정: 콤보/내 체력 ≥100% 위험, ≥60% 주의.
 
 ## 변경 이력
 - 2026-12-13 v0.1 초안.
 - 2026-12-13 v0.2 설계 검토 반영: λ 블렌드 → γ 단일 손잡이 score, Recommendation 계약, Alert 필드,
   동기/비동기 생산자 구분, GameState 필드 보강, LLM 호출·제한 정책, vision 선택 기능화, threat 범위.
+- 2026-12-13 v0.3 구현 반영: score 식을 score_combo 그대로 명시, 지금 살 것 = 골드 안 ΔDPS 최대 + 상점가,
+  7번째(퀘스트 신발) 칸, 규칙 변수 제공자(§5.1), 자동 브리핑 트리거(§6.1), threat API(§8), 진입점 `python -m coach`,
+  적 아이템은 마지막 관측값일 수 있음.
