@@ -44,9 +44,13 @@ agent:
 
 voice:
   tts: true
-  tts_engine: "auto"
-  stt: false
-  hotkey: "ctrl+alt+space"    # 푸시투토크(STT 없으면 상점 브리핑 요청)
+  tts_engine: "auto"          # auto(macOS=say, Windows=pyttsx3) | say | pyttsx3 | console
+  tts_voice: null             # macOS say 목소리(null = "Yuna", 없으면 첫 한국어 목소리). Windows 는 pyttsx3 부분 일치 힌트(null = "ko")
+  tts_rate: null              # 말 속도(분당 단어 수). null = 엔진 기본(pyttsx3 190, say 시스템 기본)
+  stt: false                  # 한국어 음성 질문(faster-whisper + sounddevice). macOS 는 마이크 권한 필요
+  # 푸시투토크(STT 없으면 상점 브리핑 요청). "auto" = Windows ctrl+alt+space, macOS ctrl+shift+space
+  # (macOS 는 ⌃Space·⌃⌥Space 가 입력 소스(한/영) 전환 기본 단축키라 피했다). 빈 문자열/null = 끔
+  hotkey: "auto"
   approve_hotkey: null        # 규칙 변경 승인 핫키(예 "ctrl+alt+y"). null = 콘솔에서 "승인"
 
 vision:

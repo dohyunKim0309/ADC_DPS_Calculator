@@ -2,7 +2,12 @@
 # 설치(Windows, 저장소 루트, Python 3.10+):
 #   py -3.10 -m venv .venv
 #   .venv\Scripts\python -m pip install -r requirements.txt -r requirements-coach.txt
+# 설치(macOS, 저장소 루트, Python 3.10+):
+#   python3 -m venv .venv
+#   .venv/bin/python -m pip install -r requirements.txt -r requirements-coach.txt
 # 선택 기능은 아래 주석을 풀어 설치한다. 없으면 해당 기능만 꺼지고 시작 시 자기 점검에 이유가 표시된다.
+# 플랫폼 표시(; sys_platform == ...)가 붙은 줄은 주석을 풀어도 해당 OS 에서만 설치된다.
+# macOS 음성 출력은 내장 `say` 명령을 쓰므로 패키지가 필요 없다.
 
 # ── 필수 ──
 pyyaml>=6.0          # 설정·규칙·타이밍 YAML
@@ -12,9 +17,11 @@ anthropic>=2.20      # LLM 코치(Claude API). 자격 증명: `ant auth login` �
 opencv-python>=4.8   # 미니맵 인식(coach.vision). vision.enabled=false 면 쓰이지 않지만 import 경로 보장용
 
 # ── 선택(필요한 것만 주석 해제) ──
-# dxcam>=0.0.5       # 미니맵 화면 캡처(Windows, DirectX Desktop Duplication — 가장 빠름)
-# mss>=9.0           # 미니맵 화면 캡처 대안(Windows/멀티 플랫폼, dxcam 이 안 될 때)
-# pyttsx3>=2.90      # 음성 출력(Windows SAPI5). 한국어 음성 "Microsoft Heami" 는 Windows 설정 > 시간 및 언어 > 음성에서 추가
-# keyboard>=0.13     # 전역 푸시투토크/승인 핫키. Windows 에서 게임 위에서도 잡으려면 관리자 권한으로 실행해야 할 수 있음
+# dxcam>=0.0.5; sys_platform == "win32"     # 미니맵 화면 캡처(Windows, DirectX Desktop Duplication — 가장 빠름)
+# mss>=9.0                                   # 미니맵 화면 캡처(macOS 필수, Windows 는 dxcam 이 안 될 때 대안)
+# pyobjc-framework-Quartz>=10.0; sys_platform == "darwin"  # macOS 게임 창 찾기·Retina 배율·화면 기록 권한 확인
+# pyttsx3>=2.90; sys_platform == "win32"    # 음성 출력(Windows SAPI5). 한국어 음성 "Microsoft Heami" 는 Windows 설정 > 시간 및 언어 > 음성에서 추가
+# keyboard>=0.13; sys_platform == "win32"   # 전역 푸시투토크/승인 핫키(Windows). 게임 위에서도 잡으려면 관리자 권한으로 실행해야 할 수 있음
+# pynput>=1.7; sys_platform == "darwin"     # 전역 핫키(macOS — keyboard 는 root 필요). 손쉬운 사용·입력 모니터링 권한 필요
 # faster-whisper>=1.0  # 한국어 STT(푸시투토크 음성 질문). 첫 실행 시 모델(small ≈ 0.5GB) 다운로드. CPU 면 int8 권장
-# sounddevice>=0.4   # STT 용 마이크 녹음(faster-whisper 와 함께 필요)
+# sounddevice>=0.4   # STT 용 마이크 녹음(faster-whisper 와 함께 필요). macOS 는 마이크 권한 필요

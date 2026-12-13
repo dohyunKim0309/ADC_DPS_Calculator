@@ -254,20 +254,37 @@ def _probe_threat(sd):
 
 
 def _probe_vision(cfg, opts):
-    """미니맵 워커(coach.vision.worker.VisionWorker) — 선택 기능, Windows 전용 캡처 [Experimental]."""
+    """미니맵 워커(coach.vision.worker.VisionWorker) — 선택 기능, Windows/macOS 캡처 [Experimental].
+
+    macOS 는 화면 기록 권한까지 미리 확인해(`capture_support`) 꺼진 이유를 자기 점검에 한국어로 보여 주고,
+    게임 창이 이미 떠 있으면 ROI 계산 해상도를 설정값 대신 **창의 실제 픽셀 크기**(Retina 배율 반영)로 쓴다.
+    """
     if opts.no_vision:
         return None, None, Feature("미니맵", False, "--no-vision")
     if not bool(_cfg_get(cfg, "vision.enabled", False)):
         return None, None, Feature("미니맵", False, "설정 vision.enabled=false [Experimental]")
-    if sys.platform != "win32":
-        return None, None, Feature("미니맵", False, "화면 캡처는 Windows 전용")
+    try:
+        from coach.vision.capture import capture_support
+        ok, why = capture_support()
+    except Exception as e:
+        ok, why = False, f"coach.vision.capture 없음({type(e).__name__})"
+    if not ok:
+        return None, None, Feature("미니맵", False, why)
     try:
         from coach.vision.assets import AssetStore
-        from coach.vision.capture import ScreenMinimapSource, resolve_minimap_rect
+        from coach.vision.capture import ScreenMinimapSource, find_game_window, resolve_minimap_rect
         from coach.vision.minimap import MinimapDetector
         from coach.vision.tracker import MinimapTracker
         from coach.vision.worker import VisionWorker
         w, h = (list(_cfg_get(cfg, "vision.resolution", [1920, 1080]) or [1920, 1080]) + [1080])[:2]
+        res_note = ""
+        if sys.platform == "darwin":
+            win = find_game_window()
+            if win is not None:
+                w, h = win[2], win[3]
+                res_note = f", 창 {w}x{h}px"
+            else:
+                res_note = f", 게임 창 못 찾음 → 설정 해상도 {w}x{h}"
         rect = resolve_minimap_rect(int(w), int(h))
         fps = float(_cfg_get(cfg, "vision.fps", 2.0) or 2.0)
         worker = VisionWorker(ScreenMinimapSource(rect), MinimapDetector(AssetStore()), MinimapTracker(),
@@ -277,7 +294,7 @@ def _probe_vision(cfg, opts):
             t = worker.game_time()
             v = worker.tracker.variables(t)
             return {k: x for k, x in v.items() if x not in (None, [], 0)} or None
-        return worker, get, Feature("미니맵", True, f"[Experimental] 보정 전, {fps:g} fps")
+        return worker, get, Feature("미니맵", True, f"[Experimental] 보정 전, {fps:g} fps, {why}{res_note}")
     except Exception as e:
         return None, None, Feature("미니맵", False, f"{type(e).__name__}: {e}")
 
@@ -350,7 +367,12 @@ class CoachApp:
                             static=self.sd, dry_run_replay=self.opts.replay_path)
         self.subscribers = [s for s in (timers, spells, self.rules) if s is not None and hasattr(s, "on_state")]
 
-        tts_cfg = {"enabled": bool(_cfg_get(self.cfg, "voice.tts", True))}
+        tts_cfg = {"enabled": bool(_cfg_get(self.cfg, "voice.tts", True)),
+                   "engine": str(_cfg_get(self.cfg, "voice.tts_engine", "auto") or "auto")}
+        for src, dst in (("voice.tts_voice", "voice"), ("voice.tts_rate", "rate")):
+            v = _cfg_get(self.cfg, src, None)
+            if v not in (None, ""):          # 지정했을 때만 넘긴다(없으면 엔진별 기본값 유지)
+                tts_cfg[dst] = v
         sink, why = make_sink(self.opts.text_only, tts_cfg, print_fn=self.print)
         F.append(Feature("출력", True, why))
         self.speech = SpeechQueue(sink, now_fn=self.hub.game_time)

@@ -18,7 +18,8 @@
 **경계(사용자와 합의, 2026-12-13)**: 화면에 보이는 정보 + 공식 Live Client Data API 만 쓴다.
 게임 메모리 읽기·패킷 분석·입력 자동화는 하지 않는다. Riot 서드파티 정책상 제재 위험은 사용자가 감수.
 
-실행 환경: **사용자 Windows PC**(게임과 같은 머신), Python ≥ 3.10. 개발/테스트는 Linux 컨테이너에서
+실행 환경: **사용자 PC — Windows 또는 macOS**(게임과 같은 머신, 2026-12-13 macOS 포팅), Python ≥ 3.10.
+플랫폼별 부분은 TTS(pyttsx3 / `say`)·핫키(keyboard / pynput)·캡처(dxcam·mss / Quartz+mss)뿐이다. 개발/테스트는 Linux 컨테이너에서
 픽스처(녹화된 API 응답·합성 미니맵)로 한다 → **모든 모듈은 게임 없이 테스트 가능해야 한다.**
 
 ## 1. 디렉터리
@@ -224,7 +225,7 @@ LLM 은 `propose_rule_change` 도구로 diff 를 제안 → 사용자 승인 시
 **선택 기능**: 모든 소비자는 vision 결과가 `None` 이어도 동작해야 한다(실제 화면 정확도는 사용자 PC 에서
 보정 전까지 미검증 — [Experimental]).
 
-캡처(Windows: dxcam/mss, 창 기준 ROI) → 아이콘 검출 → 10명 후보 템플릿 매칭(DDragon 초상화) →
+캡처(Windows: dxcam/mss, macOS: Quartz 창 찾기 + mss — ROI 는 Retina 배율을 반영한 창 기준 **픽셀**) → 아이콘 검출 → 10명 후보 템플릿 매칭(DDragon 초상화) →
 미니맵 좌표 → 맵 좌표(0~14870) → 구역 판정. 개발·테스트는 **DDragon 맵 이미지 + 초상화로 합성한
 미니맵**으로 한다. 조사 결과는 `docs/coach/research.md`.
 
