@@ -10,7 +10,7 @@ import pytest
 from adc_sim.champion import Jhin, Target
 from adc_sim.data.items_registry import create_item_from_key
 from adc_sim.engine import run_simulation
-from adc_sim.runes import LethalTempo
+from adc_sim.runes import CoupDeGrace, LethalTempo
 
 
 def _jhin(items=(), **kw):
@@ -84,6 +84,20 @@ def test_rune_and_shard_as_convert_to_ad():
     assert j.total_ad == pytest.approx(135.80 * (1 + 0.44 + 0.30 * (0.10 + 0.288)), abs=0.05)
 
 
+def test_lt_onhit_reads_same_bonus_as_as_passive():
+    """[H-JHIN-AS-GROWTH] 치명적 속도 온힛 계수(1 + 추가 공속)와 패시브 AD 가 같은 추가 공속을 읽는다 —
+    레벨 성장 51%(18레벨)는 둘 다에서 빠진다."""
+    j = _jhin(["pd"], level=18)
+    lt = LethalTempo()
+    lt.stacks = 6                                   # 풀스택: 온힛 발동, 공속 28.8%
+    j.set_rune(lt)
+    bonus = j.get_total_bonus_as_percent()
+    assert bonus == pytest.approx(0.65 + 0.288)
+    assert bonus == j.passive_bonus_as()
+    p, m = lt.get_on_hit_damage(_target(), j)
+    assert p + m == pytest.approx(30 * (1 + 0.65 + 0.288) * 2 / 3)   # 18레벨 기본 30, 원거리 2/3
+
+
 # ── 평타 피해 ───────────────────────────────────────────────────────────────
 def test_crit_multiplier_is_075():
     """치명타 피해 = (2.0 + 치피 증가) × 0.75. 무한(+30%) + 유령(치확 합 50%)."""
@@ -122,6 +136,22 @@ def test_fourth_shot_does_not_inflate_passive_ad():
     assert p_base == pytest.approx(ad_before * 0.75 * 2.0, rel=1e-9)
 
 
+def test_fourth_shot_exec_gets_damage_amp_but_not_c44():
+    """[H-JHIN-EXEC-NOCRIT] 잃은 체력 항 = exec% × 잃은 체력 × 대미지 증폭(마무리 일격 8%) — C44(10%)는 평타 본체에만."""
+    j = _jhin(["c44"], level=11)
+    j.set_rune(CoupDeGrace())
+    j.init_combat_state()
+    tgt = Target(hp=3000, armor=0, magic_resist=0)
+    tgt.current_hp = 1000                           # 33% → 마무리 일격 발동, 잃은 체력 2000
+    for i in range(3):
+        j.get_one_hit_damage(tgt, float(i))
+    ad = j.total_ad
+    p_base, _, p_onhit, _, _, _ = j.get_one_hit_damage(tgt, 3.0)
+    assert j._last_damage_amp == pytest.approx(1.08)
+    assert p_onhit == pytest.approx(0.25 * 2000 * j._last_damage_amp)      # 증폭 O, C44 X
+    assert p_base == pytest.approx(ad * 0.75 * 2.0 * 1.08 * 1.10)          # 본체: 확정 치명타 × 증폭 × C44
+
+
 def test_exec_pct_by_level():
     """bin FourthShotExecutePercent: 1레벨 15%, 6레벨 +5%, 11레벨 +5%."""
     assert Jhin(level=1).fourth_shot_exec_pct == pytest.approx(0.15)
@@ -153,6 +183,25 @@ def test_q_cast_at_reload_start():
     assert [t for t, _ in history[1:10]] == pytest.approx(RELOAD_SHOTS_LV1)
 
 
+def test_q_at_end_of_reload_costs_its_cast_time():
+    """Q 시전 0.25초는 흡수형 잠금이다. 마나가 재장전 끝 0.1초 전(7.2)에야 차면 Q 를 거기서 쓰고,
+    시전이 재장전 끝(7.3)을 넘친 만큼 다음 발사가 Q 시각 + 0.25 = 7.45 로 밀린다."""
+    j = Jhin(level=1, q_level=1, w_enabled=False)
+    start_mana = Jhin.Q_MANA[0] - j.mana_regen_per_sec * 7.2   # 1레벨 초당 1.2 → 7.2초에 정확히 40
+    base_init = j.init_combat_state
+
+    def init_with_low_mana(skill_plan=None):
+        base_init(skill_plan)
+        j.current_mana = start_mana                  # 첫 재장전 시작(4.8)에는 37.12 라 못 쓴다
+
+    j.init_combat_state = init_with_low_mana
+    _run(j)
+    assert j.shot_times[:4] == pytest.approx([0, 1.6, 3.2, 4.8])
+    assert j.q_cast_times[0] == pytest.approx(7.2, abs=1e-6)
+    assert j.shot_times[4] >= j.q_cast_times[0] + Jhin.Q_CAST - 1e-9
+    assert j.shot_times[4] == pytest.approx(7.45, abs=1e-6)
+
+
 def test_w_lockout_after_shot():
     """W 는 첫 탄 직후(0.0)에 쓰고, 다음 발사는 W 시작 + 선딜 0.75 + 후딜 0.25 + 평타 준비 동작(15.625%/공속)."""
     j = Jhin(level=18, q_enabled=False)
@@ -160,19 +209,26 @@ def test_w_lockout_after_shot():
     assert j.w_cast_times[0] == pytest.approx(0.0, abs=1e-9)
     assert j.shot_times[0] == pytest.approx(0.0, abs=1e-9)
     assert j.shot_times[1] == pytest.approx(1.0 + 0.15625 / 0.944, abs=1e-3)
+    # 쿨 12초 → 12.0 이후 첫 발사(그 탄이 1~3번째라면) 직후에 두 번째 W
+    first_after_12 = next(t for t in j.shot_times if t >= 12.0 - 1e-9)
+    assert j.w_cast_times[1] == pytest.approx(first_after_12)
 
 
-def test_w_waits_for_shot_after_reload():
-    """W 쿨이 4번째 탄과 재장전 끝 사이에 돌아오면, 재장전 중·4번째 탄 직후가 아니라
+@pytest.mark.parametrize("w_cd", [4.0, 3.0])
+def test_w_waits_for_shot_after_reload(w_cd):
+    """W 쿨이 4번째 탄 직전(3.0) 또는 재장전 구간 안(4.0)에 돌아오면, 4번째 탄 직후·재장전 중이 아니라
     재장전 뒤 첫 발사 직후에 쓴다."""
     j = Jhin(level=18, q_enabled=False)
-    j.W_CD = 4.0                                     # 0초 W → 4.0초에 쿨 복귀(재장전 구간 안)
+    j.W_CD = w_cd                                    # 0초 W → w_cd 초에 쿨 복귀
     _run(j)
-    fourth, first_after = j.shot_times[3], j.shot_times[4]
-    assert fourth < 4.0 < fourth + Jhin.RELOAD     # 전제: 쿨 복귀가 재장전 구간 안이다
+    third, fourth, first_after = j.shot_times[2], j.shot_times[3], j.shot_times[4]
+    if w_cd == 4.0:
+        assert fourth < w_cd < fourth + Jhin.RELOAD   # 전제: 쿨 복귀가 재장전 구간 안
+    else:
+        assert third < w_cd < fourth                  # 전제: 쿨 복귀가 3번째와 4번째 탄 사이
     assert first_after == pytest.approx(fourth + Jhin.RELOAD)
     assert j.w_cast_times[0] == pytest.approx(0.0, abs=1e-9)
-    assert j.w_cast_times[1] == pytest.approx(first_after)
+    assert j.w_cast_times[1] == j.shot_times[4]
 
 
 def test_q_w_damage_formula():

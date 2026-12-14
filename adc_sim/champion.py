@@ -3341,7 +3341,8 @@ class Jhin(Champion):
       · 치명타 피해 = (2.0 + 치명타 피해 증가) × 0.75 — bin `CritReductionPercent 0.25`, Wiki `crit_mod 0.75`.
       · 4번째 탄 = 확정 치명타 + 대상 잃은 체력 15/20/25%(1·6·11레벨) 물리 — bin `FourthShotExecutePercent`.
       · 탄창 4발, 4번째 탄 발사 시각부터 2.5초 재장전(흡수형 `cast_lockout_until`) — bin `MaxAmmo` · `ReloadTime`.
-      · Q: 재장전 구간 안에서만 시전 → 시전 0.25초가 재장전에 묻혀 평타 손실 0.
+      · Q: 재장전 구간 안에서만 시전. 시전 0.25초(bin `spellCastTime`)는 흡수형 잠금이다 — 재장전 시작에
+        쓰면(보통의 경우) 재장전에 묻혀 손실 0, 재장전 끝 0.25초 안에 쓰면(마나 대기 등) 넘친 만큼 평타가 밀린다.
       · W: 1~3번째 탄 직후 시전. 선딜 0.75 + 후딜 0.25 + 다음 평타 준비 동작(15.625% ÷ 공속)만큼 평타 잠금
         (사용자 결정 2026-12-15: W 의 선딜·후딜은 재장전에 숨기지 않고 평타 시간에서 뺀다).
       · E(덫)·R(커튼 콜) 미모델(사용자 결정 2026-12-15) — 단일 대상 지속딜 비교에서 제외.
@@ -3364,6 +3365,7 @@ class Jhin(Champion):
     Q_AP_RATIO = 0.6                                # bin mCoefficient 0.6
     Q_CD = [7.0, 6.5, 6.0, 5.5, 5.0]                # bin cooldownTime[1..5] · DDragon
     Q_MANA = [40.0, 45.0, 50.0, 55.0, 60.0]         # bin mana[0..4] · DDragon
+    Q_CAST = 0.25                                   # bin JhinQ spellCastTime · Wiki 0.25(흡수형 잠금)
 
     W_BASE = [70.0, 105.0, 140.0, 175.0, 210.0]     # bin JhinW BaseDamage[1..5]
     W_AD_RATIO = 0.5                                # 총 AD
@@ -3425,14 +3427,20 @@ class Jhin(Champion):
         level_growth = growth_at_level(self.as_growth, self.level) / 100
         return round(self.base_as * (1.0 + level_growth), 3)
 
-    def passive_bonus_as(self):
-        """패시브 AD 변환용 추가 공속 = 베이스 총 추가 공속 − 레벨 성장분(아이템 + 파편·패키지 + 룬).
+    def get_total_bonus_as_percent(self):
+        """진의 추가 공속 = 베이스 총 추가 공속 − 레벨 성장분(아이템 + 파편·패키지 + 룬).
 
-        [H-JHIN-AS-GROWTH] 레벨 성장분은 넣지 않는다 — Wiki 토론(2016) "growth AS 는 진 스케일링에
-        안 들어간다". 연습 모드 18레벨 무템 AD 195.6 이면 유지, 216.3 이면 이 가설을 기각한다.
+        [H-JHIN-AS-GROWTH] 레벨 성장분은 진에게 "기본 공속"이라 추가 공속에 넣지 않는다 — Wiki 토론(2016)
+        "growth AS 는 진 스케일링에 안 들어간다". 패시브 AD 변환과 치명적 속도 온힛 계수가 이 한 값을 같이 읽는다.
+        연습 모드 18레벨 무템 AD 195.6 이면 유지, 216.3 이면 이 가설을 기각한다.
+        (베이스 값에서 빼는 형태로 둔다 — 패시브 AD 를 처음 구현 때와 비트 단위로 같게 유지.)
         """
         level_growth = growth_at_level(self.as_growth, self.level) / 100
-        return self.get_total_bonus_as_percent() - level_growth
+        return super().get_total_bonus_as_percent() - level_growth
+
+    def passive_bonus_as(self):
+        """패시브 AD 변환용 추가 공속 = `get_total_bonus_as_percent()`(레벨 성장분 제외). [H-JHIN-AS-GROWTH]"""
+        return self.get_total_bonus_as_percent()
 
     @property
     def passive_ad_pct(self):
@@ -3517,10 +3525,13 @@ class Jhin(Champion):
 
     # ── 엔진 스킬 인터페이스 ─────────────────────────────────────────────────
     def init_combat_state(self, skill_plan=None):
+        """전투 시작: 베이스(마나 풀충전·시전 잠금 0) 다음에 탄창 4발·쿨 0·검증 기록을 비운다.
+        skill_plan 은 쓰지 않는다(베이스 시그니처 유지)."""
         super().init_combat_state(skill_plan)
         self._reset_skill_state()
 
     def advance_combat_time(self, delta_time, current_time, target):
+        """delta_time 만큼 시간을 흘린다: 베이스(마나 재생) 다음에 Q·W 남은 쿨을 줄인다(0 아래로 안 내려감)."""
         super().advance_combat_time(delta_time, current_time, target)
         if delta_time > 0:
             for k in ("q", "w"):
@@ -3554,7 +3565,8 @@ class Jhin(Champion):
     def pop_due_skill_events(self, current_time, target):
         """Q(재장전 중) → W(1~3번째 탄 직후). 둘 다 스킬 적중 물리 이벤트, cast_spell(주문검)·마나·가속을 거친다.
 
-        Q = (기본 + 계수 × 총 AD + 0.6 × AP) × 스킬 증폭. 시전 잠금 없음(재장전 안에 묻힌다).
+        Q = (기본 + 계수 × 총 AD + 0.6 × AP) × 스킬 증폭. 시전 0.25초는 흡수형 잠금
+        `max(기존, t + Q_CAST)` — 재장전 시작에 쓰면 재장전(t + 2.5)에 묻히고, 끝 0.25초 안이면 넘친 만큼 민다.
         W = (기본 + 0.5 × 총 AD) × 스킬 증폭, 피해는 시전 시각에 넣는다. W 시작 = 직전 탄의 발사 시각
         (엔진 nudge 를 빼고 기록). 다음 발사는 W 시작 + 선딜 + 후딜 + 평타 준비 동작보다 빠를 수 없다.
         """
@@ -3564,6 +3576,7 @@ class Jhin(Champion):
             self.spend_mana(self.mana_cost["q"])
             self.cooldowns_remaining["q"] = self.apply_haste_to_cooldown(self.Q_CD[self.q_level - 1])
             self.cast_spell(current_time)
+            self.cast_lockout_until = max(getattr(self, "cast_lockout_until", 0.0), current_time + self.Q_CAST)
             raw = (self.Q_BASE[self.q_level - 1] + self.Q_AD_RATIO[self.q_level - 1] * self.total_ad
                    + self.Q_AP_RATIO * self.total_ap) * self._damage_amp(target)
             self.q_cast_times.append(current_time)
