@@ -25,15 +25,19 @@ def test_jinx_base_stats():
 
 
 def test_jinx_w_data():
-    """W(Zap!) 상수: base [10,60,110,160,210], 140% 총AD(16.24; 옛 추가AD), 쿨 8→4, 마나 45→65(랭크별, 16.24; 옛 40→60)."""
+    """W(Zap!) 상수: base [10,60,110,160,210], 140% 총AD(16.24; 옛 추가AD), 쿨 8→4, 마나 40→60(랭크별).
+
+    마나: 2026-12-13 갱신 때 CDragon `mana` 배열을 0랭크부터로 잘못 읽어 45~65 로 밀렸던 것을 되돌렸다
+    (사용자 승인 2026-12-15). 근거: DDragon 16.24.1 `JinxW.cost` 40/45/50/55/60, CDragon bin `JinxW.mana[0..4]`.
+    """
     assert Jinx.W_BASE == [10.0, 60.0, 110.0, 160.0, 210.0]
     assert abs(Jinx.W_TOTAL_AD_RATIO - 1.40) < 1e-9
     assert not hasattr(Jinx, "W_BONUS_AD_RATIO")   # 옛 추가AD 상수가 남아 혼동을 부르지 않게
     assert Jinx.W_CD == [8.0, 7.0, 6.0, 5.0, 4.0]
-    assert Jinx.W_MANA == [45.0, 50.0, 55.0, 60.0, 65.0]
+    assert Jinx.W_MANA == [40.0, 45.0, 50.0, 55.0, 60.0]
     # w_level 랭크별 마나 게이트가 mana_cost 로 세팅
-    assert Jinx(w_level=1).mana_cost["w"] == 45.0
-    assert Jinx(w_level=5).mana_cost["w"] == 65.0
+    assert Jinx(w_level=1).mana_cost["w"] == 40.0
+    assert Jinx(w_level=5).mana_cost["w"] == 60.0
 
 
 def test_jinx_w_damage_is_total_ad_physical():

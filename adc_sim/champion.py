@@ -704,10 +704,12 @@ class Jinx(Champion):
     # 16.24 갱신(사용자 승인 2026-12-13, docs/coach/patch_diff*.md): CDragon 16.24 bin `ADRatio`(mStatFormula 없음) = **총** AD. 옛 값은 추가 AD 1.4.
     W_TOTAL_AD_RATIO = 1.40                        # +140% 총AD [Hypothesis: mStatFormula 생략 = 총 AD]
     W_CD = [8.0, 7.0, 6.0, 5.0, 4.0]               # 랭크별 쿨다운(초, AH 적용)
-    W_MANA = [45.0, 50.0, 55.0, 60.0, 65.0]        # 랭크별 마나  # 16.24 갱신(사용자 승인 2026-12-13, docs/coach/patch_diff*.md): 40~60→45~65
+    # 랭크별 마나. 2026-12-13 갱신 때 bin `mana` 배열(1랭크부터 시작)을 0랭크부터로 읽어 45~65 로 밀렸던 것을
+    # 라이브 값으로 되돌렸다(사용자 승인 2026-12-15. 근거: DDragon 16.24.1 `JinxW.cost`, CDragon bin `JinxW.mana[0..4]`).
+    W_MANA = [40.0, 45.0, 50.0, 55.0, 60.0]
 
     def __init__(self, level=1, q_level=5, w_level=5, minigun_stacks=3, q_mode="minigun"):
-        # 검증값(패치16.13 · CDragon raw + Wiki V26.04 + Meraki 3중교차): AD 59(+3.25), AS 0.625(+1% — V26.01 너프)
+        # 검증값(패치16.13 · CDragon raw + Wiki V26.04 + Meraki 3중교차, 16.24 갱신): AD 59(+3.0), AS 0.625(+1% — V26.01 너프)
         super().__init__(
             name="Jinx",
             base_ad=59,
@@ -817,12 +819,14 @@ class Jinx(Champion):
         return (name, 0.0, 0.0, False)
 
     def _cast_w(self, time):
-        """W Zap! — 순수 물리 넛지. 계수 140% 추가AD(bonus AD). 크리·평타온힛 미적용
+        """W Zap! — 순수 물리 넛지. 계수 140% **총** AD. 크리·평타온힛 미적용
         (get_on_skill_hit_damage 미오버라이드 → base가 manamune류 스킬훅만 처리).
-        방어/방관 경감은 엔진 calculate_mitigation."""
+        방어/방관 경감은 엔진 calculate_mitigation.
+
+        [Hypothesis] 총 AD: CDragon 16.24 bin `ADRatio` 에 `mStatFormula` 가 없어 총 AD 로 읽었다(16.24 갱신,
+        사용자 승인 2026-12-13). 옛 모델은 추가 AD 였다. 반환 (phys, magic=0.0)."""
         self._combat_time = time
         idx = self.w_level - 1
-        bonus_ad = max(0.0, self.total_ad - self.base_attack_ad)
         phys = self.W_BASE[idx] + (self.W_TOTAL_AD_RATIO * self.total_ad)
         self.cooldowns_remaining["w"] = self.apply_haste_to_cooldown(self.W_CD[idx])
         self.cast_spell(time)   # 주문검 장전(있으면); 없으면 no-op
@@ -1189,7 +1193,9 @@ class KaiSa(Champion):
         # 스킬 데이터
         self.q_cd = [10, 9, 8, 7, 6]
         self.q_missile_base = [35, 50, 65, 80, 95]  # 16.24 갱신(사용자 승인 2026-12-13, docs/coach/patch_diff*.md): 미사일 40~100→35~95, 추가AD 0.5→0.55, AP 0.2→0.15
-        self.w_cd = [22, 20, 18, 16, 14]
+        # W 쿨: 라이브 16.24 값(사용자 승인 2026-12-15). CDragon bin `KaisaW.Cooldown.values[1..5]`,
+        # DDragon 16.24.1 `cooldown`, 위키 V26.13 일치. 옛 22/20/18/16/14 는 bin 의 낡은 필드 `cooldownTime` 이었다.
+        self.w_cd = [20, 18.5, 17, 15.5, 14]
         self.w_base = [30, 55, 80, 105, 130]
         self.e_cd = [16, 14.5, 13, 11.5, 10]
         self.e_as_bonus = [0.40, 0.50, 0.60, 0.70, 0.80]
@@ -1200,8 +1206,10 @@ class KaiSa(Champion):
         # 쿨타임/버프 상태
         self.cooldowns_remaining = {"q": 0.0, "w": 0.0, "e": 0.0, "r": 0.0}
         # 스킬 마나 비용 (Task 5 확정). [spec §3.5]
-        # 16.24 갱신(사용자 승인 2026-12-13, docs/coach/patch_diff*.md): W 마나 75 고정 → 랭크별 60/65/70/75/85
-        self.mana_cost = {"q": 55.0, "w": [60.0, 65.0, 70.0, 75.0, 85.0][self.w_level - 1], "e": 30.0, "r": 100.0}
+        # 16.24 갱신(사용자 승인 2026-12-13, docs/coach/patch_diff*.md): W 마나 75 고정 → 랭크별.
+        # 2026-12-13 값 60/65/70/75/85 는 bin `mana` 배열(1랭크부터 시작)을 0랭크부터로 읽어 한 칸 밀린 것이라
+        # 55/60/65/70/75 로 바로잡았다(사용자 승인 2026-12-15. 근거: CDragon bin `KaisaW.mana[0..4]`, DDragon 16.24.1 `cost`).
+        self.mana_cost = {"q": 55.0, "w": [55.0, 60.0, 65.0, 70.0, 75.0][self.w_level - 1], "e": 30.0, "r": 100.0}
         self.e_active = False
         self.e_end_time = 0.0
         self.e_buff_applied = False
@@ -1293,10 +1301,10 @@ class KaiSa(Champion):
     def _apply_single_plasma_stack(self, target, time, include_passive_damage=True):
         """
         플라즈마 1회 적용 시 피해:
-        - 기본 공격 계열(include_passive_damage=True):
-          기본 추가 피해 + 현재 중첩 기반 추가 피해
-        - 스택 부여 계열(include_passive_damage=False, 예: W):
-          스택/폭발만 처리
+        - include_passive_damage=True: 기본 추가 피해 + 현재 중첩 기반 추가 피해.
+          평타(`get_champion_onhit`)와 W 공허추적자(`_cast_w`) 둘 다 이 경로다 — 위키: 평타나 공허추적자로
+          쌓인 중첩은 패시브 피해를 준다(2026-12-15 확인, 사용자 승인. 옛 독스트링은 W 를 "스택만" 으로 잘못 적었다).
+        - include_passive_damage=False: 스택/폭발만 처리. 지금 이 경로로 부르는 곳은 없다.
         - 4중첩 상태에서 다음(5번째) 적용이면 폭발 피해 후 중첩 초기화
         """
         pre_stacks, _ = self._get_plasma(target, time)
@@ -1369,7 +1377,8 @@ class KaiSa(Champion):
 
     def on_basic_attack(self, time):
         """충전(Supercharge) 패시브: 평타마다 E 남은 쿨다운 0.5초 감소. [실제 KaiSa 메커니즘]
-        엔진이 평타당 1회 호출(on_hit 아님 — 구인수 proc_count 에 안 곱해지도록)."""
+        엔진이 평타당 1회 호출(on_hit 아님 — 구인수 proc_count 에 안 곱해지도록).
+        E 쿨감은 이곳 하나뿐이다 — `get_one_hit_damage` 의 중복 쿨감은 2026-12-15 에 지웠다(사용자 승인)."""
         self.cooldowns_remaining["e"] = max(0.0, self.cooldowns_remaining["e"] - 0.5)
 
     def _can_cast_skill(self, skill_name):
@@ -1532,12 +1541,14 @@ class KaiSa(Champion):
         return events
 
     def get_one_hit_damage(self, target, time=0):
-        self._combat_time = time
-        p_base, m_base, p_onhit, m_onhit, pt_base, pt_onhit = super().get_one_hit_damage(target, time)
+        """평타 피해. 전투 시각만 남기고(플라즈마 만료가 `_combat_time` 을 읽는다) 나머지는 베이스에 맡긴다.
 
-        # E: 기본 공격 시 쿨타임 0.5초 감소
-        self.cooldowns_remaining["e"] = max(0.0, self.cooldowns_remaining["e"] - 0.5)
-        return p_base, m_base, p_onhit, m_onhit, pt_base, pt_onhit
+        E 평타당 쿨감은 `on_basic_attack` 한 곳에서만 한다. 여기 있던 0.5초 쿨감(2026-02-21 부터)이 2026-07-01 에 들어온
+        `on_basic_attack` 과 겹쳐 평타당 1.0초가 줄던 것을 지웠다(사용자 승인 2026-12-15. 근거: DDragon 16.24.1 `KaisaE`
+        툴팁 e4 = 0.5, CDragon bin `KaisaE.mEffectAmount[3]` = 0.5). 테스트 `tests/test_kaisa_skills.py`.
+        """
+        self._combat_time = time
+        return super().get_one_hit_damage(target, time)
 
 
 class Corki(Champion):
