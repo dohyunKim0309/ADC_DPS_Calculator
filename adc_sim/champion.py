@@ -1541,6 +1541,16 @@ class KaiSa(Champion):
 
 
 class Corki(Champion):
+    # R 재충전 단축(평타 적중당) = R_REFUND_BASE × (1 + R_REFUND_CRIT_RATIO × 치명타 확률) — 2~6초.
+    # CDragon corki bin `MissileBarrage`: CDReductionOnHit = 2, AttackRefund 계수 2.0 × mStat 8(치명타 확률).
+    # 사용자 승인 2026-12-15.
+    R_REFUND_BASE = 2.0
+    R_REFUND_CRIT_RATIO = 2.0
+    # E 방어력·마저 감소 지속 = 분사 시간 + 중첩 지속(CDragon corki bin `GGun`: SprayDuration 4,
+    # ShredDuration 2, ShredCap 4, TicksPerSecond 4). 사용자 승인 2026-12-15.
+    E_SPRAY_DURATION = 4.0
+    E_SHRED_DURATION = 2.0
+
     def __init__(self, level=1, q_level=5, e_level=5, r_level=3, w_level=5):
         super().__init__(
             name="Corki",
@@ -1611,7 +1621,14 @@ class Corki(Champion):
         self.r_charge_remaining = None
         self.cooldowns_remaining = {"q": 0.0, "w": 0.0, "e": 0.0, "r_cast": self.r_initial_delay}
         # 스킬 마나 비용 (Task 5 확정). [spec §3.5]
-        self.mana_cost = {"q": 80.0, "w": 100.0, "e": 70.0, "r": 35.0}
+        # 랭크별로 바꿈(사용자 승인 2026-12-15): CDragon corki bin `mana` 배열(1랭크부터) = DDragon 16.24.1 `cost`.
+        # Q 60~80, W 80~100, E 50~70, R 35 고정. 옛 값은 최대 랭크 고정(80/100/70)이었다 — 측정 영향 0%.
+        self.mana_cost = {
+            "q": [60.0, 65.0, 70.0, 75.0, 80.0][self.q_level - 1],
+            "w": [80.0, 85.0, 90.0, 95.0, 100.0][self.w_level - 1],
+            "e": [50.0, 55.0, 60.0, 65.0, 70.0][self.e_level - 1],
+            "r": 35.0,
+        }
 
         # 스킬 스케줄 상태
         self.manual_skill_casts = []
@@ -1661,7 +1678,12 @@ class Corki(Champion):
         target.armor = max(-99.0, target.armor - shred)
         target.magic_resist = max(-99.0, target.magic_resist - shred)
         self.e_debuff_target = target
-        self.e_debuff_end_time = time + 2.0
+        # 감소 지속 = 분사 4초 + 중첩 2초 = 시전부터 6초(사용자 승인 2026-12-15).
+        # 라이브: 틱(초당 4회)마다 2초짜리 중첩을 걸고 다음 틱이 갱신 → 마지막 틱(4초) 뒤 2초까지 남는다.
+        # [Hypothesis] 단순화: 중첩 램프(틱마다 ShredMax/ShredCap = 1/4씩, 4틱 ≈ 1초에 최대)는 모델하지 않고
+        # 시전 즉시 최대치를 건다 — E 피해도 시전 시각에 한 번에 넣으므로 같은 가정이다. 고정 더미가
+        # 분사 4초 내내 부채꼴 안에 있다고 본다.
+        self.e_debuff_end_time = time + self.E_SPRAY_DURATION + self.E_SHRED_DURATION
         self.e_debuff_armor = shred
         self.e_debuff_mr = shred
 
@@ -1820,6 +1842,12 @@ class Corki(Champion):
 
     def get_one_hit_damage(self, target, time=0):
         self._combat_time = time
+        # 주문검 기록은 이번 평타에서 발동한 몫만 남도록 평타 직전에 비운다. 아이템은 발동할 때만
+        # 기록하므로(같은 평타의 구인수 팬텀 히트·황혼 추가 적용 호출이 지우지 않는다) 발동 1회분이
+        # 그대로 남고, 다음 평타로 넘어가 다시 더해지지도 않는다. 사용자 승인 2026-12-15.
+        for item in self.inventory:
+            if hasattr(item, "last_spellblade_damage"):
+                item.last_spellblade_damage = 0.0
         p_base, m_base, p_onhit, m_onhit, pt_base, pt_onhit = super().get_one_hit_damage(target, time)
 
         # 패시브: 기본 공격/주문검 대미지의 20% 고정 피해
@@ -1829,8 +1857,12 @@ class Corki(Champion):
         pt_base += 0.2 * (p_base + spellblade_phys)
 
         # R 충전시간 단축: 챔피언 대상 기본 공격 적중 시
+        # 라이브 16.24: CDReductionOnHit(2) × (1 + 2.0 × 치명타 확률) = 2~6초
+        # (CDragon corki bin `MissileBarrage.AttackRefund` — mStat 8 = 치명타 확률,
+        #  LoL Wiki V26.14 "2 – 6 (based on critical strike chance)"). 사용자 승인 2026-12-15.
+        # 옛 식 `2 + 2 × crit_damage_modifier` 는 치명타 피해 배수를 읽어 늘 약 6초였다.
         if self.r_charges < self.r_max_charges and self.r_charge_remaining is not None:
-            reduction = 2.0 + (self.crit_damage_modifier * 2.0)
+            reduction = self.R_REFUND_BASE * (1.0 + self.R_REFUND_CRIT_RATIO * self.crit_chance)
             self.r_charge_remaining = max(0.0, self.r_charge_remaining - reduction)
             self._update_r_charges(0.0)
 
@@ -1840,19 +1872,19 @@ class Corki(Champion):
 class Ezreal(Champion):
     """이즈리얼 — 스킬샷 포크형 원딜. [Hypothesis 다수 — 스펙 §9 참조]
 
-    모델: 평타 연속 + Q/W/E 쿨마다 시전(R 제외). 마나 자원 미모델(무한마나)이나
-    마나무네 스택은 on_hit/on_skill_hit로 정확 충전됨.
+    모델: 평타 연속 + Q/W/E 쿨마다 시전(R 제외). 마나는 하드 바운드 자원(mana_cost 게이트, Q 마나 랭크별)이고
+    마나무네 스택은 on_hit/on_skill_hit로 충전된다.
     - 패시브 Rising Spell Force[H]: 스킬 적중당 공속 +10%/스택, 최대 5, 6초(적중 시 갱신).
-    - Q Mystic Shot[H]: 물리(비치명) base + 1.30*총AD + 0.15*AP. 적중 시 전 스킬 −1.5초.
+    - Q Mystic Shot[H]: 물리(비치명) base + 1.30*총AD + 0.4*AP. 적중 시 전 스킬 −1.5초.
       온힛 적용(Manamune/Muramana·룬=엔진 스킬경로; Kraken/BotRK/Guinsoo/Terminus/Nashor's/
       Wit's End=allow-list 로컬). 주문검은 장전만(다음 평타서 발동).
-    - W Essence Flux[H]: 마법 base + 1.0*추가AD + 0.9*AP(단일 더미 즉시 기폭 단순화).
+    - W Essence Flux[H]: 마법 base + 1.15*추가AD + 1.0*AP(단일 더미 즉시 기폭 단순화).
     - E Arcane Shift[H]: 마법 base + 0.6*추가AD + 0.75*AP.
     수치/가설 출처: docs/superpowers/specs/2026-06-24-ezreal-design.md
     """
 
     # Q 온힛 allow-list(이름 기준). Manamune(스킬경로)/주문검(평타)/에너자이즈드(평타) 제외.
-    # 주의: Wit's End 는 현재 items_data 미등록(빌드 불가)이라 사실상 비활성 — 추후 등록 시 자동 적용.
+    # 주의: Wit's End(`wit`)는 items_data 에 등록돼 있지만 이즈리얼 후보 풀에 없어 탐색에서는 나오지 않는다 — 풀에 넣으면 자동 적용.
     Q_ONHIT_ALLOW = {
         "Kraken Slayer", "Blade of the Ruined King", "Guinsoo's Rageblade",
         "Terminus", "Nashor's Tooth", "Wit's End",
@@ -2651,13 +2683,14 @@ class Vayne(Champion):
 class Azir(Champion):
     """Azir — 모래 병사(W) 기본 공격 대체형 AP 지속 딜러. [Hypothesis 다수 — spec 2026-08-27 §9]
 
-    풀킷: 병사 공격(평타 대체, 마법·온힛 50%·추가 병사 25%) + W 충전/수명 이벤트 추적 + Q(마법 넛지, 쿨마다)
+    풀킷: 병사 공격(평타 대체, 마법·온힛 67%(W_ONHIT_MULT)·추가 병사 25%) + W 충전/수명 이벤트 추적 + Q(마법 넛지, 쿨마다)
     + E(돌진 마법 넛지 + 병사 충전 +1) + R(t=0 1회 마법 버스트). 마나는 Phase 0 엔진으로 하드 바운드.
     수치 출처: spec §2 (나무위키 2026-08-27 + LoL Wiki V26.16 + CDragon bin 3소스 일치).
 
     베이스 대비 차이(전부 이 클래스 안에서만 처리 — 베이스/엔진 무수정):
       · get_one_hit_damage 완전 오버라이드: phys_base=0, magic_base=W 병사 피해 × (1+0.25(n−1)),
-        아이템 온힛(내셔·리치베인) ×0.5, PtA 폭발 ×1.0, LT 온힛 ×0.5 (전부 사용자 확정 2026-08-27).
+        아이템 온힛(내셔·리치베인) ×0.67, PtA 폭발 ×1.0, LT 온힛 ×0.67 (구조는 사용자 확정 2026-08-27, 0.5→0.67 은
+        16.24 bin OnHitMultiplier·사용자 확인 2026-12-13).
       · 스킬 효과 훅 `_apply_spell_effects` — 병사 타격·Q·E·R·벨트 액티브마다 아이템 on_spell_effect 호출
         (루덴 즉시피해, 리안드리/어둠불꽃/악의 DoT 등록, 핏빛 저주 마저 감소, 지평선 증폭).
       · DoT 는 0.5s 틱 스킬 이벤트(is_skill_hit=True)로 방출 → 엔진이 마저 경감·누적. 스킬/DoT 에도
@@ -2696,8 +2729,8 @@ class Azir(Champion):
     R_CD = [120.0, 105.0, 90.0]
     R_MANA = 100.0
     R_CAST_TIME = 0.5
-    # ── 룬 온힛 배율 — **사용자 확정 2026-08-27**: PtA 3타 폭발=100%(온어택), LT 풀스택 온힛=50%,
-    #    아이템 온힛(내셔·리치베인 등)=50%. 미등록 룬은 50%.
+    # ── 룬 온힛 배율 — **사용자 확정 2026-08-27**: PtA 3타 폭발=100%(온어택), LT 풀스택 온힛=67%,
+    #    아이템 온힛(내셔·리치베인 등)=67%. 미등록 룬은 W_ONHIT_MULT(0.67).
     # 치속 풀스택 온힛은 병사 온힛 배율(bin OnHitMultiplier)을 그대로 받는다 → W_ONHIT_MULT 와 같이 0.67(16.24).
     RUNE_ONHIT_FACTOR = {"Lethal Tempo": W_ONHIT_MULT, "Press the Attack": 1.0}
     # ── 미드 퀘스트 보상 [H-AZIR-4] (Wiki V26.11: 총AP 8% + 추가AD 8%)
@@ -3069,7 +3102,7 @@ class Azir(Champion):
 
     # ── 병사 공격(평타 대체) ────────────────────────────────────────────────
     def get_one_hit_damage(self, target, time=0):
-        """병사 공격 1회: (0, W마법×병사배율, 물리온힛, 마법온힛, 0, 고정온힛). 온힛 50% [W_ONHIT_MULT].
+        """병사 공격 1회: (0, W마법×병사배율, 물리온힛, 마법온힛, 0, 고정온힛). 온힛 ×W_ONHIT_MULT(0.67).
         병사가 없으면(이론상 마나 고갈 등) 아지르 본체 평타로 폴백(베이스)."""
         self._combat_time = time
         if self.soldier_count() <= 0:

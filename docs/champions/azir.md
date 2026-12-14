@@ -155,7 +155,6 @@
 - C44 는 아지르 증폭에서 빠진다(`_damage_amp`) — 들어도 스탯만 받는다.
 - `azir.GAMMA` 는 `DEFAULT_DISCOUNT_GAMMA` 를 직접 읽고 `tests/test_ranking_scoring.py` 의 검사 대상도 아니다.
   `RANKING_GAMMA_OVERRIDES` 에 아지르를 넣어도 반영되지 않는다.
-- `Azir` docstring 은 온힛 배율을 0.5 로 적고 있지만 코드 상수는 0.67 이다. 상수가 정본이다.
 - 동작 클래스에 남은 스탯 리터럴(예: 핏빛 저주 2500골드, 로켓 벨트 가속 20)은 낡았다 — 생성 시 데이터가 덮어쓴다.
 - 컨트롤 키가 풀에서 빠지면 `RuntimeError` 다(`rank_builds`).
 
@@ -167,5 +166,6 @@
   설계 문서의 "power_compare 9번째"와 달리 코드에서는 8번째다.
 - 2026-12-13: 패치 16.24 — 병사 온힛 배율 0.5 → 0.67(사용자 확인), W 마나 40~20 → 35~20, Q 마나 70~110 → 80~110,
   마나 성장 40 → 50, 사거리 525 → 550. 핏빛 저주 2500 → 2900골드·AP 60 → 65·체력 350 → 400, 로켓 벨트 가속 20 → 10.
+- 2026-12-15: `Azir` docstring·주석과 리치베인 docstring 의 온힛 배율 0.5 를 0.67(`W_ONHIT_MULT`)로 맞춤. 동작 변경 없음.
 - 옛 문서의 "딜 아이템 전 슬롯"은 부정확했다 — rabadon · void · cryptbloom · wit 는 2코어부터다(2026-12-14 코드 대조).
 - 옛 문서의 "cryptbloom 은 void 와 공존 불가"는 terminus 와도 못 겹친다로 넓어졌다(`MAGIC_PEN_EXCLUSIVE`).

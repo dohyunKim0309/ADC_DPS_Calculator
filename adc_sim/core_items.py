@@ -278,7 +278,9 @@ class EssenceReaver(Item):
             self.last_activation_time = time
 
     def on_hit(self, target, champion):
-        self.last_spellblade_damage = 0.0
+        # last_spellblade_damage 는 발동할 때만 기록한다. 한 평타 안의 두 번째 on_hit 호출(구인수 팬텀 히트·
+        # 황혼과 새벽 추가 적용)이 지우면 코르키 패시브의 주문검 몫이 사라진다 — 비우는 쪽은 읽는 챔피언
+        # (Corki.get_one_hit_damage, 평타 직전). 사용자 승인 2026-12-15.
         # 주문검 효과 발동 (활성 상태에서 다음 기본 공격 1회)
         if self.is_spellblade_active:
             # 대미지: 기본 공격력 125% + 치명타 확률 * 50
@@ -317,7 +319,9 @@ class DuskAndDawn(Item):
             self.last_activation_time = time
 
     def on_hit(self, target, champion):
-        self.last_spellblade_damage = 0.0
+        # last_spellblade_damage 는 발동할 때만 기록한다. 한 평타 안의 두 번째 on_hit 호출(구인수 팬텀 히트·
+        # 황혼과 새벽 추가 적용)이 지우면 코르키 패시브의 주문검 몫이 사라진다 — 비우는 쪽은 읽는 챔피언
+        # (Corki.get_one_hit_damage, 평타 직전). 사용자 승인 2026-12-15.
         # 강화 평타 1회: 기본 공격력 75% + 주문력 10% 추가 마법피해 (버스트 1회 소비)
         if self.is_spellblade_active:
             magic = champion.base_attack_ad * 0.75 + champion.total_ap * 0.10
@@ -368,7 +372,9 @@ class TrinityForce(Item):
             self.last_activation_time = time
 
     def on_hit(self, target, champion):
-        self.last_spellblade_damage = 0.0
+        # last_spellblade_damage 는 발동할 때만 기록한다. 한 평타 안의 두 번째 on_hit 호출(구인수 팬텀 히트·
+        # 황혼과 새벽 추가 적용)이 지우면 코르키 패시브의 주문검 몫이 사라진다 — 비우는 쪽은 읽는 챔피언
+        # (Corki.get_one_hit_damage, 평타 직전). 사용자 승인 2026-12-15.
         current_time = getattr(champion, "_combat_time", 0.0)
 
         # 가속 버프 갱신 (엔진 내 이동속도 계산에는 아직 미연동)
@@ -943,7 +949,7 @@ class LiandrysTorment(Item):
 class LichBane(Item):
     """리치베인. 주문검: 스킬 사용 후 다음 기본 공격에 (기본AD 75% + AP 45%) 마법 온힛, 내부 쿨 1.5s
     (강화 평타 소비 시점 기준, Wiki V26.10). 준비 중 공속 +50%(get_bonus_as). 이속 6% 미모델.
-    아지르 병사 공격은 온힛 50% → 부모(Azir.get_one_hit_damage)가 0.5 배 적용."""
+    아지르 병사 공격은 온힛 67% → 부모(Azir.get_one_hit_damage)가 W_ONHIT_MULT(0.67) 배 적용."""
     def __init__(self):
         super().__init__("Lich Bane", ap=100, cdr=10)
         self.cost = 2900
@@ -957,7 +963,9 @@ class LichBane(Item):
             self.is_spellblade_active = True
 
     def on_hit(self, target, champion):
-        self.last_spellblade_damage = 0.0
+        # last_spellblade_damage 는 발동할 때만 기록한다. 한 평타 안의 두 번째 on_hit 호출(구인수 팬텀 히트·
+        # 황혼과 새벽 추가 적용)이 지우면 코르키 패시브의 주문검 몫이 사라진다 — 비우는 쪽은 읽는 챔피언
+        # (Corki.get_one_hit_damage, 평타 직전). 사용자 승인 2026-12-15.
         if self.is_spellblade_active:
             magic = champion.base_attack_ad * 0.75 + champion.total_ap * 0.45
             self.last_spellblade_damage = magic
