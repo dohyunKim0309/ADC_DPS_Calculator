@@ -108,12 +108,12 @@ def test_gamma_zero_ranks_by_pure_mdpg():
 def test_gamma_precedence(monkeypatch):
     """reco.gamma > RANKING_GAMMA_OVERRIDES > DEFAULT.
 
-    지금 설정엔 예외가 없으므로(유나라 0.7 은 2026-09-28 철회) 오버라이드 경로는 임시로 하나 넣어 검사한다.
+    유나라는 상시 0.7(2026-12-14 확정)이라 구분이 안 되므로, 오버라이드 경로는 카이사에 임시로 하나 넣어 검사한다.
     """
     assert R.resolve_gamma("Yunara") == pytest.approx(discount_gamma("yunara"))
-    monkeypatch.setitem(R.RANKING_GAMMA_OVERRIDES, "yunara", 0.7)
-    assert R.resolve_gamma("Yunara") == pytest.approx(0.7)
     assert R.resolve_gamma("KaiSa") == pytest.approx(DEFAULT_DISCOUNT_GAMMA)
+    monkeypatch.setitem(R.RANKING_GAMMA_OVERRIDES, "kaisa", 0.6)
+    assert R.resolve_gamma("KaiSa") == pytest.approx(0.6)
     assert R.resolve_gamma("Yunara", 0.3) == pytest.approx(0.3)
 
 
