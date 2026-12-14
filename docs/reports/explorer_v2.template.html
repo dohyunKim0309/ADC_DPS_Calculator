@@ -1,0 +1,895 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>__TITLE__</title>
+<meta name="claude:search" content="리그 오브 레전드 챔피언의 코어 아이템 순서를 DPS 시뮬레이션으로 비교하는 결정 탐색기입니다. 상대 타깃, 교전 적 수, 시작 패키지, 할인율 감마를 고르면 추천 경로와 각 코어 시점 최강 조합 대비 손해를 보여 줍니다. 상황 전체 비교표, 갈래가 보이는 빌드 트리, 후보 점수표, 누적 골드별 성장 곡선으로 구성됩니다.">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Gothic+A1:wght@500;700;900&amp;family=IBM+Plex+Sans+KR:wght@400;500;600&amp;family=IBM+Plex+Mono:wght@400;500;600&amp;display=swap">
+<style>
+  /* 레이아웃: 고정 조건 바 → 결론 → 상황 전체표 → 트리 → 곡선 → 접힌 설명. 위에서 아래로 "답 → 근거". */
+  :root{
+    --bg:#f4f6f9; --panel:#ffffff; --panel-2:#eef1f6; --line:#dde3ec; --line-soft:#e9edf3;
+    --ink:#0e141c; --ink-2:#48525f; --muted:#5f6b7a;
+    --accent:#2a78d6; --accent-ink:#1c5cab; --accent-soft:#d6e6fa;
+    --s1:#2a78d6; --s2:#eb6834; --s3:#1baf7a; --s4:#eda100;
+    --later:#9ec5f4; --loss:208,59,59;
+    --good:#0ca30c; --crit:#d03b3b;
+    --shadow:0 1px 2px rgba(14,20,28,.06), 0 10px 28px rgba(14,20,28,.05);
+    --mono:"IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+    --body:"IBM Plex Sans KR", system-ui, -apple-system, "Apple SD Gothic Neo", sans-serif;
+    --display:"Gothic A1", "IBM Plex Sans KR", system-ui, sans-serif;
+  }
+  @media (prefers-color-scheme: dark){
+    :root:not([data-theme="light"]){
+      color-scheme:dark;
+      --bg:#101318; --panel:#171b21; --panel-2:#1d222a; --line:#2b323c; --line-soft:#232932;
+      --ink:#f1f4f8; --ink-2:#b7c0cc; --muted:#8892a0;
+      --accent:#3987e5; --accent-ink:#86b6ef; --accent-soft:#1c3250;
+      --s1:#3987e5; --s2:#d95926; --s3:#199e70; --s4:#c98500;
+      --later:#27496f; --loss:230,103,103;
+      --good:#0ca30c; --crit:#e66767;
+      --shadow:0 1px 2px rgba(0,0,0,.45), 0 12px 30px rgba(0,0,0,.35);
+    }
+  }
+  :root[data-theme="dark"]{
+    color-scheme:dark;
+    --bg:#101318; --panel:#171b21; --panel-2:#1d222a; --line:#2b323c; --line-soft:#232932;
+    --ink:#f1f4f8; --ink-2:#b7c0cc; --muted:#8892a0;
+    --accent:#3987e5; --accent-ink:#86b6ef; --accent-soft:#1c3250;
+    --s1:#3987e5; --s2:#d95926; --s3:#199e70; --s4:#c98500;
+    --later:#27496f; --loss:230,103,103;
+    --good:#0ca30c; --crit:#e66767;
+    --shadow:0 1px 2px rgba(0,0,0,.45), 0 12px 30px rgba(0,0,0,.35);
+  }
+
+  *{box-sizing:border-box;}
+  body{margin:0; background:var(--bg); color:var(--ink); font-family:var(--body); line-height:1.6;}
+  .wrap{max-width:1120px; margin:0 auto; padding:28px 18px 56px; display:flex; flex-direction:column; gap:22px;}
+  h1,h2,h3{font-family:var(--display); text-wrap:balance; margin:0;}
+  h1{font-size:clamp(26px,5vw,38px); font-weight:900; letter-spacing:-.02em; line-height:1.15;}
+  h2{font-size:18px; font-weight:700; letter-spacing:-.01em;}
+  h3{font-size:14px; font-weight:700;}
+  p{margin:0;}
+  [hidden]{display:none !important;}
+  button{font-family:inherit; color:inherit;}
+  button:focus-visible, summary:focus-visible, input:focus-visible{outline:2px solid var(--accent); outline-offset:2px;}
+  .num{font-family:var(--mono); font-variant-numeric:tabular-nums;}
+  .muted{color:var(--muted);}
+
+  .head{display:flex; flex-direction:column; gap:8px;}
+  .eyebrow{font-size:11px; letter-spacing:.14em; text-transform:uppercase; color:var(--muted); font-weight:600;}
+  .lede{color:var(--ink-2); font-size:15px; max-width:64ch;}
+  .chips{display:flex; flex-wrap:wrap; gap:6px;}
+  .chip{font-size:11.5px; color:var(--ink-2); background:var(--panel-2); border:1px solid var(--line-soft);
+        border-radius:999px; padding:3px 10px; font-variant-numeric:tabular-nums;}
+
+  .warn{border:1px solid var(--crit); border-radius:12px; padding:12px 14px; background:var(--panel);
+        font-size:13px; color:var(--ink);}
+  .warn b{color:var(--crit);}
+  .warn code{font-family:var(--mono); font-size:11.5px; display:block; color:var(--ink-2); overflow-wrap:anywhere;}
+
+  /* ① 조건 바 */
+  .bar{background:var(--bg); padding:10px 0; display:flex; flex-wrap:wrap; gap:10px 14px;
+       border-bottom:1px solid var(--line);}
+  @media (min-width:760px){ .bar{position:sticky; top:0; z-index:20;} }
+  .ctl{display:flex; flex-direction:column; gap:5px; min-width:0; flex:1 1 auto;}
+  .ctl.wide{flex:1 1 250px;}
+  .ctl-label{font-size:11px; letter-spacing:.1em; color:var(--muted); font-weight:600;}
+  .switch{display:flex; flex-wrap:wrap; gap:4px; background:var(--panel); border:1px solid var(--line);
+          border-radius:11px; padding:4px;}
+  .switch button{flex:1 1 auto; min-width:44px; white-space:nowrap; font-size:12.5px; font-weight:600; color:var(--ink-2);
+          background:transparent; border:0; border-radius:7px; padding:7px 9px; cursor:pointer;}
+  .switch button:hover{background:var(--panel-2);}
+  .switch button[aria-pressed="true"]{background:var(--accent); color:#fff;}
+  .gamma{display:flex; align-items:center; gap:9px; background:var(--panel); border:1px solid var(--line);
+         border-radius:11px; padding:6px 10px; min-height:41px;}
+  .gamma input{flex:1 1 auto; min-width:60px; accent-color:var(--accent);}
+  .gamma .end{font-size:11.5px; color:var(--muted); font-weight:600; white-space:nowrap;}
+  .gamma output{font-family:var(--mono); font-weight:600; font-size:13px; min-width:52px; text-align:right; white-space:nowrap;}
+  .gamma button{font-size:11.5px; border:1px solid var(--line); background:var(--panel-2); border-radius:7px;
+         padding:4px 8px; cursor:pointer; white-space:nowrap;}
+  .gamma button:disabled{opacity:.45; cursor:default;}
+
+  .card{background:var(--panel); border:1px solid var(--line); border-radius:16px; padding:18px;
+        box-shadow:var(--shadow); display:flex; flex-direction:column; gap:12px; min-width:0;}
+  .card-head{display:flex; flex-wrap:wrap; align-items:baseline; gap:6px 14px; justify-content:space-between;}
+  .card-note{font-size:12.5px; color:var(--muted); max-width:68ch;}
+  .lead-card{border-color:var(--accent);}
+
+  /* ② 결론 */
+  .route{display:flex; flex-wrap:wrap; align-items:center; gap:6px;}
+  .route .it{font-family:var(--display); font-weight:700; font-size:17px; background:var(--accent-soft);
+        color:var(--ink); border-radius:9px; padding:5px 12px;}
+  .route .it.auto{background:var(--panel-2);}
+  .route .ar{color:var(--muted);}
+  .verdict-line{font-size:13.5px; color:var(--ink-2);}
+  .scroll{overflow-x:auto;}
+  table{border-collapse:collapse; width:100%; font-size:12.5px;}
+  th,td{padding:7px 10px; border-bottom:1px solid var(--line-soft); text-align:right; vertical-align:top;}
+  th:first-child, td:first-child{text-align:left; white-space:nowrap;}
+  thead th{color:var(--muted); font-weight:600; font-size:11.5px; border-bottom:1px solid var(--line); white-space:nowrap;}
+  tbody th{font-weight:600; color:var(--ink-2); font-size:12px;}
+  .vt{min-width:640px;}
+  .vt td{min-width:104px;}
+  .vt .big{font-family:var(--mono); font-size:16px; font-weight:600; font-variant-numeric:tabular-nums;}
+  .vt small, .mx small{display:block; color:var(--muted); font-family:var(--mono); font-size:10.5px;
+        font-variant-numeric:tabular-nums;}
+  .names{font-family:var(--body); color:var(--ink); font-size:12px; line-height:1.45; white-space:normal;}
+  .loss{font-family:var(--mono); font-weight:600; font-variant-numeric:tabular-nums; border-radius:6px;
+        padding:2px 7px; display:inline-block; min-width:46px; text-align:center;}
+  .flag{display:inline-block; font-size:10.5px; color:var(--accent-ink); border:1px dashed var(--accent);
+        border-radius:5px; padding:0 5px; margin-top:3px; cursor:help;}
+  .tie{display:inline-block; font-family:var(--mono); font-size:10.5px; color:var(--accent-ink);
+       border:1px solid var(--accent); border-radius:5px; padding:0 4px; margin-left:4px; white-space:nowrap;}
+  .over{color:var(--crit); font-weight:600;}
+
+  /* ③ 상황 전체표 */
+  .tabs{display:flex; gap:4px; background:var(--panel-2); border-radius:10px; padding:4px; width:fit-content; max-width:100%;}
+  .tabs button{font-size:12.5px; font-weight:600; color:var(--ink-2); background:transparent; border:0;
+        border-radius:7px; padding:6px 12px; cursor:pointer;}
+  .tabs button[aria-selected="true"]{background:var(--panel); color:var(--ink); box-shadow:0 1px 2px rgba(0,0,0,.12);}
+  .mx{min-width:720px;}
+  .mx tbody tr{cursor:pointer;}
+  .mx tbody tr:hover td, .mx tbody tr:hover th{background:var(--panel-2);}
+  .mx tr.cur td, .mx tr.cur th{background:var(--accent-soft);}
+  .mx tr.grp td, .mx tr.grp th{border-top:2px solid var(--line);}
+  .mx td.path{text-align:left; font-family:var(--body); color:var(--ink); white-space:nowrap;}
+
+  /* ④ 트리 */
+  .tree-tools{display:flex; flex-wrap:wrap; gap:8px 16px; align-items:center; font-size:12px; color:var(--muted);}
+  .tree-tools button{font-size:12px; border:1px solid var(--line); background:var(--panel-2); border-radius:8px;
+        padding:5px 10px; cursor:pointer;}
+  .key{display:inline-flex; align-items:center; gap:6px;}
+  .key i{display:inline-block; width:26px; height:0; border-top:3px solid var(--accent);}
+  .key i.reco{border-top:2px dashed var(--accent-ink);}
+  .key i.etc{border-top:1.5px solid var(--line);}
+  .tree-box{overflow:auto; max-height:660px; border:1px solid var(--line-soft); border-radius:12px; background:var(--panel-2);}
+  .tree{position:relative;}
+  .tree svg{position:absolute; left:0; top:0; pointer-events:none;}
+  .tcol{position:absolute; top:6px; font-size:10.5px; letter-spacing:.1em; color:var(--muted); font-weight:600;}
+  .tn{position:absolute; display:flex; align-items:stretch; background:var(--panel); border:1px solid var(--line);
+      border-radius:9px; overflow:hidden;}
+  .tn.reco{border-style:dashed; border-color:var(--accent-ink);}
+  .tn.sel{border:2px solid var(--accent);}
+  .tn.focus{box-shadow:0 0 0 3px var(--accent-soft);}
+  .tn-main{flex:1 1 auto; min-width:0; text-align:left; background:transparent; border:0; cursor:pointer;
+      padding:3px 7px; display:grid; grid-template-columns:1fr auto; align-items:center; gap:0 6px;}
+  .tn-main:hover{background:var(--panel-2);}
+  .tn-main b{font-family:var(--display); font-size:13px; font-weight:700; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;}
+  .tn-main span{grid-column:1 / -1; font-family:var(--mono); font-size:10.5px; color:var(--muted);
+      font-variant-numeric:tabular-nums; white-space:nowrap;}
+  .tn-main em{font-style:normal; font-family:var(--mono); font-size:10.5px; font-weight:600; border-radius:5px;
+      padding:0 4px; font-variant-numeric:tabular-nums; white-space:nowrap;}
+  .tn-caret{flex:none; width:22px; border:0; border-left:1px solid var(--line-soft); background:transparent;
+      cursor:pointer; color:var(--muted); font-size:10px;}
+  .tn-caret:hover{background:var(--panel-2); color:var(--ink);}
+  .tlist{list-style:none; margin:0; padding:8px; display:flex; flex-direction:column; gap:4px;}
+  .tlist .tn{position:static; min-height:40px;}
+
+  .ct{min-width:700px;}
+  .ct tbody tr{cursor:pointer;}
+  .ct tbody tr:hover td{background:var(--panel-2);}
+  .ct tr.on td{background:var(--accent-soft);}
+  .ct td:first-child{font-family:var(--body);}
+  .ct td.nm b{font-family:var(--display); font-size:13.5px;}
+  .sbar{display:flex; height:9px; border-radius:5px; overflow:hidden; background:var(--line-soft); min-width:150px; margin-top:4px;}
+  .sbar i{display:block; height:100%;}
+  .sbar .now{background:var(--accent);} .sbar .later{background:var(--later);}
+  .legend{display:flex; flex-wrap:wrap; gap:6px 16px; font-size:12px; color:var(--ink-2);}
+  .lg{display:inline-flex; align-items:center; gap:6px;}
+  .lg i{width:12px; height:12px; border-radius:3px; display:inline-block; flex:none;}
+  .lg i.dia{transform:rotate(45deg); width:9px; height:9px; border-radius:1px; background:transparent; border:2px solid var(--ink-2);}
+  .done{border:1px dashed var(--line); border-radius:12px; padding:14px; font-size:12.5px; color:var(--muted); text-align:center;}
+
+  /* ⑤ 곡선 */
+  .plot{position:relative;}
+  .plot svg{display:block; width:100%; height:auto;}
+  .tip{position:absolute; pointer-events:none; opacity:0; transform:translate(-50%,-115%); background:var(--panel);
+       border:1px solid var(--line); border-radius:10px; padding:8px 10px; box-shadow:var(--shadow);
+       font-size:12px; white-space:nowrap; z-index:5; transition:opacity .12s;}
+  .tip b{font-family:var(--display); font-size:12.5px;}
+  .tip .row{font-family:var(--mono); font-variant-numeric:tabular-nums; color:var(--ink-2); font-size:11.5px;}
+
+  .fold{background:var(--panel); border:1px solid var(--line); border-radius:14px; box-shadow:var(--shadow); overflow:hidden;}
+  .fold > summary{cursor:pointer; padding:14px 18px; display:flex; flex-wrap:wrap; gap:4px 10px; align-items:baseline;
+        font-family:var(--display); font-size:15px; list-style:none;}
+  .fold > summary::-webkit-details-marker{display:none;}
+  .fold > summary::before{content:"▸"; color:var(--muted); font-size:11px;}
+  .fold[open] > summary::before{content:"▾";}
+  .fold > summary span{font-family:var(--body); font-size:12.5px; color:var(--muted);}
+  .fold-body{padding:0 18px 18px; display:flex; flex-direction:column; gap:14px;}
+  .notes{display:grid; grid-template-columns:repeat(auto-fit,minmax(270px,1fr)); gap:14px;}
+  .note{background:var(--panel-2); border-radius:12px; padding:14px 16px; display:flex; flex-direction:column; gap:7px;}
+  .note p, .note li{font-size:12.5px; color:var(--ink-2); line-height:1.7;}
+  .note ul{margin:0; padding-left:17px; display:flex; flex-direction:column; gap:4px;}
+  .formula{font-family:var(--mono); font-size:12px; background:var(--panel); border:1px solid var(--line-soft);
+        border-radius:8px; padding:8px 10px; color:var(--ink); overflow-x:auto; white-space:nowrap;}
+  .foot{font-size:12px; color:var(--muted); line-height:1.7;}
+  @media (prefers-reduced-motion: reduce){ *{transition:none !important;} }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <noscript><p class="warn">이 리포트는 표와 그래프를 브라우저에서 계산해 그린다. <b>자바스크립트가 꺼져 있어 내용이 보이지 않는다.</b></p></noscript>
+
+  <header class="head">
+    <span class="eyebrow" id="eyebrow"></span>
+    <h1 id="pageTitle">__TITLE__</h1>
+    <p class="lede" id="lede"></p>
+    <div class="chips" id="headChips"></div>
+  </header>
+
+  <div class="warn" id="warn" hidden></div>
+
+  <div id="app" hidden>
+    <div class="wrap" style="padding:0; gap:22px;">
+    <section class="bar" aria-label="조건">
+      <div class="ctl"><span class="ctl-label">상대 타깃</span><div class="switch" id="swArch" role="group" aria-label="상대 타깃"></div></div>
+      <div class="ctl" id="ctlScen"><span class="ctl-label" id="lblScen"></span><div class="switch" id="swScen" role="group"></div></div>
+      <div class="ctl" id="ctlPkg"><span class="ctl-label" id="lblPkg"></span><div class="switch" id="swPkg" role="group"></div></div>
+      <div class="ctl wide"><label class="ctl-label" for="gamma">할인율 γ — 당장과 미래 중 무엇을 더 칠까</label>
+        <div class="gamma"><span class="end">당장</span><input type="range" id="gamma"><span class="end">미래</span>
+          <output id="gammaOut" for="gamma"></output><button type="button" id="gammaReset">기본값</button></div></div>
+    </section>
+
+    <section class="card lead-card" id="verdict"></section>
+
+    <section class="card">
+      <div class="card-head"><h2>상황 전체 비교</h2>
+        <p class="card-note" id="mxNote"></p></div>
+      <div class="tabs" role="tablist" id="mxTabs">
+        <button type="button" role="tab" data-tab="reco">추천 경로와 손해</button>
+        <button type="button" role="tab" data-tab="base">시점별 최강 조합</button>
+      </div>
+      <div class="scroll"><table class="mx" id="mx"></table></div>
+      <p class="foot" id="mxFoot"></p>
+    </section>
+
+    <section class="card">
+      <div class="card-head"><h2>빌드 트리</h2>
+        <p class="card-note">칸마다 score 상위 3개를 가지로 편다. 노드를 누르면 그 노드까지가 고른 경로가 되고 그 아래 가지가 펴진다.
+          이미 펴 둔 다른 가지는 그대로 남는다.</p></div>
+      <div class="tree-tools">
+        <button type="button" id="treeReset">추천 경로만 보기</button>
+        <span class="key"><i></i>고른 경로</span><span class="key"><i class="reco"></i>추천 경로</span>
+        <span class="key"><i class="etc"></i>그 밖의 가지</span>
+        <span>노드 윗줄: 아이템 · 그 시점 최강 대비 / 아랫줄: score · 같은 칸 1위 대비</span>
+      </div>
+      <div class="tree-box"><div class="tree" id="tree"></div></div>
+      <div class="card-head" style="margin-top:6px;"><h3 id="candTitle"></h3>
+        <div class="legend"><span class="lg"><i style="background:var(--accent)"></i>이 칸 몫</span>
+          <span class="lg"><i style="background:var(--later)"></i>뒤 칸 몫</span></div></div>
+      <div class="scroll" id="candWrap"><table class="ct" id="cand"></table></div>
+    </section>
+
+    <section class="card">
+      <div class="card-head"><h2>경로 비교 곡선</h2>
+        <p class="card-note">가로축은 그 시점까지 쓴 누적 골드다. 속이 빈 점은 하위템만 든 구간(하프), 찬 점은 아이템 완성 시점이다.</p></div>
+      <div class="legend" id="legend"></div>
+      <div class="plot" id="plotDps"><div class="tip" id="tipDps"></div></div>
+      <div class="plot" id="plotDpg"><div class="tip" id="tipDpg"></div></div>
+      <p class="foot">위는 DPS(절대 파워), 아래는 DPG(골드 1000당 DPS)다. 마름모는 그 시점 최강 조합의 DPS 다 —
+        선이 마름모에 닿으면 그 시점에 더 센 조합이 없다는 뜻이다.</p>
+    </section>
+
+    <details class="fold" id="foldTable">
+      <summary><b>수치 표</b> <span>곡선에 그린 경로들의 구간별 DPS와 DPG</span></summary>
+      <div class="fold-body"><div class="scroll"><table id="numTable"></table></div>
+        <p class="foot">각 칸 = DPS / DPG, 아랫줄은 누적 골드. <span id="halfNote"></span></p></div>
+    </details>
+
+    <details class="fold">
+      <summary><b>읽는 법</b> <span>score · γ · 기준선 · 생존이 뜻하는 것</span></summary>
+      <div class="fold-body"><div class="notes">
+        <div class="note"><h3>score</h3>
+          <p>아이템 하나를 사면 두 번 강해진다. 하위템을 모은 시점(하프)과 완성한 시점이다. 각 구간에서
+            <b>늘어난 DPS ÷ 그 구간에 쓴 골드(1000 단위)</b>를 재고, 뒤로 갈수록 γ 로 깎아 더한 값이 score 다.</p>
+          <p class="formula">score(지금, 아이템) = 하프 효율 + √γ × 완성 효율 + γ × (그다음부터의 최선 score)</p>
+          <p>막대의 <b>이 칸 몫</b>은 앞의 두 항, <b>뒤 칸 몫</b>은 마지막 항이다. 당장의 효율만 보고 싶으면 이 칸 몫을 보면 된다.</p></div>
+        <div class="note"><h3>할인율 γ</h3>
+          <p>γ 는 <b>계획이 다음 코어까지 그대로 이어질 확률</b>로 읽으면 된다. 1 에 가까우면 5코어까지의 효율을 거의 똑같이 치고,
+            낮추면 지금 사는 아이템의 효율을 더 친다. 게임이 짧게 끝날 것 같으면 낮추고, 풀빌드까지 갈 판이면 올린다.</p>
+          <p>기본값은 <span id="gammaDefault"></span>이다. 슬라이더를 움직이면 이 페이지의 모든 순위와 추천 경로가 다시 계산된다.
+            DPS·기준선 같은 측정값은 γ 와 무관하게 그대로다.</p></div>
+        <div class="note"><h3>기준선과 손해</h3>
+          <p><b>기준선</b>은 그 코어 시점에 살 수 있는 조합 가운데 DPS 가 가장 높은 것이다. 시점마다 따로 뽑으므로
+            2코어 기준선과 3코어 기준선은 서로 이어지지 않을 수 있다.</p>
+          <p><b>손해</b>는 내 경로의 그 시점 DPS 가 기준선보다 몇 % 낮은지다. 어느 시점의 손해를 받아들이고
+            어느 시점에 최강을 찍을지가 빌드 순서의 실제 결정이다.</p>
+          <p>기준선은 골드를 보지 않는다. 비싼 조합이 유리하므로 누적 골드를 같이 적었다.</p></div>
+        <div class="note"><h3>생존</h3>
+          <p>생존성은 (물리 유효 체력 + 마법 유효 체력 + 체력) ÷ 3 이고, 전투 중 피흡으로 회복한 양도 같은 환산으로 더한다.
+            후보 표의 <b>생존</b> 열은 그 칸에서 늘어난 양이다 — 아이템 스탯과 피흡뿐 아니라 그사이 오른 레벨의 체력·저항도 들어 있다.
+            1코어 값에는 시작 아이템·룬의 피흡 회복이 함께 잡힌다. 순위에는 쓰지 않는다.</p></div>
+      </div></div>
+    </details>
+
+    <details class="fold">
+      <summary><b>측정 조건과 한계</b> <span>무엇을 어떻게 쟀고 어디까지 믿을 수 있는지</span></summary>
+      <div class="fold-body"><div class="chips" id="condChips"></div>
+        <div class="notes">
+          <div class="note"><h3>상대 타깃</h3><p id="archNote"></p><div class="chips" id="archTiers"></div><p id="targetNote"></p></div>
+          <div class="note"><h3>측정 방식</h3><div id="methodNote"></div></div>
+          <div class="note"><h3>믿으면 안 되는 것</h3><ul id="caveats"></ul></div>
+        </div></div>
+    </details>
+    </div>
+  </div>
+</div>
+
+<script>
+__CORE_JS__
+</script>
+<script type="application/octet-stream" id="data">__DATA_GZ_B64__</script>
+<script>
+(function(){
+  "use strict";
+  var Core = ExplorerCore, DATA, COPY, META, ITEMS;
+  var state = {pkg:null, arch:null, scen:null, gamma:0.7, path:[], opened:{}, closed:{}, tab:"reco"};
+  var models = {}, sols = {};
+
+  function el(id){ return document.getElementById(id); }
+  function esc(t){ return String(t).replace(/[&<>"]/g, function(c){ return {"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]; }); }
+  function showWarn(title, lines){
+    var w = el("warn"); w.hidden = false;
+    w.innerHTML = "<b>" + esc(title) + "</b>" + (lines || []).map(function(l){ return "<code>" + esc(l) + "</code>"; }).join("");
+  }
+  window.addEventListener("error", function(ev){ showWarn("화면을 그리다 오류가 났다.", [ev.message || String(ev)]); });
+
+  /* ---------- 포맷 ---------- */
+  function int(n){ return String(Math.round(n)).replace(/\B(?=(\d{3})+(?!\d))/g, ","); }
+  function f1(n){ return Number(n).toFixed(1); }
+  function nm(i){ return ITEMS[i].ko; }
+  function names(items, sep){ return items.map(nm).join(sep || "·"); }
+  function dpg(dps, gold){ return gold ? dps / (gold / 1000) : 0; }
+  function lossOf(dps, base){ return base ? (dps / base - 1) * 100 : 0; }
+  function lossText(v){ var r = Math.round(v); return r === 0 ? "0%" : (r < 0 ? "−" : "+") + Math.abs(r) + "%"; }
+  function lossCell(v){
+    var a = Math.min(1, Math.abs(Math.round(v)) / 20) * 0.5;
+    return '<span class="loss" style="background:rgba(var(--loss),' + a.toFixed(3) + ')">' + lossText(v) + '</span>';
+  }
+  function relText(v){ return (v >= 0 ? "+" : "−") + Math.abs(v).toFixed(1) + "%"; }
+  function cssVar(n){ return getComputedStyle(document.documentElement).getPropertyValue(n).trim(); }
+  function label(list, id){ var x = list.filter(function(a){ return a.id === id; })[0]; return x ? x.label : id; }
+  function scenLabel(s){ return (COPY.scenarios[s] || {}).label || s; }
+
+  /* ---------- 모델·해 (상황별 한 번만 풀고 재사용) ---------- */
+  function keyOf(pkg, arch, scen){ return pkg + "|" + arch + "|" + scen; }
+  function modelOf(key){ return models[key] || (models[key] = Core.decode(DATA.tables[key])); }
+  function solOf(key, gamma){
+    var c = sols[key];
+    if (!c || c.gamma !== gamma) c = sols[key] = Core.solve(modelOf(key), gamma);
+    return c;
+  }
+  function ctx(){
+    var key = keyOf(state.pkg, state.arch, state.scen), model = modelOf(key);
+    return {key:key, model:model, sol:solOf(key, state.gamma), base:model.base || (model.base = Core.baseline(model))};
+  }
+  function recoPath(c){ return Core.bestPath(c.model, c.sol, 0); }
+  /* 고른 경로를 그 뒤 최선으로 끝까지 이은 것 — 화면의 "내 경로". */
+  function shownPath(c){
+    var st = Core.walk(c.model, state.path);
+    if (!st){ state.path = []; st = []; }
+    var end = st.length ? st[st.length - 1] : 0;
+    return state.path.concat(Core.bestPath(c.model, c.sol, end));
+  }
+  function same(a, b){ return a.length === b.length && a.every(function(x, i){ return x === b[i]; }); }
+  /* 플래그 아이템(데이터의 y)이 든 상태의 표식 — 같은 집합이라도 "방금 삼 / 먼저 삼"으로 DPS 가 갈린다. */
+  function flagInfo(m, s){
+    var f = Core.flagOf(m, s);
+    if (f === "last" && COPY.flag_label) return {text:COPY.flag_label, note:COPY.flag_note || ""};
+    if (f === "early" && COPY.flag_early) return {text:COPY.flag_early, note:COPY.flag_early_note || ""};
+    return null;
+  }
+  function flagChip(m, s){
+    var f = flagInfo(m, s);
+    return f ? '<span class="flag" title="' + esc(f.note) + '">' + esc(f.text) + '</span>' : "";
+  }
+  /* 기준선 조합의 이름 — 플래그 아이템은 먼저 샀으면 맨 앞, 방금 샀으면 맨 뒤에 둔다. */
+  function baseItems(m, b, pathOrder){
+    var f = Core.flagOf(m, b.state), items = b.items.slice();
+    if (pathOrder) items.sort(function(x, y){
+      var px = pathOrder.indexOf(x), py = pathOrder.indexOf(y);
+      return (px < 0 ? 99 : px) - (py < 0 ? 99 : py); });
+    if (f){ items = items.filter(function(i){ return i !== m.y; }); if (f === "early") items.unshift(m.y); else items.push(m.y); }
+    return items;
+  }
+
+  /* ---------- ① 조건 바 ---------- */
+  function buildSwitch(host, options, key){
+    host.innerHTML = "";
+    options.forEach(function(opt){
+      var b = document.createElement("button");
+      b.type = "button"; b.textContent = opt.label; b.dataset.value = opt.id;
+      b.addEventListener("click", function(){ setCond(key, opt.id); });
+      host.appendChild(b);
+    });
+  }
+  function syncSwitches(){
+    [["swArch", "arch"], ["swScen", "scen"], ["swPkg", "pkg"]].forEach(function(p){
+      Array.prototype.forEach.call(el(p[0]).children, function(b){
+        b.setAttribute("aria-pressed", String(b.dataset.value === state[p[1]]));
+      });
+    });
+    el("gamma").value = state.gamma;
+    el("gammaOut").textContent = "γ " + state.gamma.toFixed(2);
+    el("gammaReset").disabled = Math.abs(state.gamma - META.gamma) < 1e-9;
+  }
+  /* 상황(타깃·적 수·패키지)이 바뀌면 고른 경로와 펴 둔 가지는 처음부터. γ 만 바뀌면 유지. */
+  function setCond(key, value){
+    if (state[key] === value) return;
+    state[key] = value; state.path = []; state.opened = {}; state.closed = {};
+    render();
+  }
+  var raf = 0;
+  function setGamma(g){
+    state.gamma = Math.round(g * 100) / 100;
+    if (raf) return;
+    raf = requestAnimationFrame(function(){ raf = 0; render(); });
+  }
+
+  /* ---------- ② 결론 ---------- */
+  function renderVerdict(c){
+    var m = c.model, shown = shownPath(c), reco = recoPath(c), custom = !same(shown, reco);
+    var st = Core.walk(m, shown), recoSt = Core.walk(m, reco), picked = state.path.length;
+    var head = '<div class="card-head"><h2>' + (custom ? "고른 경로" : "추천 경로") + '</h2><p class="card-note">' +
+      esc(label(DATA.archetypes, state.arch)) + " 상대 · " + esc(scenLabel(state.scen)) + " · " +
+      esc(label(DATA.packages, state.pkg)) + " · γ " + state.gamma.toFixed(2) + '</p></div>';
+    var route = '<div class="route">' + shown.map(function(it, i){
+      return (i ? '<span class="ar">→</span>' : '') + '<span class="it' + (custom && i >= picked ? ' auto' : '') + '">' + esc(nm(it)) + '</span>';
+    }).join("") + '</div>';
+
+    var losses = st.map(function(s, i){ return lossOf(m.dps[s], c.base[i].dps); });
+    var worst = 0; losses.forEach(function(v, i){ if (v < losses[worst]) worst = i; });
+    var zero = losses.filter(function(v){ return Math.round(v) === 0; }).length, line;
+    if (Math.round(losses[worst]) >= -1) line = "모든 시점에서 그 시점 최강 조합과 1% 안쪽이다.";
+    else line = "가장 큰 손해는 <b>" + (worst + 1) + "코어 " + lossText(losses[worst]) + "</b>다. 그 시점 최강은 " +
+      esc(names(baseItems(m, c.base[worst]))) + " (DPS " + int(c.base[worst].dps) + "). " +
+      (zero ? shown.length + "개 시점 중 " + zero + "개는 최강 조합과 같다." : "");
+    if (custom) line += " 추천 경로는 " + esc(names(reco, " → ")) + "다.";
+    if (custom && picked < shown.length) line += " 흐린 칸은 고른 뒤를 score 1위로 이은 것이다.";
+
+    var cols = shown.map(function(_, i){ return "<th>" + (i + 1) + "코어</th>"; }).join("");
+    function row(title, fn){ return "<tr><th>" + title + "</th>" + shown.map(fn).join("") + "</tr>"; }
+    var body = row("내 경로", function(it, i){
+        return '<td><span class="big">' + int(m.dps[st[i]]) + '</span><small>' + int(m.gold[st[i]]) + 'g</small></td>'; }) +
+      row("그 시점 최강(기준선)", function(_, i){
+        var b = c.base[i];
+        return '<td><span class="big">' + int(b.dps) + '</span><small>' + int(b.gold) + 'g</small>' +
+          '<div class="names">' + esc(names(baseItems(m, b, shown))) + '</div>' + flagChip(m, b.state) + '</td>'; }) +
+      row("기준선 대비", function(_, i){
+        var chip = Core.flagOf(m, st[i]) === "last" ? flagChip(m, st[i]) : "";   // 내 경로는 "방금 삼"일 때만 알린다
+        return "<td>" + lossCell(losses[i]) + (chip ? "<br>" + chip : "") + "</td>"; }) +
+      row("이 칸의 차점 후보", function(it, i){
+        var rs = Core.rows(m, c.sol, i ? st[i - 1] : 0), k = 0;
+        while (k < rs.length && rs[k].item !== it) k++;
+        if (rs.length < 2) return '<td class="muted">후보 없음</td>';
+        if (k === 0){
+          var gap = (rs[1].score / rs[0].score - 1) * 100;
+          return '<td><div class="names">' + esc(nm(rs[1].item)) + (Math.abs(gap) < META.tie_pct ? '<span class="tie">≈ 동률권</span>' :
+            ' <span class="num muted">' + relText(gap) + '</span>') + '</div></td>';
+        }
+        return '<td><div class="names over">1위 ' + esc(nm(rs[0].item)) + ' <span class="num">' +
+          relText((rs[0].score / rs[k].score - 1) * 100) + '</span></div></td>'; });
+    if (custom) body += row("추천 경로였다면", function(_, i){
+        return '<td><span class="num">' + int(m.dps[recoSt[i]]) + '</span><small>' + esc(nm(reco[i])) + '</small></td>'; });
+    el("verdict").innerHTML = head + route + '<p class="verdict-line">' + line + '</p>' +
+      '<div class="scroll"><table class="vt"><thead><tr><th></th>' + cols + '</tr></thead><tbody>' + body + '</tbody></table></div>';
+  }
+
+  /* ---------- ③ 상황 전체표 ---------- */
+  function renderMatrix(){
+    el("mxNote").textContent = label(DATA.packages, state.pkg) + " · γ " + state.gamma.toFixed(2) +
+      " 기준. 줄을 누르면 그 상황으로 바뀐다.";
+    Array.prototype.forEach.call(el("mxTabs").children, function(b){
+      b.setAttribute("aria-selected", String(b.dataset.tab === state.tab));
+    });
+    var H = META.horizon, head = "<thead><tr><th>상황</th>" + (state.tab === "reco" ? "<th style='text-align:left'>추천 경로</th>" : "");
+    for (var i = 1; i <= H; i++) head += "<th>" + i + "코어</th>";
+    head += "</tr></thead>";
+    var body = "";
+    DATA.archetypes.forEach(function(a){
+      DATA.scenarios.forEach(function(s, si){
+        var key = keyOf(state.pkg, a.id, s), m = modelOf(key), sol = solOf(key, state.gamma);
+        var base = m.base || (m.base = Core.baseline(m));
+        var cur = a.id === state.arch && s === state.scen;
+        var cells = "";
+        if (state.tab === "reco"){
+          var path = Core.bestPath(m, sol, 0), st = Core.walk(m, path);
+          cells = '<td class="path">' + esc(names(path, " → ")) + "</td>" + st.map(function(x, i){
+            return "<td>" + lossCell(lossOf(m.dps[x], base[i].dps)) + "</td>"; }).join("");
+        } else {
+          cells = base.map(function(b){
+            return '<td><div class="names">' + esc(names(baseItems(m, b))) + '</div><small>DPS ' + int(b.dps) + " · " + int(b.gold) + "g</small>" +
+              flagChip(m, b.state) + "</td>"; }).join("");
+        }
+        body += '<tr class="' + (cur ? "cur " : "") + (si === 0 ? "grp" : "") + '" data-arch="' + a.id + '" data-scen="' + s +
+          '" tabindex="0"><th>' + esc(a.label) + " · " + esc(scenLabel(s)) + "</th>" + cells + "</tr>";
+      });
+    });
+    el("mx").innerHTML = head + "<tbody>" + body + "</tbody>";
+    el("mxFoot").textContent = state.tab === "reco"
+      ? "칸의 숫자는 추천 경로의 그 시점 DPS 가 그 시점 최강 조합보다 몇 % 낮은지다. 색이 진할수록 손해가 크다."
+      : "각 시점에 살 수 있는 조합 가운데 DPS 가 가장 높은 것이다. 시점마다 따로 뽑아 서로 이어지지 않을 수 있다.";
+  }
+  function pickRow(tr){
+    if (!tr || !tr.dataset.arch) return;
+    if (tr.dataset.arch === state.arch && tr.dataset.scen === state.scen) return;
+    state.arch = tr.dataset.arch; state.scen = tr.dataset.scen;
+    state.path = []; state.opened = {}; state.closed = {};
+    render();
+  }
+
+  /* ---------- ④ 트리 ---------- */
+  function isOpen(key, auto){ return !state.closed[key] && (state.opened[key] || auto[key]); }
+  function prefixes(path){ var out = {"": true}; path.forEach(function(_, i){ out[path.slice(0, i + 1).join("-")] = true; }); return out; }
+  /* 그릴 노드 — 펴진 노드마다 상위 3개 + 고른·추천 경로 위의 자식. 잎부터 줄을 배정한다. */
+  function layoutTree(c, shown, reco){
+    var m = c.model, selKeys = prefixes(shown), recoKeys = prefixes(reco);
+    var auto = {}; Object.keys(selKeys).forEach(function(k){ auto[k] = true; }); Object.keys(recoKeys).forEach(function(k){ auto[k] = true; });
+    var nodes = [], free = [], maxRow = 0;
+    function place(stateIdx, items, parent, info, minRow){
+      var key = items.join("-"), node = {state:stateIdx, items:items, key:key, parent:parent, info:info, kids:[],
+        sel:!!selKeys[key], reco:!!recoKeys[key], open:false, expandable:m.first[stateIdx + 1] > m.first[stateIdx]};
+      var depth = items.length;
+      node.row = Math.max(minRow, free[depth] || 0);
+      nodes.push(node);
+      if (node.expandable && isOpen(key, auto)){
+        node.open = true;
+        var rs = Core.rows(m, c.sol, stateIdx), top = rs.length ? rs[0].score : 0;
+        rs.forEach(function(r, i){
+          var ck = items.concat([r.item]).join("-");
+          if (i < 3 || selKeys[ck] || recoKeys[ck] || state.opened[ck])
+            node.kids.push(place(r.to, items.concat([r.item]), node, {rank:i + 1, score:r.score, rel:top ? (r.score / top - 1) * 100 : 0}, rowOf()));
+        });
+      }
+      if (node.kids.length && node.kids[0].row > node.row) node.row = node.kids[0].row;   // 자식이 밀렸으면 부모도 내려 맞춘다
+      free[depth] = node.row + 1;
+      if (node.row > maxRow) maxRow = node.row;
+      return node;
+      function rowOf(){ return node.row; }
+    }
+    place(0, [], null, null, 0);
+    return {nodes:nodes, rows:maxRow + 1};
+  }
+  function nodeHtml(c, n, focusKey){
+    var m = c.model, depth = n.items.length, cls = "tn" + (n.sel ? " sel" : n.reco ? " reco" : "") + (n.key === focusKey ? " focus" : "");
+    var main, meta, chip = "";
+    if (!depth){ main = "시작"; meta = "아무것도 안 삼"; }
+    else {
+      var lv = lossOf(m.dps[n.state], c.base[depth - 1].dps);
+      main = esc(nm(n.items[depth - 1]));
+      meta = f1(n.info.score) + " · " + (n.info.rank === 1 ? "1위" : relText(n.info.rel));
+      chip = '<em style="background:rgba(var(--loss),' + (Math.min(1, Math.abs(Math.round(lv)) / 20) * 0.5).toFixed(3) + ')">' + lossText(lv) + '</em>';
+    }
+    return {cls:cls, html:'<button type="button" class="tn-main" data-key="' + n.key + '" title="' +
+      (depth ? esc(names(n.items, " → ")) + " — 여기까지를 고른 경로로" : "처음부터 다시 고르기") + '"><b>' + main + '</b>' + chip + '<span>' + meta + '</span></button>' +
+      (n.expandable ? '<button type="button" class="tn-caret" data-caret="' + n.key + '" aria-label="' +
+        (n.open ? "가지 접기" : "가지 펴기") + '">' + (n.open ? "▾" : "▸") + '</button>' : "")};
+  }
+  function renderTree(c){
+    var host = el("tree"), shown = shownPath(c), reco = recoPath(c);
+    var lay = layoutTree(c, shown, reco), focusKey = state.path.join("-");
+    var box = host.parentNode, cw = box.clientWidth || 900, H = META.horizon;
+    if (cw < 720){                                   // 좁은 화면: 들여쓰기 목록
+      host.style.cssText = ""; box.style.maxHeight = "none";
+      host.innerHTML = '<ul class="tlist">' + lay.nodes.map(function(n){
+        var h = nodeHtml(c, n, focusKey);
+        return '<li style="margin-left:' + (n.items.length * 14) + 'px"><div class="' + h.cls + '">' + h.html + '</div></li>';
+      }).join("") + '</ul>';
+      return;
+    }
+    box.style.maxHeight = "";
+    var NW = 146, NH = 40, RH = 48, PT = 26, PL = 10;
+    var colW = Math.max(164, Math.floor((cw - NW - PL * 2 - 4) / H));
+    var W = PL * 2 + NW + colW * H, Hh = PT + lay.rows * RH + 10;
+    function x(n){ return PL + n.items.length * colW; }
+    function y(n){ return PT + n.row * RH; }
+    var cols = "";
+    for (var d = 0; d <= H; d++) cols += '<span class="tcol" style="left:' + (PL + d * colW) + 'px">' + (d ? d + "코어" : "시작") + '</span>';
+    var edges = [[], [], []];                        // 그 밖 → 추천 → 고른 순으로 그려 강조선이 위에 오게
+    lay.nodes.forEach(function(n){
+      if (!n.parent) return;
+      var x1 = x(n.parent) + NW, y1 = y(n.parent) + NH / 2, x2 = x(n), y2 = y(n) + NH / 2, mx = (x1 + x2) / 2;
+      var d = "M" + x1 + " " + y1 + " C" + mx + " " + y1 + " " + mx + " " + y2 + " " + x2 + " " + y2;
+      edges[n.sel ? 2 : n.reco ? 1 : 0].push(d);
+    });
+    var svg = '<svg width="' + W + '" height="' + Hh + '" aria-hidden="true">' +
+      edges[0].map(function(d){ return '<path d="' + d + '" fill="none" stroke="var(--line)" stroke-width="1.5"/>'; }).join("") +
+      edges[1].map(function(d){ return '<path d="' + d + '" fill="none" stroke="var(--accent-ink)" stroke-width="2" stroke-dasharray="5 4"/>'; }).join("") +
+      edges[2].map(function(d){ return '<path d="' + d + '" fill="none" stroke="var(--accent)" stroke-width="3"/>'; }).join("") + '</svg>';
+    host.style.cssText = "width:" + W + "px; height:" + Hh + "px;";
+    host.innerHTML = svg + cols + lay.nodes.map(function(n){
+      var h = nodeHtml(c, n, focusKey);
+      return '<div class="' + h.cls + '" style="left:' + x(n) + 'px; top:' + y(n) + 'px; width:' + NW + 'px; height:' + NH + 'px;">' + h.html + '</div>';
+    }).join("");
+  }
+  /* 경로를 고른다 — 그 경로 위의 노드는 접혀 있었더라도 다시 보이게 하고, 끝 노드는 편 것으로 기억한다. */
+  function pickPath(items){
+    state.path = items;
+    Object.keys(prefixes(items)).forEach(function(k){ delete state.closed[k]; });
+    state.opened[items.join("-")] = true;
+  }
+  function onTreeClick(ev){
+    var t = ev.target.closest("button"); if (!t) return;
+    var c = ctx(), shown = shownPath(c), reco = recoPath(c), auto = prefixes(shown), rk = prefixes(reco), key;
+    Object.keys(rk).forEach(function(k){ auto[k] = true; });
+    if (t.dataset.caret !== undefined){              // 접기/펴기만 — 고른 경로는 그대로
+      key = t.dataset.caret;
+      if (isOpen(key, auto)){ state.closed[key] = true; delete state.opened[key]; }
+      else { state.opened[key] = true; delete state.closed[key]; }
+    } else if (t.dataset.key !== undefined){
+      key = t.dataset.key;
+      pickPath(key ? key.split("-").map(Number) : []);
+    } else return;
+    render();
+  }
+
+  /* 후보 표 — 고른 노드의 다음 칸 후보 전부. */
+  function renderCands(c){
+    var m = c.model, st = Core.walk(m, state.path) || [], cur = st.length ? st[st.length - 1] : 0, depth = state.path.length;
+    var rs = Core.rows(m, c.sol, cur), shown = shownPath(c), reco = recoPath(c);
+    el("candTitle").textContent = (depth >= META.horizon || !rs.length) ? "후보" :
+      (depth + 1) + "코어 후보 " + rs.length + "종" + (depth ? " — " + names(state.path, " → ") + " 다음" : "");
+    if (!rs.length){
+      el("candWrap").innerHTML = '<div class="done">' + (depth >= META.horizon ? META.horizon + "코어를 다 채웠다." :
+        "이 조합 뒤에는 살 수 있는 후보가 없다.") + ' 트리의 노드를 눌러 되돌아갈 수 있다.</div><table class="ct" id="cand" hidden></table>';
+      return;
+    }
+    if (!el("cand") || el("cand").hidden) el("candWrap").innerHTML = '<table class="ct" id="cand"></table>';
+    var top = rs[0].score, max = Math.max.apply(null, rs.map(function(r){ return r.score; })) || 1;
+    var onReco = same(reco.slice(0, depth), state.path);
+    el("cand").innerHTML = "<thead><tr><th>#</th><th style='text-align:left'>아이템</th><th style='text-align:left'>score</th>" +
+      "<th>1위 대비</th><th>DPS</th><th>누적 골드</th><th>그 시점 최강 대비</th><th>생존</th></tr></thead><tbody>" +
+      rs.map(function(r, i){
+        var rel = top ? (r.score / top - 1) * 100 : 0, tie = i > 0 && Math.abs(rel) < META.tie_pct;
+        var tag = shown[depth] === r.item ? ' <span class="tie">내 경로</span>' : "";
+        if (onReco && reco[depth] === r.item && shown[depth] !== r.item) tag += ' <span class="tie">추천</span>';
+        return '<tr data-item="' + r.item + '" tabindex="0" class="' + (shown[depth] === r.item ? "on" : "") + '"><td class="num muted">' + (i + 1) + "</td>" +
+          '<td class="nm" style="text-align:left"><b>' + esc(nm(r.item)) + "</b>" + (tie ? '<span class="tie">≈ 동률권</span>' : "") + tag + "</td>" +
+          '<td style="text-align:left"><span class="num">' + f1(r.score) + '</span><div class="sbar" title="이 칸 몫 ' + f1(r.now) + " · 뒤 칸 몫 " + f1(r.later) + '">' +
+          '<i class="now" style="width:' + (r.now / max * 100).toFixed(1) + '%"></i><i class="later" style="width:' + (r.later / max * 100).toFixed(1) + '%"></i></div></td>' +
+          '<td class="num">' + (i ? relText(rel) : "1위") + "</td>" +
+          '<td class="num">' + int(r.dps) + '</td><td class="num">' + int(r.gold) + "</td>" +
+          "<td>" + lossCell(lossOf(r.dps, c.base[depth].dps)) + "</td>" +
+          '<td class="num">+' + int(r.dsurv) + "</td></tr>";
+      }).join("") + "</tbody>";
+  }
+  function onCandPick(tr){
+    if (!tr || tr.dataset.item === undefined) return;
+    pickPath(state.path.concat([Number(tr.dataset.item)]));
+    render();
+  }
+
+  /* ---------- ⑤ 곡선 ---------- */
+  var SLOT = ["--s1", "--s2", "--s3", "--s4"];
+  function seriesList(c){
+    var shown = shownPath(c), reco = recoPath(c), custom = !same(shown, reco), out = [];
+    function add(name, tag, items){
+      var pts = Core.points(c.model, items);
+      if (!pts.length) return;
+      if (out.some(function(s){ return same(s.items, items); })) return;
+      pts.forEach(function(p){ p.dpg = dpg(p.dps, p.gold); });
+      out.push({name:name, tag:tag, items:items, pts:pts, color:SLOT[out.length % SLOT.length]});
+    }
+    add(names(shown.slice(0, 3), "-"), custom ? "고른 경로" : "추천 경로", shown);
+    if (custom) add(names(reco.slice(0, 3), "-"), "추천 경로", reco);
+    (DATA.reference_builds || []).forEach(function(b){
+      var items = b.path.map(function(k){ return ITEMS.findIndex(function(it){ return it.key === k; }); });
+      if (items.indexOf(-1) > -1) return;             // 후보 풀에 없는 아이템 — 이 표에서는 그릴 수 없다
+      add(names(items.slice(0, 3), "-"), b.label, items);
+    });
+    return out;
+  }
+  function niceTicks(lo, hi, count){
+    var raw = (hi - lo) / count, mag = Math.pow(10, Math.floor(Math.log10(raw)));
+    var step = [1, 2, 2.5, 5, 10].map(function(k){ return k * mag; }).filter(function(s){ return s >= raw; })[0] || 10 * mag;
+    var out = [];
+    for (var v = Math.floor(lo / step) * step; v <= hi + step * 0.5; v += step) out.push(Math.round(v * 100) / 100);
+    return out;
+  }
+  var NS = "http://www.w3.org/2000/svg";
+  function svgEl(tag, attrs, text){
+    var n = document.createElementNS(NS, tag);
+    for (var k in attrs) n.setAttribute(k, attrs[k]);
+    if (text !== undefined) n.textContent = text;
+    return n;
+  }
+  function drawLines(host, tip, series, key, unit, marks){
+    host.querySelectorAll("svg").forEach(function(n){ n.remove(); });
+    var W = Math.max(300, host.clientWidth || 640), compact = W < 560, Hh = compact ? 280 : 340;
+    var padL = compact ? 40 : 48, padR = compact ? 12 : 156, padT = 16, padB = 34;
+    var gx = [], gy = [];
+    series.forEach(function(s){ s.pts.forEach(function(p){ gx.push(p.gold); gy.push(p[key]); }); });
+    (marks || []).forEach(function(k){ gx.push(k.gold); gy.push(k.v); });
+    var x0 = Math.min.apply(null, gx), x1 = Math.max.apply(null, gx);
+    var lo = Math.min.apply(null, gy), hi = Math.max.apply(null, gy);
+    var y0 = key === "dps" ? 0 : Math.max(0, lo - (hi - lo) * 0.35), y1 = hi + (hi - y0) * 0.06;
+    var ticks = niceTicks(y0, y1, compact ? 4 : 5);
+    y0 = ticks[0]; y1 = Math.max(y1, ticks[ticks.length - 1]);
+    function X(v){ return padL + (v - x0) / (x1 - x0) * (W - padL - padR); }
+    function Y(v){ return Hh - padB - (v - y0) / (y1 - y0) * (Hh - padT - padB); }
+    var svg = svgEl("svg", {viewBox:"0 0 " + W + " " + Hh, role:"img", "aria-label":"경로별 누적 골드 대비 " + unit + " 곡선"});
+    var ink2 = cssVar("--ink-2"), muted = cssVar("--muted"), grid = cssVar("--line"), surface = cssVar("--panel");
+    var fs = compact ? 10 : 11;
+    ticks.forEach(function(t){
+      svg.appendChild(svgEl("line", {x1:padL, x2:W - padR, y1:Y(t), y2:Y(t), stroke:grid, "stroke-width":1}));
+      svg.appendChild(svgEl("text", {x:padL - 7, y:Y(t) + 4, "text-anchor":"end", "font-size":fs, fill:muted, "font-family":"var(--mono)"}, int(t)));
+    });
+    [x0, (x0 + x1) / 2, x1].forEach(function(g){
+      svg.appendChild(svgEl("text", {x:X(g), y:Hh - 12, "text-anchor":"middle", "font-size":fs, fill:muted, "font-family":"var(--mono)"}, (g / 1000).toFixed(1) + "k"));
+    });
+    svg.appendChild(svgEl("text", {x:0, y:11, "font-size":10.5, fill:muted, "font-family":"var(--mono)"}, unit));
+    var hits = [], ends = [];
+    series.forEach(function(s){
+      var col = cssVar(s.color);
+      svg.appendChild(svgEl("path", {d:s.pts.map(function(p, i){ return (i ? "L" : "M") + X(p.gold) + " " + Y(p[key]); }).join(" "),
+        fill:"none", stroke:col, "stroke-width":2, "stroke-linejoin":"round", "stroke-linecap":"round"}));
+      s.pts.forEach(function(p){
+        svg.appendChild(svgEl("circle", {cx:X(p.gold), cy:Y(p[key]), r:p.half ? 3.5 : 4.5, fill:p.half ? surface : col,
+          stroke:p.half ? col : surface, "stroke-width":2}));
+        hits.push({x:X(p.gold), y:Y(p[key]), title:s.name + " · " + s.tag,
+          sub:(p.half ? Math.ceil(p.tier) + "코어 하프 — " + (DATA.comps[p.comps] || []).join(" + ") : p.tier + "코어 " + nm(p.item)),
+          v:p[key], gold:p.gold});
+      });
+      var last = s.pts[s.pts.length - 1];
+      ends.push({y:Y(last[key]), name:s.name, color:col});
+    });
+    (marks || []).forEach(function(k, i){
+      var cx = X(k.gold), cy = Y(k.v), r = 6;
+      svg.appendChild(svgEl("path", {d:"M" + cx + " " + (cy - r) + " L" + (cx + r) + " " + cy + " L" + cx + " " + (cy + r) + " L" + (cx - r) + " " + cy + " Z",
+        fill:"none", stroke:ink2, "stroke-width":1.6}));
+      hits.push({x:cx, y:cy, title:(i + 1) + "코어 시점 최강", sub:k.label, v:k.v, gold:k.gold});
+    });
+    if (!compact){
+      ends.sort(function(a, b){ return a.y - b.y; });
+      for (var i = 1; i < ends.length; i++) if (ends[i].y - ends[i - 1].y < 16) ends[i].y = ends[i - 1].y + 16;
+      var over = ends.length ? ends[ends.length - 1].y - (Hh - padB) : 0;
+      if (over > 0) ends.forEach(function(l){ l.y -= over; });
+      ends.forEach(function(l){
+        svg.appendChild(svgEl("rect", {x:W - padR + 8, y:l.y - 5, width:9, height:9, rx:2, fill:l.color}));
+        svg.appendChild(svgEl("text", {x:W - padR + 21, y:l.y + 4, "font-size":11, fill:ink2, "font-family":"var(--body)"}, l.name));
+      });
+    }
+    function onMove(ev){
+      var pt = (ev.touches && ev.touches[0]) ? ev.touches[0] : ev, r = svg.getBoundingClientRect(), sc = W / r.width;
+      var mx = (pt.clientX - r.left) * sc, my = (pt.clientY - r.top) * sc, best = null, bd = 1e9;
+      hits.forEach(function(h){ var d = Math.pow(h.x - mx, 2) + Math.pow(h.y - my, 2); if (d < bd){ bd = d; best = h; } });
+      if (best && bd < 900){
+        tip.innerHTML = "<b>" + esc(best.title) + '</b><div class="row">' + esc(best.sub) + '</div><div class="row">' +
+          unit + " " + f1(best.v) + " · 누적 " + int(best.gold) + "g</div>";
+        tip.style.left = (best.x / sc) + "px"; tip.style.top = (best.y / sc) + "px"; tip.style.opacity = 1;
+      } else tip.style.opacity = 0;
+    }
+    svg.addEventListener("mousemove", onMove);
+    svg.addEventListener("touchstart", onMove, {passive:true});
+    svg.addEventListener("touchmove", onMove, {passive:true});
+    svg.addEventListener("mouseleave", function(){ tip.style.opacity = 0; });
+    host.appendChild(svg);
+  }
+  function renderCurves(c){
+    var series = seriesList(c);
+    el("legend").innerHTML = series.map(function(s){
+      return '<span class="lg"><i style="background:var(' + s.color + ')"></i>' + esc(names(s.items, "-")) +
+        ' <span class="muted">' + esc(s.tag) + "</span></span>";
+    }).join("") + '<span class="lg"><i class="dia"></i>그 시점 최강 조합</span>';
+    var marks = c.base.map(function(b){
+      var f = flagInfo(c.model, b.state);
+      return {gold:b.gold, v:b.dps, label:names(baseItems(c.model, b)) + (f ? " (" + f.text + ")" : "")}; });
+    drawLines(el("plotDps"), el("tipDps"), series, "dps", "DPS", marks);
+    drawLines(el("plotDpg"), el("tipDpg"), series, "dpg", "DPG", null);
+    var steps = [];
+    for (var t = 1; t <= META.horizon; t++){ steps.push(t + "C-half"); steps.push(t + "C"); }
+    steps = steps.filter(function(sn){ return series.some(function(s){ return s.pts.some(function(p){ return p.step === sn; }); }); });
+    el("numTable").innerHTML = "<thead><tr><th>구간</th>" + series.map(function(s){
+      return '<th><span class="lg"><i style="background:var(' + s.color + ')"></i>' + esc(s.name) + "</span><br>" + esc(s.tag) + "</th>"; }).join("") +
+      "</tr></thead><tbody>" + steps.map(function(sn){
+        var half = sn.indexOf("half") > -1, n = parseInt(sn, 10);
+        return "<tr><th" + (half ? ' class="muted"' : "") + ">" + n + "코어 " + (half ? "하프" : "완성") + "</th>" + series.map(function(s){
+          var p = s.pts.filter(function(q){ return q.step === sn; })[0];
+          return p ? '<td class="num">' + int(p.dps) + ' <span class="muted">/ ' + f1(p.dpg) + '</span><small class="muted" style="display:block;font-size:10.5px">' +
+            int(p.gold) + "g</small></td>" : "<td>—</td>";
+        }).join("") + "</tr>";
+      }).join("") + "</tbody>";
+  }
+
+  /* ---------- 고정 문구 ---------- */
+  function fillCopy(){
+    el("eyebrow").textContent = "ADC DPS Calculator · " + (COPY.champion || "");
+    el("pageTitle").textContent = COPY.title || document.title;
+    el("lede").textContent = COPY.lede || "";
+    el("headChips").innerHTML = ["패치 " + META.patch, "데이터 생성 " + String(META.generated).slice(0, 10), "기본 γ " + META.gamma]
+      .map(function(t){ return '<span class="chip">' + esc(t) + "</span>"; }).join("");
+    el("lblScen").textContent = COPY.scenario_label || "시나리오";
+    el("lblPkg").textContent = COPY.package_label || "시작 패키지";
+    el("swScen").setAttribute("aria-label", COPY.scenario_label || "시나리오");
+    el("swPkg").setAttribute("aria-label", COPY.package_label || "시작 패키지");
+    el("halfNote").innerHTML = COPY.half_note || "";
+    el("gammaDefault").textContent = "γ " + META.gamma;
+    el("targetNote").textContent = COPY.target_note || "";
+    el("methodNote").innerHTML = (COPY.method || []).map(function(t){ return "<p>" + t + "</p>"; }).join("");
+    el("caveats").innerHTML = (COPY.caveats || []).concat([
+      "같은 체력바를 2회 처치하는 방식이라 처치 타이밍에 따라 ±2%p 잡음이 있다. score 차 " + META.tie_pct + "% 안쪽은 <b>동률권</b>으로 표시한다.",
+      "라인 클리어, 사거리, 생존 가치는 순위에 들어가지 않는다."
+    ]).map(function(t){ return "<li>" + t + "</li>"; }).join("");
+    if (DATA.scenarios.length < 2) el("ctlScen").hidden = true;
+    if (DATA.packages.length < 2) el("ctlPkg").hidden = true;
+  }
+  function renderCond(){
+    var a = DATA.archetypes.filter(function(x){ return x.id === state.arch; })[0];
+    el("archNote").textContent = a.desc || "";
+    el("archTiers").innerHTML = Object.keys(a.tiers).map(function(t){
+      var v = a.tiers[t]; return '<span class="chip">' + t + "코어 " + v[0] + "HP · 방" + v[1] + " · 마저" + v[2] + "</span>"; }).join("");
+    el("condChips").innerHTML = ["패치 " + META.patch, label(DATA.packages, state.pkg), META.rune, "파편 " + META.shard, "K=2 지속딜"]
+      .map(function(t){ return '<span class="chip">' + esc(t) + "</span>"; }).join("");
+  }
+
+  function render(){
+    var c = ctx();
+    syncSwitches();
+    renderVerdict(c);
+    renderMatrix();
+    renderTree(c);
+    renderCands(c);
+    renderCurves(c);
+    renderCond();
+  }
+
+  function boot(data){
+    DATA = data; COPY = data.copy || {}; META = data.meta; ITEMS = data.items;
+    state.arch = DATA.archetypes.some(function(a){ return a.id === "bruiser"; }) ? "bruiser" : DATA.archetypes[0].id;
+    state.scen = DATA.scenarios.indexOf("mix") > -1 ? "mix" : DATA.scenarios[0];
+    state.pkg = DATA.packages[0].id;
+    state.gamma = META.gamma;
+    fillCopy();
+    buildSwitch(el("swArch"), DATA.archetypes, "arch");
+    buildSwitch(el("swScen"), DATA.scenarios.map(function(s){ return {id:s, label:scenLabel(s)}; }), "scen");
+    buildSwitch(el("swPkg"), DATA.packages.map(function(p){ return {id:p.id, label:p.short || p.label}; }), "pkg");
+    var g = el("gamma"); g.min = META.gamma_min; g.max = META.gamma_max; g.step = META.gamma_step;
+    g.addEventListener("input", function(){ setGamma(parseFloat(g.value)); });
+    el("gammaReset").addEventListener("click", function(){ state.gamma = META.gamma; render(); });
+    el("mxTabs").addEventListener("click", function(ev){
+      var b = ev.target.closest("button"); if (!b) return; state.tab = b.dataset.tab; renderMatrix(); });
+    el("mx").addEventListener("click", function(ev){ pickRow(ev.target.closest("tr")); });
+    el("mx").addEventListener("keydown", function(ev){ if (ev.key === "Enter") pickRow(ev.target.closest("tr")); });
+    el("tree").addEventListener("click", onTreeClick);
+    el("treeReset").addEventListener("click", function(){ state.path = []; state.opened = {}; state.closed = {}; render(); });
+    el("candWrap").addEventListener("click", function(ev){ onCandPick(ev.target.closest("tr")); });
+    el("candWrap").addEventListener("keydown", function(ev){ if (ev.key === "Enter") onCandPick(ev.target.closest("tr")); });
+    el("app").hidden = false;
+    render();
+    var rt;
+    window.addEventListener("resize", function(){ clearTimeout(rt); rt = setTimeout(render, 160); });
+    if (window.matchMedia){
+      var mq = window.matchMedia("(prefers-color-scheme: dark)");
+      if (mq.addEventListener) mq.addEventListener("change", render);
+    }
+    document.querySelectorAll("details.fold").forEach(function(d){ d.addEventListener("toggle", function(){ if (d.open) render(); }); });
+    window.addEventListener("beforeprint", function(){
+      document.querySelectorAll("details.fold").forEach(function(d){ d.open = true; }); render(); });
+    // 자기검산: 파이썬이 같은 표로 계산해 둔 값과 이 페이지의 계산이 같은지. 첫 화면을 그린 뒤에 돈다.
+    setTimeout(function(){
+      var bad = Core.selfCheck(DATA);
+      if (bad.length) showWarn("데이터와 계산이 어긋난다 — 이 페이지의 수치를 믿지 말 것.", bad.slice(0, 3));
+      document.documentElement.dataset.selfcheck = bad.length ? "fail" : "ok";
+    }, 60);
+  }
+
+  /* ---------- 데이터 풀기 (gzip + base64) ---------- */
+  function fail(msg){ showWarn(msg, []); }
+  try {
+    if (typeof DecompressionStream === "undefined"){
+      fail("이 브라우저는 압축 해제(DecompressionStream)를 지원하지 않는다. 최신 Chrome·Safari·Firefox 로 열 것.");
+    } else {
+      var bin = atob(el("data").textContent.trim()), bytes = new Uint8Array(bin.length);
+      for (var i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+      new Response(new Blob([bytes]).stream().pipeThrough(new DecompressionStream("gzip"))).text()
+        .then(function(text){ boot(JSON.parse(text)); })
+        .catch(function(e){ fail("데이터를 풀지 못했다: " + (e && e.message ? e.message : e)); });
+    }
+  } catch (e){ fail("데이터를 읽지 못했다: " + (e && e.message ? e.message : e)); }
+})();
+</script>
+</body>
+</html>
