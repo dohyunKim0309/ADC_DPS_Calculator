@@ -24,7 +24,8 @@ class Recommendation:
     buy_now_cost:   지금 실제로 낼 골드(보유 하위템 반영, 도란 판매 환급은 빼기 전 금액).
     gold_after:     구매 후 남는 골드(도란 판매 환급 포함).
     mdpg_now:       목표 x 를 **지금 완성했다고 볼 때**의 마지널 DPG
-                    = (D(S+x) − D(S)) / (완성까지 낼 골드/1000). 1차 순위 지표(저장소 규약).
+                    = (D(S+x) − D(S)) / (완성까지 낼 골드/1000). "mdpg" 순위 규칙의 1차 지표
+                    (유나라 기본은 score 단일 — recommender.resolve_rank_by).
     score:          receding.score_combo 규약의 할인 합 = h(x) + √γ·m_full(x) + γ·V(S+x).
     dps_now/dps_after: 대표 타깃 가중 DPS — 현재 / buy_now 구매 직후.
     per_target:     대표 타깃 라벨 → x 완성 시 ΔDPS%.

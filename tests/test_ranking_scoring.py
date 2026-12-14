@@ -188,6 +188,18 @@ def test_yunara_gamma_override_is_0_7():
     assert discount_gamma("kaisa") == DEFAULT_DISCOUNT_GAMMA == 0.8
 
 
+def test_ranking_rule_override_yunara_score_only():
+    """순위 규칙: 유나라만 score 단일(사용자 확정 2026-12-14), 나머지는 기본 mDPG 1차·0.5% 동률 score.
+
+    γ 예외(RANKING_GAMMA_OVERRIDES) 옆의 단일 출처 — 실시간 코치(coach/reco)가 같은 표를 읽는다.
+    """
+    from adc_sim.settings import DEFAULT_RANKING_RULE, RANKING_RULE_OVERRIDES, ranking_rule
+    assert ranking_rule("yunara") == "score"
+    assert ranking_rule("kaisa") == DEFAULT_RANKING_RULE == "mdpg"
+    assert ranking_rule() == DEFAULT_RANKING_RULE
+    assert set(RANKING_RULE_OVERRIDES.values()) <= {"mdpg", "score"}
+
+
 def test_bow_zerk_package_is_viable():
     """도란활 + 광전사 + 핏빛길 — 유나라 리포트의 두 번째 시작 패키지(사용자 확정 2026-12-14)."""
     from adc_sim.data.items_data import ADC_PACKAGES_VIABLE, BLOODLINE_LIFESTEAL

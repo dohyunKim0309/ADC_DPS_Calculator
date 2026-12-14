@@ -12,6 +12,7 @@ def test_defaults():
     assert c.live.poll_interval == 0.5 and c.live.base_url == "https://127.0.0.1:2999"
     assert c.agent.model == "claude-opus-5-5" and c.agent.effort == "low" and c.agent.enabled
     assert c.reco.gamma is None and c.reco.target_weights == (0.5, 0.3, 0.2)
+    assert c.reco.rank_by is None          # null = 저장소 설정(settings.RANKING_RULE_OVERRIDES)을 따름
     assert c.vision.enabled is False and c.vision.resolution == (1920, 1080)
     assert c.voice.tts is True and c.voice.hotkey
     assert c.rules.path == DEFAULT_RULES_PATH and c.rules.timings_path == DEFAULT_TIMINGS_PATH

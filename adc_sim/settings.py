@@ -76,6 +76,22 @@ def discount_gamma(champion=None):
     return RANKING_GAMMA_OVERRIDES.get(champion, DEFAULT_DISCOUNT_GAMMA)
 
 
+# 챔피언별 후보 순위 규칙 — 적어 두지 않은 챔피언은 DEFAULT_RANKING_RULE.
+#   "mdpg"  = 1차 mDPG, 최고치 0.5% 안 동률일 때만 score (사용자 확정 2026-09-21).
+#   "score" = γ-할인합 score 하나(위 할인율로 계산).
+# 실시간 코치(coach/reco)가 이 표를 읽는다(reco.rank_by 를 명시하면 그쪽이 우선).
+DEFAULT_RANKING_RULE = "mdpg"
+RANKING_RULE_OVERRIDES = {
+    # 유나라 score 단일 — 사용자 확정 2026-12-14(mDPG 1차·0.5% 동률 규칙 폐기, γ 0.7 과 한 묶음).
+    "yunara": "score",
+}
+
+
+def ranking_rule(champion=None):
+    """챔피언 후보 순위 규칙("mdpg" | "score") — 예외가 없으면 프로젝트 기본값."""
+    return RANKING_RULE_OVERRIDES.get(champion, DEFAULT_RANKING_RULE)
+
+
 CORE_WEIGHTS_RAW = derive_core_weights(RANKING_SCORING)
 _mode_tag = "" if RANKING_SCORING["mode"] == "weighted" else f" (disc γ={RANKING_SCORING['gamma']:g})"
 CORE_WEIGHTS_LABEL = ":".join(f"{w:g}" for w in CORE_WEIGHTS_RAW) + _mode_tag

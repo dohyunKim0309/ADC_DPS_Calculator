@@ -174,7 +174,10 @@ sd.catalog_name(item_id) -> str | None          # adc_sim ITEM_CATALOG 이름(�
   (h = x 로 가는 하프 스텝, m_full = 완성 스텝, V = 이후 2개 완성템 룩어헤드). γ=0 이면 하프 스텝 mDPG 만 남는다.
   "즉시 ↔ 미래" 손잡이는 **γ 하나**(0 = 순수 즉시 mDPG, 1 = 무할인). 우선순위: `reco.gamma`(사용자 설정)
   > `settings.RANKING_GAMMA_OVERRIDES` > `settings.DEFAULT_DISCOUNT_GAMMA`.
-  순위는 저장소 규약대로 **1차 mDPG_now, 0.5% 이내 동률이면 score**(설정 `reco.rank_by`로 변경 가능).
+  순위 규칙은 챔피언별 저장소 설정을 따른다: 기본 **1차 mDPG_now, 0.5% 이내 동률이면 score**, 유나라는
+  **score 하나**(2026-12-14 확정, 유나라 리포트와 같은 규칙). 우선순위는 γ 와 같다: `reco.rank_by`(사용자 설정,
+  `"mdpg"`|`"score"`) > `settings.RANKING_RULE_OVERRIDES` > `settings.DEFAULT_RANKING_RULE`. 배포 기본값은
+  `rank_by: null`(저장소 설정을 따름). score 규칙이면 score 를 후보 전부에 계산한다(mDPG 상위 `score_top` 가지치기 없음).
 - 미래 호라이즌: 현재 목표 이후 **완성템 2개**까지만(라이브 타깃이 계속 바뀌므로).
 - 하위템: (a) 목표 완성템 x 를 순위대로 고르고 (b) x 의 `partial_states` 중 현재 보유의 상위집합이면서
   **현재 패치 상점가로** 살 수 있는 것 중 **DPS 증가량(절대값) 최대**(동률이면 싼 쪽)를 "지금 살 것"으로 낸다.
@@ -191,7 +194,8 @@ sd.catalog_name(item_id) -> str | None          # adc_sim ITEM_CATALOG 이름(�
 - `reco/adapter.py` 는 챔피언별 `simulate_*_core_path` 를 쓰지 않는다(레벨·타깃·룬이 하드코딩됨).
   `Champion` + 아이템 + `Target` 을 직접 만들어 `engine.run_simulation(respawn_to_full_kills=2)` 호출.
 - 연산: (아이템 멀티셋, 레벨, 양자화 타깃[HP 100, 저항 5 단위]) 메모이즈, 상태 변화 시 **백그라운드 프로세스**
-  (게임 FPS 보호, 낮은 우선순위)에서 선계산, 상점 열 때는 조회만. 예산 초과 시 mDPG-only + `[partial]`.
+  (게임 FPS 보호, 낮은 우선순위)에서 선계산, 상점 열 때는 조회만. 예산 초과 시 남은 후보는 score 없이
+  mDPG 순 + `[partial]`(score 규칙이면 그 후보들은 score 를 낸 후보 뒤).
 - 골든 테스트: 라이브 상태 = 저장소 코어 티어와 같으면 `receding.solve` 의 첫 선택을 재현해야 한다.
 
 ```python
@@ -415,3 +419,5 @@ vision(`enemy_jungle_last_seen_zone`, `enemy_jungle_seen_ago`, `enemies_near_bot
   피하는 LoLCoach 앱 묶음 재실행(§9.4), 마우스 옆 버튼 PTT·받아쓰기 보정·즉답 명령·시작 때 마이크 확인(§9.5), 채팅 OCR 과
   "이미 쿨 중이면 조용히" 규칙(§9.6), pi 자격 증명·실행 간 비용 장부(§9.7). 선언된 동작 변경 2건: 통찰 범위 표시·발화(§9.2 phase),
   "지금 뭐 사?" 즉답(§9.5). 새 의존성은 macOS 표시가 붙은 선택 설치(`requirements-coach.txt`).
+- 2026-12-14 순위 규칙을 챔피언별 저장소 설정(`settings.RANKING_RULE_OVERRIDES`)으로: 유나라 = score 단일(리포트와 일치),
+  나머지 = mDPG 1차 유지. `reco.rank_by` 기본값 `"mdpg"` → `null`(저장소 설정을 따름), 명시값은 그대로 우선(§4).
