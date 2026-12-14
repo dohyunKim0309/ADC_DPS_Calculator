@@ -8,7 +8,7 @@
 | 케이스 랭킹 | `adc_sim/simulations/case_ranking.py`(엔진) + `adc_sim/simulations/sim_settings.py`(모델 설정 데이터) — 지금은 애쉬 전용 |
 | 기본 실행 | `python -m adc_sim.simulations.ashe [gamma]` — 1~5코어 receding-horizon, `ADC_PACKAGES` A/B 별 궤적 + 회복·생존성. 표만 출력, 수 초 |
 | 옛 랭킹 | `python -m adc_sim.simulations.ashe legacy-ranking` — 4코어 전수 + 1~3코어 보조 랭킹 + 징크스·유나라 비교선 + 그래프 2장. `plt.show` 가 블로킹 |
-| 케이스 실행 | `python -m adc_sim.simulations.case_ranking ["케이스필터"]` — 케이스별 1~5코어 전수, 표만 출력. 지금 풀로는 매우 오래 걸린다(함정) |
+| 케이스 실행 | `python -m adc_sim.simulations.case_ranking ["케이스필터"]` — 케이스별 1~5코어 전수, 표만 출력. 30종 풀로 전체(16케이스) 약 1분 |
 | 컨트롤 빌드 | `kraken-pd-ie-ldr` 집합. 케이스 랭킹은 `CONTROL_OPENING`(kraken-pd-ie) + 케이스 구조 |
 | 기본 룬·패키지 | 치속 + 체력차 극복 고정, `ADC_PACKAGES` A/B. 케이스 랭킹은 패키지의 공속 룬 대신 `SELECTED_RUNES` |
 | γ·순위 규칙 | receding-horizon 은 γ 0.8(`DEFAULT_DISCOUNT_GAMMA`), horizon 5. 4코어 랭킹은 rel_dpg_score. 케이스 랭킹은 `early_heavy` 가중 상대 DPG |
@@ -87,7 +87,12 @@
   방어템 {maw, ga, mercurial} × 치유 감소 {nohc, hc} × zeal {zealfree, zealreq} = **28케이스**. 축에 항목을 넣으면 자동으로 늘어난다.
 - 출력은 `settings.CASE_RANKING_OUTPUT` 이 정한다. `exclude`(이름 부분 일치, 지금 alldps·mercurial)로 **16케이스**만 찍는다 —
   엔진과 케이스 정의는 그대로다. `top_n` 10, `opening_prune_top_k` None(전수). 인자는 케이스 이름 부분 일치 필터(예: "alldps/nohc").
-- 풀: `ITEMS` 에서 `NON_DPS_KEYS`(방어템 3·신발 3·도란 2·중복 키)만 뺀 전부 — 지금 54종(함정 참조).
+- 풀: `ITEMS` 에서 규칙으로 도출한다(`case_ranking.dps_pool`, 사용자 승인 2026-12-15) — 지금 30종.
+  `NON_DPS_KEYS`(방어 슬롯 3·중복 키 4)를 빼고, 동작 클래스가 `adc_sim/utility_items.py` 에 있는 시작템·신발과
+  공격 스탯(`POOL_ATTACK_STATS` = AD·공속·치명타·치명타 피해·물리 관통력·%방관)이 하나도 없는 아이템(AP 전용·방어 전용)을 뺀다.
+  예외 `POOL_AP_ITEMS_KEPT` = 라바돈·그림자불꽃·공허 — 공격 스탯은 없지만 승인 범위 밖이라 그대로 둔다.
+  새 아이템은 `ITEMS` 에 넣기만 하면 이 규칙으로 갈린다(`tests/test_case_ranking_pool.py`).
+  오프닝 수는 zealfree 케이스 22,104개, zealreq 6,414개다(54종 때 zealfree 141,512개).
 - 슬롯 제약 `SLOT_RESTRICTED_ITEMS`: 윤탈·마나무네 1~2코어, 스태틱 1~3코어. 방어템은 케이스 슬롯(4 또는 5)에 고정.
 - hc 는 빌드에 `mortal`(`HEAL_CUT_ITEM`)을 강제한다. zealreq 는 오프닝(1~3코어)에 `ZEAL_ITEMS`(pd·runaan·rfc)를 1개 이상
   요구한다 — 윤탈·스태틱은 zeal 로 치지 않는다.
@@ -107,21 +112,30 @@
 - 4코어 전수: RelDPG 1위와 가중 DPS 1위가 같다. `윤탈-C44-LDR-무한` [B 도란활+탐욕+민첩함], RelDPG 117.4.
   이때 컨트롤 행은 `크라켄-PD-LDR-무한` [B] 순서가 골라졌다. 징크스 1위와 같은 크리 코어다.
 - receding-horizon: A·B 모두 `윤탈-C44-LDR-무한-크라켄`.
-- 케이스 랭킹: 기록된 결론이 없다. 지금 풀로는 실행 시간이 길어 재현하지 않았다.
+- 케이스 랭킹(2026-12-15 · 30종 풀 · 출력 16케이스 · `early_heavy` 가중 · DPG 점수): 1위는 16케이스 모두
+  패키지 A(도란검+광전사+핏빛길)·1코어 윤탈이다. 방어템이 멜모셔스든 수호천사든 1위 빌드는 같고 점수 차는 0.2 이하다.
+
+  | 치유 감소 · zeal | def@4(방어템 4코어) | def@5(방어템 5코어) |
+  |---|---|---|
+  | nohc · zealfree | 윤탈-무한-LDR-[방어]-C44 · 123.3 | 윤탈-무한-LDR-C44-[방어] · 120.7 |
+  | nohc · zealreq | 윤탈-무한-유령무희-[방어]-LDR · 114.8 | 윤탈-무한-유령무희-LDR-[방어] · 114.4 |
+  | hc · zealfree | 윤탈-C44-무한-[방어]-필멸자 · 119.7~119.8 | 윤탈-C44-무한-필멸자-[방어] · 119.7 |
+  | hc · zealreq | 윤탈-무한-유령무희-[방어]-필멸자 · 115.0 | 윤탈-무한-유령무희-필멸자-[방어] · 114.5 |
+
+  풀 정리 전(55종, 전체 1,003초)과 후(30종, 65초) 출력의 16케이스 상위 10 + 컨트롤 행이 한 글자도 다르지 않다(2026-12-15 비교).
 
 ## 함정
 
-- **케이스 랭킹 풀이 54종으로 커졌다.** 아지르용 AP 아이템과 신발(sorcerer·swift·swiftmarch·ionian·crimson·gunmetal),
-  doranring·zhonya 까지 `NON_DPS_KEYS` 에 안 걸려 들어간다. def@4 한 케이스의 오프닝만 141,512개(2026-12-14 계산)라
-  예전의 "전체 ~45초"는 더 이상 맞지 않는다 — 실제 소요 [미확인]. 풀을 바꾸는 것은 모델 변경이라 사전 승인을 받는다.
+- **케이스 랭킹 풀 크기가 실행 시간을 정한다.** 54종 풀은 전체 약 17.6분(def@4 zealfree 한 케이스 오프닝 141,512개)이었다.
+  새 AP 아이템을 애쉬 풀에 넣어야 하면 `POOL_AP_ITEMS_KEPT` 에 키를 더한다 — 기본은 규칙이 뺀다.
+  풀을 바꾸는 것은 모델 변경이라 사전 승인을 받는다.
 - **`adc_sim/simulations/ashe.py` 는 공유 인프라다.** 징크스(풀·`CORE_JINX_LEVELS`·타깃), 베인(`build_ashe_like_core_report_meta`),
   케이스 랭킹(`CORE_ASHE_LEVELS`·타깃), power_compare 가 import 한다. 풀·레벨·타깃을 바꾸면 이들이 함께 바뀐다.
 - 컨트롤 집합 kraken·pd·ie·ldr 이 경로에 없으면 `RuntimeError` 다. 후보 풀·키 이름을 바꿀 때 빼지 않는다.
 - 4코어 RelDPG 1위를 실전 추천으로 바로 읽지 않는다 — 4코어는 실전상 방어템이라 1~3코어 보조 랭킹이나 케이스 랭킹을 같이 본다.
-- 패키지 A 의 핏빛길 피흡은 시뮬에 안 넘긴다(`rune_lifesteal` 미설정). 회복·생존성 열만 낮게 나오고 DPS 는 무관하다.
+- 핏빛길 피흡은 기본 탐색(receding-horizon)의 패키지 A 에만 넘긴다(`rune_lifesteal`). 회복·생존성 열만 바뀌고 DPS 는 비트 단위로
+  같다(`tests/test_bloodline_ashe_vayne.py`). 옛 랭킹·power_compare·케이스 랭킹은 DPS 만 쓰므로 넘기지 않는다.
 - 옛 랭킹의 `simulate_jinx_reference_path` 는 비교선일 뿐이다. 징크스 랭킹·비교의 정본은 `adc_sim/simulations/jinx.py` 다.
-- `q_attack_reset_pending` 옆 주석의 "0.2초"는 낡았다 — 값은 `ANIM_CANCEL_CLIP` 0.33초다.
-- `get_1core_item_set`~`get_5core_item_set`(수동 세트, 몰락한 왕의 검 공속 +18% 변형 등)은 어디서도 부르지 않는다(2026-12-14 검색).
 - 타깃이 옛 단일 표라 아키타입을 쓰는 챔피언(유나라·카이사·트리스타나)과 절대 DPS 를 나란히 놓지 않는다.
 
 ## 이력
@@ -139,3 +153,9 @@
 - 2026-12-13 16.24 갱신: AD 성장 3.5 → 3.0, 공속 성장 3.33 → 3.0.
 - 2026-12-14 문서 재구성: 기본 CLI 설명을 "4코어 랭킹"에서 receding-horizon 으로 고쳤다. 케이스 수 "14"를 코드 기준 28(출력 16)으로,
   윤탈 가정을 애쉬 코드 기준 10%/25% 로 고쳤다. 4코어·receding-horizon 결론을 처음 기록했다.
+- 2026-12-15 케이스 랭킹 풀을 손 목록에서 규칙으로 바꿨다(사용자 승인): 존야·밴시·신발 7·도란의 반지·세라핀·아지르 전용 AP 14 를
+  빼서 54종 → 29종(같은 날 진 작업으로 들어온 오만까지 30종). 출력 16케이스의 상위 10 은 그대로이고 전체 실행은 약 17분 → 약 1분.
+  케이스 랭킹 결론을 처음 기록했다.
+- 2026-12-15 기본 탐색 패키지 A 에 핏빛길 피흡(`rune_lifesteal`)을 넘겼다(회복·생존성 열만 바뀜, 사용자 승인).
+  쓰이지 않던 `get_1core_item_set`~`get_5core_item_set`(수동 세트 약 320줄)과 그쪽만 쓰던 `core_items` 클래스 import 를 지웠다
+  (사용자 승인, 저장소 전체 검색으로 호출처 없음 재확인). Q 평캔 주석의 "0.2초"를 `ANIM_CANCEL_CLIP` 0.33초로 고쳤다.

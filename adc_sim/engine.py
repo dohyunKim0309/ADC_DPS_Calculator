@@ -178,7 +178,7 @@ def run_simulation(champion, target, verbose=True, skill_plan=None, respawn_to_f
                     break  # 이번 스텝의 남은 스킬 이벤트는 다음 바로 넘김
 
         # 스킬이 다음 평타 타이머를 직접 지정하는 선택적 훅.
-        # 기본 None이라 기존 챔피언은 불변이며, 베인 DPS 모드가 첫 Q=0.33초/이후 Q=즉시로 사용한다.
+        # 기본 None이라 기존 챔피언은 불변이며, 베인 DPS 모드가 첫 Q는 0.33초(벽 평캔), 이후 Q는 시전 0.25초 + 평타 간격으로 지정한다.
         attack_timer_override = getattr(champion, "attack_timer_override_pending", None)
         if attack_timer_override is not None:
             next_attack_in = max(0.0, attack_timer_override)

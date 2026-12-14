@@ -111,18 +111,26 @@ def selected_rune_stats(selection=None):
     return out
 
 # ── DPS 후보 풀 = "비-방어 전 아이템 전수조사" ─────────────────────────────
-# 풀을 큐레이션하지 않고, ITEMS 에서 아래 제외 세트만 빼서 엔진이 자동 도출한다
-# (아이템 추가 시 자동 반영, 하드코딩 풀 없음). 슬롯 제약은 SLOT_RESTRICTED_ITEMS 적용.
-# 방어 기준: 존야/수호천사/멜모셔스처럼 특화된 강한 방어템만 제외. shieldbow(철갑궁)는
-# 방어막이 미미해 공격 아이템으로 보고 풀에 포함.
+# 풀을 큐레이션하지 않고 ITEMS 에서 엔진이 자동 도출한다(아이템 추가 시 자동 반영, 하드코딩 풀 없음).
+# 슬롯 제약은 SLOT_RESTRICTED_ITEMS 적용. 제외는 세 갈래다(case_ranking.dps_pool):
+#   1) NON_DPS_KEYS — 데이터로 가를 수 없는 것만: 방어 슬롯 아이템과 중복·변형 키.
+#   2) 시작템·신발 — 동작 클래스가 adc_sim/utility_items.py(시작 아이템·장화 모듈)에 있으면 뺀다.
+#   3) 공격 스탯이 하나도 없는 아이템(AP 전용·방어 전용) — POOL_ATTACK_STATS 참조. 예외는 POOL_AP_ITEMS_KEPT.
+# 2) 3) 은 2026-12-15 에 손 목록 대신 들어왔다(사용자 승인). 그 전에는 NON_DPS_KEYS 만 있어서
+# 아지르용 AP 아이템·신발·도란의 반지·존야·밴시가 풀에 섞여 54종이 됐다(2026-12-14 조사, 전체 약 17.6분).
+# 방어 기준: 존야/수호천사/멜모셔스처럼 특화된 강한 방어템만 제외. shieldbow(철갑궁)·bt·cleaver 처럼
+# 방어 태그가 있어도 공격 스탯이 있으면 공격 아이템으로 보고 풀에 포함.
 NON_DPS_KEYS = frozenset({
     "ga", "mercurial", "maw",           # 방어 아이템(방어 슬롯에 별도 삽입)
-    "berserker", "glutton", "plated",   # 신발
-    "doranblade", "doranbow",           # 도란 시작템
     "botrk", "bot_as18",                # bot 중복키/변형
     "muramana",                         # 마나무네 진화상태(스택 규칙으로 런타임 처리)
     "yuntal",                           # yuntal25 와 동일 아이템(중복키)
 })
+# 애쉬 평타 피해 모델이 쓰는 공격 스탯. 이 중 하나라도 있어야 DPS 후보다(온힛 아이템도 전부 공속이 있다).
+POOL_ATTACK_STATS = frozenset({"ad", "as", "crit", "add_crit_damage", "lethality", "armor_pen_percent"})
+# 공격 스탯이 없어도 풀에 남기는 AP 아이템. 2026-12-15 승인 범위(25종 제외)에 들지 않아 기존대로 둔다.
+# 새 AP 아이템을 애쉬 풀에 넣고 싶으면 여기에 키를 더한다(기본은 제외 — 풀이 커지면 실행 시간이 크게 는다).
+POOL_AP_ITEMS_KEPT = frozenset({"rabadon", "shadowflame", "void"})
 
 # 케이스별 기준선(컨트롤) 1~3 오프닝. 기존 컨트롤 빌드 Krk-PD-IE-LDR 의 1~3코어.
 # (각 케이스에서 이 오프닝에 동일 구조 — 방어 슬롯 삽입 + 최적 연계 — 를 적용해 baseline 으로 씀.)
