@@ -16,5 +16,7 @@ def test_system_prompt_is_frozen_and_has_no_time_values():
 
 def test_system_prompt_covers_required_policies():
     txt = prompts.SYSTEM_PROMPT
-    for must in ("[가정]", "[근사]", "[Experimental]", "propose_rule_change", "승인", "1~2", "교전"):
+    for must in ("[가정]", "[근사]", "[Experimental]", "propose_rule_change", "승인", "교전"):
         assert must in txt
+    # 답 길이(스펙 §4): 평소 2~3문장, 교전 중(사용자 턴의 음성 힌트가 알림)이면 한 문장. 예전 "1~2" 는 없다.
+    assert "평소에는 2~3개의 짧은 문장" in txt and "교전 중이라고 알리면 한 문장" in txt and "1~2" not in txt
