@@ -289,7 +289,7 @@ vision(`enemy_jungle_last_seen_zone`, `enemy_jungle_seen_ago`, `enemies_near_bot
 | `host.py` | `OverlayHost(on_message, layout, icons, opacity=0.8)`: `.call_every(interval, fn)`(start 전에 등록) · `.start()`(메인 스레드, close 까지 블록) · `.push(state)` · `.set_visible(bool)` · `.close()`(push/set_visible/close 는 아무 스레드에서). `should_show(mode, game_live, frontmost)`(리플레이 = 항상, 실게임 = 진행 중 + 맨 앞 앱 이름에 "league of legends"). `OverlayHost.available()` = (bool, 사유) |
 | `layout.py` | `PanelLayout.load(path=~/.lolcoach/overlay.json, screens=…)` · `.get/.set/.save/.fit`. 좌표 = 전역 좌상단 원점 포인트. 머리줄 잡는 점이 어느 화면에도 없으면 그 패널만 기본 위치(36,16)/(36,282) |
 | `icons.py` | `IconCache(version, root=~/.lolcoach/icons)`: `.base_url()`, `.ensure(kind, key) -> Path|None`, `.ensure_for_state(state)`(뒤 스레드). PNG 확인·키 화이트리스트·실패 키 재시도 간격 |
-| `bundle.py` | `ensure_bundle(python, repo, say=)`(실행 파일 = 인터프리터 복사본 + `pyvenv.cfg` + venv `.pth`; 입력이 바뀔 때만 다시 쓰고 `--identifier local.lolcoach.coach` 로 ad-hoc 서명, 다시 만들면 권한 안내 한 줄), `relaunch_command(argv, tty, repo=)` = `open -W -n -g --env …(LOLCOACH_IN_BUNDLE·LOLCOACH_REPO·PYTHONPATH·PYTHONUNBUFFERED·PYTHONIOENCODING + LOLCOACH_*/ANTHROPIC_*) --stdin/--stdout/--stderr <tty> <BUNDLE> --args -u -m coach …`, `redact_command`, `in_bundle()`. 번들 ID `local.lolcoach.coach`, Info.plist `CFBundleExecutable=LoLCoach`·`LSUIElement`·`NSMicrophoneUsageDescription` |
+| `bundle.py` | `ensure_bundle(python, repo, say=)`(실행 파일 = 인터프리터 복사본 + `pyvenv.cfg` + venv `.pth`; 입력이 바뀔 때만 다시 쓰고 `--identifier local.lolcoach.coach` 로 ad-hoc 서명, 다시 만들면 권한 안내 한 줄; 서명 표시는 쓰기 전·서명 실패 시 지워 다음 실행이 다시 서명), `bundle_changes(python)`(쓰지 않는 dry-run, [] = 그대로), `relaunch_command(argv, tty, repo=)` = `open -W -n -g --env …(LOLCOACH_IN_BUNDLE·LOLCOACH_REPO·PYTHONPATH·PYTHONUNBUFFERED·PYTHONIOENCODING + LOLCOACH_*/ANTHROPIC_*) --stdin/--stdout/--stderr <tty> <BUNDLE> --args -u -m coach …`, `redact_command`, `in_bundle()`. 번들 ID `local.lolcoach.coach`, Info.plist `CFBundleExecutable=LoLCoach`·`LSUIElement`·`NSMicrophoneUsageDescription` |
 | `preview.py` | `python -m coach.overlay.preview [--seconds N] [--state P] [--opacity F]` — 픽스처 상태로 두 패널, 클릭 규칙 흉내 |
 
 창 설정(스펙 §5 실측): `NSPanel`(Borderless|NonactivatingPanel), `canBecomeKeyWindow/MainWindow=False`, 뷰
@@ -372,7 +372,9 @@ vision(`enemy_jungle_last_seen_zone`, `enemy_jungle_seen_ago`, `enemies_near_bot
   `codesign --verify --strict` 가 "invalid destination for symbolic link" 로 거부해서 .pth 를 쓴다. `Contents/` 바로 아래
   파일은 codesign 이 중첩 코드로 보므로 pyvenv.cfg 를 먼저 따로 서명한다. 다시 만들기 판단은 `Contents/Resources/
   lolcoach-bundle.json`(묶음 구조 판·인터프리터 경로·sha256) + 설정 파일 바이트 비교 — 다시 서명하면 cdhash 가 바뀌어
-  권한을 잊으므로 바뀔 때만, 그때 터미널에 한 줄 알린다. 묶음 안 설정은 `--env`(`LOLCOACH_IN_BUNDLE=1`·`LOLCOACH_REPO`·
+  권한을 잊으므로 바뀔 때만, 그때 터미널에 한 줄 알린다. site-packages 경로는 realpath 로 맞추고 `MacOS/.DS_Store` 는
+  변경으로 보지 않는다(필요 없는 다시 서명 방지). 서명 표시(`_CodeSignature/CodeResources`)는 첫 변경을 쓰기 전과
+  서명 실패 때 지운다 — 끊기거나 실패해도 '서명됨'으로 고착되지 않고 다음 실행이 서명만 다시 한다. 묶음 안 설정은 `--env`(`LOLCOACH_IN_BUNDLE=1`·`LOLCOACH_REPO`·
   `PYTHONPATH`=저장소·`PYTHONUNBUFFERED`·`PYTHONIOENCODING`)로 넘기고, LaunchServices 로 뜬 앱의 작업 폴더가 `/` 라
   `main()` 이 시작하자마자 `LOLCOACH_REPO` 로 chdir 한다(`_enter_repo_in_bundle`). 확인: 묶음 프로세스 ppid 1, 실행 파일 =
   묶음의 `LoLCoach`, `NSRunningApplication` 실행 경로도 같다. 추천 워커(spawn)는 묶음 바이너리의 자식으로 돌며 앱으로

@@ -169,15 +169,23 @@ def _copy_atomic(src: Path, dst: Path, mode: int) -> None:
     os.replace(tmp, dst)
 
 
-def _remove_strays(folder: Path, keep: set) -> bool:
-    """folder 안에서 keep 이름이 아닌 항목(옛 sh 실행 파일 `run`, 남은 `.tmp`)을 지운다. 지웠으면 True.
-    `Contents/MacOS` 의 서명 안 된 파일은 묶음 서명을 깨므로 남기지 않는다."""
-    removed = False
+IGNORED_NAMES = {".DS_Store"}               # Finder 가 남기는 파일 — codesign 도 무시한다. 변경으로 보지 않는다
+SIGNATURE_MARK = Path("_CodeSignature") / "CodeResources"   # Contents/ 기준. 있으면 '서명됨'으로 본다
+
+
+def _strays(folder: Path, keep: set) -> list:
+    """folder 안에서 keep 이름도 `IGNORED_NAMES` 도 아닌 항목(옛 sh 실행 파일 `run`, 남은 `.tmp`)."""
     if not folder.is_dir():
-        return False
-    for p in folder.iterdir():
-        if p.name in keep:
-            continue
+        return []
+    return sorted((p for p in folder.iterdir() if p.name not in keep and p.name not in IGNORED_NAMES),
+                  key=lambda p: p.name)
+
+
+def _remove_strays(folder: Path, keep: set) -> bool:
+    """`_strays` 를 지운다. 지웠으면 True. `Contents/MacOS` 의 서명 안 된 파일은 묶음 서명을 깨므로 남기지 않는다
+    (`.DS_Store` 는 codesign 이 무시하므로 그대로 둔다)."""
+    removed = False
+    for p in _strays(folder, keep):
         if p.is_dir() and not p.is_symlink():
             shutil.rmtree(p)
         else:
@@ -186,18 +194,92 @@ def _remove_strays(folder: Path, keep: set) -> bool:
     return removed
 
 
-def _rebuild_message(first: bool, signed_ok: bool) -> str:
-    """다시 만들고 서명했을 때 터미널에 찍을 한 줄(서명이 바뀌면 macOS 가 준 권한을 잊을 수 있다)."""
-    if first:
-        msg = ("[overlay] 앱 묶음(LoLCoach)을 만들고 서명했습니다 — 처음 한 번 시스템 설정에서 LoLCoach 에 "
-               "입력 모니터링·마이크·화면 기록 권한을 허용해야 합니다(자기 점검 참고).")
-    else:
-        msg = ("[overlay] 앱 묶음(LoLCoach)을 다시 만들고 서명했습니다(인터프리터·설정이 바뀜) — macOS 가 이전에 준 "
-               "권한을 잊었을 수 있습니다. 자기 점검에서 꺼진 항목이 있으면 시스템 설정에서 LoLCoach 의 "
-               "입력 모니터링·마이크·화면 기록을 다시 허용하세요.")
+def _read_or_none(p: Path) -> Optional[bytes]:
+    try:
+        return p.read_bytes()
+    except OSError:
+        return None
+
+
+def _bundle_inputs(python: str, version: Optional[str], site_packages: Optional[str]) -> tuple:
+    """(진짜 인터프리터 경로, {Contents 기준 상대 경로: 바이트}) — 묶음 내용을 정하는 입력 전부(쓰지 않는다).
+
+    site-packages 는 `os.path.realpath` 로 맞춘다 — 같은 폴더를 다른 별칭으로 넘겨도 .pth 바이트가 같아야 필요 없는
+    다시 서명(=권한 잃음)이 생기지 않는다. 지문은 실행 파일보다 뒤에 쓰도록 사전 순서를 지킨다(`ensure_bundle`).
+
+    Raises:
+        OSError: 인터프리터가 없거나 파일이 아닐 때.
+    """
+    real = Path(python).resolve(strict=True)            # .venv/bin/python → uv 의 진짜 바이너리(없으면 OSError)
+    if not real.is_file():
+        raise FileNotFoundError(2, "인터프리터 파일이 아님", str(real))
+    ver = version or platform.python_version()
+    sp = os.path.realpath(site_packages or sysconfig.get_path("purelib"))
+    pyxy = "python" + ".".join(ver.split(".")[:2])
+    files = {
+        Path("Resources") / STAMP: interpreter_stamp(real),
+        Path("Info.plist"): info_plist(),
+        Path(PYVENV_CFG): pyvenv_cfg(str(real.parent), ver),
+        Path("lib") / pyxy / "site-packages" / SITE_PTH: site_pth(sp),
+    }
+    return real, files
+
+
+def _content_changes(contents: Path, files: dict) -> list:
+    """묶음 내용 중 입력과 다른 것(상대 경로 문자열). 실행 파일은 지문이 다르거나 없을 때 바뀐 것으로 본다 —
+    codesign 이 복사본을 고쳐 쓰므로 바이트 비교는 못 쓴다."""
+    out = []
+    stamp_rel = Path("Resources") / STAMP
+    if (not (contents / "MacOS" / EXECUTABLE).is_file()
+            or _read_or_none(contents / stamp_rel) != files[stamp_rel]):
+        out.append(f"MacOS/{EXECUTABLE}")
+    out += [str(rel) for rel, data in files.items() if _read_or_none(contents / rel) != data]
+    out += [f"MacOS/{p.name} (지움)" for p in _strays(contents / "MacOS", {EXECUTABLE})]
+    return out
+
+
+def bundle_changes(python: str, *, path: Optional[Path] = None, version: Optional[str] = None,
+                   site_packages: Optional[str] = None) -> list:
+    """`ensure_bundle` 이 할 일을 **쓰지 않고** 돌려준다(진단용 dry-run). 빈 목록 = 다시 만들기·서명 없음(권한 유지).
+
+    항목은 바뀔 파일의 `Contents` 기준 경로, 지울 파일 `MacOS/<이름> (지움)`, 서명 표시가 없으면 `_CodeSignature`.
+    인자는 `ensure_bundle` 과 같다.
+    """
+    root = Path(path) if path is not None else BUNDLE_PATH
+    contents = root / "Contents"
+    _real, files = _bundle_inputs(python, version, site_packages)
+    out = _content_changes(contents, files)
+    if not out and not (contents / SIGNATURE_MARK).is_file():
+        out.append(str(SIGNATURE_MARK.parent))
+    return out
+
+
+def _unlink_quiet(p: Path) -> None:
+    try:
+        p.unlink()
+    except FileNotFoundError:
+        pass
+
+
+def _rebuild_message(first: bool, rebuilt: bool, signed_ok: bool) -> str:
+    """서명했을 때(또는 실패했을 때) 터미널에 찍을 한 줄.
+
+    Args:
+        first: 묶음을 처음 만들었다. rebuilt: 내용이 바뀌어 다시 썼다(False 면 서명만 다시 — 지난번 서명이 실패·중단).
+        signed_ok: 서명 성공 여부(실패면 다음 실행에서 다시 시도한다는 문구).
+    """
     if not signed_ok:
-        msg += " (서명 실패 — 권한을 매번 다시 물을 수 있습니다)"
-    return msg
+        return ("[overlay] 앱 묶음(LoLCoach) 서명에 실패했습니다 — 다음 실행에서 다시 서명을 시도합니다"
+                "(서명 전에는 LoLCoach 권한이 적용되지 않을 수 있습니다).")
+    if first:
+        return ("[overlay] 앱 묶음(LoLCoach)을 만들고 서명했습니다 — 처음 한 번 시스템 설정에서 LoLCoach 에 "
+                "입력 모니터링·마이크·화면 기록 권한을 허용해야 합니다(자기 점검 참고).")
+    if rebuilt:
+        return ("[overlay] 앱 묶음(LoLCoach)을 다시 만들고 서명했습니다(인터프리터·설정이 바뀜) — 서명이 바뀌어 "
+                "macOS 가 이전에 준 권한을 잊었을 수 있습니다. 자기 점검에서 꺼진 항목이 있으면 시스템 설정에서 "
+                "LoLCoach 의 입력 모니터링·마이크·화면 기록을 다시 허용하세요.")
+    return ("[overlay] 지난번 서명이 끝나지 않아(실패·중단) 앱 묶음(LoLCoach)의 서명만 다시 했습니다 — 자기 점검에서 "
+            "꺼진 항목이 있으면 시스템 설정에서 LoLCoach 의 입력 모니터링·마이크·화면 기록을 다시 허용하세요.")
 
 
 def ensure_bundle(python: str, repo: Optional[str] = None, *, path: Optional[Path] = None,
@@ -208,6 +290,9 @@ def ensure_bundle(python: str, repo: Optional[str] = None, *, path: Optional[Pat
     구조: `Contents/MacOS/LoLCoach`(인터프리터 복사본) · `Contents/pyvenv.cfg` · `Contents/lib/pythonX.Y/site-packages/
     lolcoach-venv.pth` · `Contents/Resources/lolcoach-bundle.json`(인터프리터 지문) · `Info.plist`. 옛 sh 실행 파일은 지운다.
 
+    서명 표시(`_CodeSignature/CodeResources`)는 **첫 변경을 쓰기 전에 지우고**, 서명이 실패해도 지운다 — 쓰는 도중
+    끊기거나(Ctrl+C·kill) 서명이 실패해도 옛 서명 표시가 남아 '서명됨'으로 고착되지 않고 다음 실행이 다시 서명한다.
+
     Args:
         python: 복사할 인터프리터(보통 `sys.executable` = `.venv/bin/python` — 심볼릭 링크를 따라가 진짜 파일을 복사).
         repo: 저장소 루트. 묶음 내용에는 들어가지 않는다(묶음 안 작업 폴더·PYTHONPATH 는 `relaunch_command` 가
@@ -216,45 +301,34 @@ def ensure_bundle(python: str, repo: Optional[str] = None, *, path: Optional[Pat
         codesign: 서명 함수 `path -> 성공 여부`(기본 `codesign_adhoc`).
         version: 인터프리터 버전 `x.y.z`(기본: 지금 도는 인터프리터 — python 이 `sys.executable` 일 때 맞다).
         site_packages: 붙일 venv site-packages(기본: 지금 인터프리터의 purelib = `.venv/lib/pythonX.Y/site-packages`).
-        say: 다시 만들었을 때 알릴 한 줄을 받을 함수(권한을 다시 허용해야 할 수 있다는 안내). None 이면 로그만.
+            realpath 로 맞춰 쓴다.
+        say: 서명했을(또는 서명이 실패했을) 때 알릴 한 줄을 받을 함수(권한 안내). None 이면 로그만.
     Returns:
-        묶음 경로. 서명에 실패해도 경로는 돌려준다(실행은 되지만 권한이 매번 다시 물을 수 있다).
+        묶음 경로. 서명에 실패해도 경로는 돌려준다(다음 실행에서 다시 서명을 시도한다).
     Raises:
         OSError: 인터프리터를 읽거나 묶음 파일을 쓸 수 없을 때(호출자는 묶음 없이 실행으로 물러나면 된다).
     """
     root = Path(path) if path is not None else BUNDLE_PATH
     sign = codesign or codesign_adhoc
-    real = Path(python).resolve(strict=True)            # .venv/bin/python → uv 의 진짜 바이너리(없으면 OSError)
-    if not real.is_file():
-        raise FileNotFoundError(2, "인터프리터 파일이 아님", str(real))
-    ver = version or platform.python_version()
-    sp = site_packages or sysconfig.get_path("purelib")
-    pyxy = "python" + ".".join(ver.split(".")[:2])
+    real, files = _bundle_inputs(python, version, site_packages)
     contents = root / "Contents"
+    mark = contents / SIGNATURE_MARK
     first = not (contents / "Info.plist").exists()
-
-    stamp = interpreter_stamp(real)
-    stamp_path = contents / "Resources" / STAMP
-    exe = contents / "MacOS" / EXECUTABLE
-    try:
-        same = stamp_path.read_bytes() == stamp
-    except OSError:
-        same = False
-    changed = False
-    if not same or not exe.is_file():
-        _copy_atomic(real, exe, 0o755)                   # 지문을 쓰기 전에 복사(중간에 끊겨도 다음에 다시 복사)
-        changed = True
-    changed |= _write_if_changed(stamp_path, stamp)
-    changed |= _write_if_changed(contents / "Info.plist", info_plist())
-    changed |= _write_if_changed(contents / PYVENV_CFG, pyvenv_cfg(str(real.parent), ver))
-    changed |= _write_if_changed(contents / "lib" / pyxy / "site-packages" / SITE_PTH, site_pth(sp))
-    changed |= _remove_strays(contents / "MacOS", {EXECUTABLE})
-    signed = (contents / "_CodeSignature" / "CodeResources").is_file()
-    if changed or not signed:
-        log.info("[overlay] 앱 묶음 %s: %s", "갱신" if changed else "서명", root)
+    changes = _content_changes(contents, files)
+    if changes:
+        _unlink_quiet(mark)                              # 쓰기 전에 — 중간에 끊겨도 다음 실행이 다시 서명한다
+        if f"MacOS/{EXECUTABLE}" in changes:
+            _copy_atomic(real, contents / "MacOS" / EXECUTABLE, 0o755)   # 지문(Resources)보다 먼저
+        for rel, data in files.items():
+            _write_if_changed(contents / rel, data)
+        _remove_strays(contents / "MacOS", {EXECUTABLE})
+    if changes or not mark.is_file():
+        log.info("[overlay] 앱 묶음 %s: %s (%s)", "갱신" if changes else "서명", root, ", ".join(changes) or "서명 없음")
         ok = bool(sign(root))
+        if not ok:
+            _unlink_quiet(mark)                          # 반쯤 된 서명을 '서명됨'으로 보지 않게
         if say is not None:
-            say(_rebuild_message(first, ok))
+            say(_rebuild_message(first, bool(changes), ok))
     return root
 
 

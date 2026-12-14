@@ -213,6 +213,98 @@ def test_bundle_resigns_when_signature_missing(tmp_path):
     assert good.calls == [target]
 
 
+def test_bundle_failed_sign_retries_next_time(tmp_path):
+    """서명 있음 → 입력 변경 + 서명 실패 → 다음 호출에서 다시 서명. 옛 `_CodeSignature/CodeResources` 가 남아
+    '서명됨'으로 고착되면 묶음이 서명 없는(=권한이 안 붙는) 상태로 조용히 남는다(리뷰 Fix B-1)."""
+    py, real, sp = _fake_python(tmp_path)
+    target = tmp_path / "b"
+    said = []
+    kw = dict(path=target, version="3.10.21", site_packages=str(sp), say=said.append)
+    ensure_bundle(str(py), "/repo", codesign=FakeCodesign(), **kw)
+    sig = target / "Contents" / "_CodeSignature" / "CodeResources"
+    assert sig.is_file()
+
+    real.write_bytes(b"\xcf\xfa\xed\xfe interpreter v2")
+    ensure_bundle(str(py), "/repo", codesign=FakeCodesign(ok=False), **kw)
+    assert not sig.exists()                                   # 실패하면 서명 표시를 지운다
+    assert "다음 실행에서 다시 서명" in said[-1]
+
+    good = FakeCodesign()
+    ensure_bundle(str(py), "/repo", codesign=good, **kw)      # 내용은 이미 새것 — 서명만 다시
+    assert good.calls == [target] and sig.is_file()
+    assert "서명만" in said[-1] and "만들고" not in said[-1]
+    again = FakeCodesign()
+    ensure_bundle(str(py), "/repo", codesign=again, **kw)
+    assert again.calls == [] and len(said) == 3
+
+
+def test_bundle_interrupted_before_sign_retries(tmp_path):
+    """쓰기와 서명 사이에 끊겨도(Ctrl+C·kill) 다음 호출이 다시 서명한다 — 첫 변경을 쓰기 전에 서명 표시를 지운다."""
+    py, real, sp = _fake_python(tmp_path)
+    target = tmp_path / "b"
+    kw = dict(path=target, version="3.10.21", site_packages=str(sp))
+    ensure_bundle(str(py), "/repo", codesign=FakeCodesign(), **kw)
+    sig = target / "Contents" / "_CodeSignature" / "CodeResources"
+    real.write_bytes(b"\xcf\xfa\xed\xfe interpreter v3")
+
+    def interrupted(path):
+        assert not sig.exists()                               # 서명 직전에는 이미 지워져 있다
+        raise KeyboardInterrupt
+    with pytest.raises(KeyboardInterrupt):
+        ensure_bundle(str(py), "/repo", codesign=interrupted, **kw)
+    good = FakeCodesign()
+    ensure_bundle(str(py), "/repo", codesign=good, **kw)
+    assert good.calls == [target] and sig.is_file()
+
+
+def test_bundle_ignores_ds_store(tmp_path):
+    """Finder 가 남긴 `.DS_Store` 는 변경이 아니다(codesign 도 무시) — 지우지도, 다시 서명하지도 않는다."""
+    py, real, sp = _fake_python(tmp_path)
+    target = tmp_path / "b"
+    kw = dict(path=target, version="3.10.21", site_packages=str(sp))
+    ensure_bundle(str(py), "/repo", codesign=FakeCodesign(), **kw)
+    ds = target / "Contents" / "MacOS" / ".DS_Store"
+    ds.write_bytes(b"finder")
+    assert bundle.bundle_changes(str(py), **kw) == []
+    sign = FakeCodesign()
+    ensure_bundle(str(py), "/repo", codesign=sign, **kw)
+    assert sign.calls == [] and ds.is_file()
+
+
+def test_bundle_site_packages_realpath(tmp_path):
+    """site-packages 경로는 realpath 로 맞춰 쓴다 — 같은 폴더를 다른 별칭(심볼릭 링크)으로 넘겨도 다시 서명하지 않는다."""
+    py, real, sp = _fake_python(tmp_path)
+    alias = tmp_path / "alias"
+    alias.symlink_to(tmp_path / "venv")
+    via = alias / "lib" / "python3.10" / "site-packages"
+    target = tmp_path / "b"
+    sign = FakeCodesign()
+    kw = dict(path=target, codesign=sign, version="3.10.21")
+    ensure_bundle(str(py), "/repo", site_packages=str(via), **kw)
+    pth = target / "Contents" / "lib" / "python3.10" / "site-packages" / "lolcoach-venv.pth"
+    assert pth.read_text(encoding="utf-8").strip() == f"import site; site.addsitedir({os.path.realpath(sp)!a})"
+    ensure_bundle(str(py), "/repo", site_packages=str(sp), **kw)
+    assert len(sign.calls) == 1
+
+
+def test_bundle_changes_dry_run(tmp_path):
+    """`bundle_changes` 는 ensure_bundle 이 할 일을 쓰지 않고 돌려준다([] = 다시 만들기·서명 없음)."""
+    py, real, sp = _fake_python(tmp_path)
+    target = tmp_path / "b"
+    kw = dict(path=target, version="3.10.21", site_packages=str(sp))
+    assert bundle.bundle_changes(str(py), **kw) and not target.exists()       # 아무것도 쓰지 않는다
+    ensure_bundle(str(py), "/repo", codesign=FakeCodesign(), **kw)
+    assert bundle.bundle_changes(str(py), **kw) == []
+    exe = target / "Contents" / "MacOS" / "LoLCoach"
+    real.write_bytes(b"\xcf\xfa\xed\xfe interpreter v2")
+    assert "MacOS/LoLCoach" in bundle.bundle_changes(str(py), **kw)
+    assert exe.read_bytes() != real.read_bytes()                               # 여전히 옛 복사본
+    real.write_bytes(b"\xcf\xfa\xed\xfe fake interpreter")                     # 원래대로
+    assert bundle.bundle_changes(str(py), **kw) == []
+    (target / "Contents" / "_CodeSignature" / "CodeResources").unlink()
+    assert bundle.bundle_changes(str(py), **kw) == ["_CodeSignature"]
+
+
 def test_bundle_missing_interpreter_raises(tmp_path):
     """인터프리터를 못 읽으면 OSError — 호출자(_relaunch_in_bundle)는 묶음 없이 이 프로세스에서 띄운다."""
     with pytest.raises(OSError):
