@@ -1,6 +1,7 @@
 # LoL 실시간 원딜 코치 (`coach/`) — 설계 문서
 
-> 상태: v0.4 (2026-12-14, 음성 입력·게임 위 오버레이·채팅 읽기 반영 — §9). 사용 안내는 `docs/coach/README.md`. 이 문서가 모듈 간 **인터페이스 계약의 정본**이다.
+> 상태: v0.5 (2026-12-15, 진 엔진 추천·엔진 미지원 챔피언의 OP.GG 통계 추천 — §4.1, 오버레이 `buy.source` — §9.2, 음성 답 길이 — §9.5).
+> v0.4(2026-12-14)는 음성 입력·게임 위 오버레이·채팅 읽기(§9). 사용 안내는 `docs/coach/README.md`. 이 문서가 모듈 간 **인터페이스 계약의 정본**이다.
 > 구현 중 계약을 바꿔야 하면 이 문서를 먼저 고치고 변경 사유를 맨 아래 변경 이력에 남긴다.
 
 ## 0. 목적과 경계
@@ -57,6 +58,8 @@ coach/
                          (`--record`, `--no-llm`, `--no-reco`, `--no-vision`, `--text-only`)
   reco/types.py · targets.py · worker.py · variables.py  ← Recommendation 계약, 대표 타깃, 백그라운드 워커,
                          추천 → 규칙 변수
+  reco/opgg.py · stats_fallback.py  ← 2026-12-15 엔진 미지원 챔피언: OP.GG 빌드 통계(MCP 클라이언트·캐시)와
+                         통계 추천(§4.1). 픽스처 tests/coach/fixtures/opgg/
   threat/api.py · my_burst.py · enemy_burst.py · spell_table.json  ← 킬각(§8)
   overlay/             ← 2026-12-14 게임 위 오버레이(§9, macOS)
     state.py           overlay_state(hub) → 상태 JSON(§9.2, 순수 함수 — 플랫폼 무관)
@@ -187,8 +190,10 @@ sd.catalog_name(item_id) -> str | None          # adc_sim ITEM_CATALOG 이름(�
   "저축" 의사 행동(m=0)도 후보에 둔다.
 - 윤탈/마나무네 스택: 구매 시각 추적으로 추정, 불가하면 저장소 가정 사용 + `[가정]` 태그.
 - 도란 판매는 6칸이 찼을 때만. 신발은 DPG 순위에서 제외(이속 미모델), 타이밍만 규칙으로.
-- 미모델 아이템: `create_catalog_item(allow_unsupported=True)` 스탯 근사 + `[근사]`. 미모델 챔피언(9종 외)은
-  조용히 대체하지 말고 "미지원"을 명시한다.
+- 미모델 아이템: `create_catalog_item(allow_unsupported=True)` 스탯 근사 + `[근사]`. 엔진 미지원 챔피언(어댑터
+  `CHAMPIONS` 10종 — 애쉬·징크스·유나라·카이사·코르키·이즈리얼·코그모·베인·아지르·진 — 밖)은 조용히 다른 챔피언으로
+  대체하지 않는다. 소환사의 협곡이면 OP.GG 통계 추천(§4.1, 태그 `[통계]`)으로 바꾸고, 아니면 자기 점검에 "미지원"을 명시한다.
+  진은 2026-12-15 에 추가했다(어댑터 골든 = `simulate_jhin_core_path` 와 비트 단위 일치, 유나라·카이사와 같은 규약).
 - 타깃 혼합: 적 5명을 내 피해 유형 기준 EHP 로 정렬해 **최대 3개 대표 타깃**(가장 단단/중간/가장 무른)으로
   압축, 기본 가중 0.5/0.3/0.2, 14분 전에는 라인 상대(적 원딜+서폿) 쪽으로 이동. 설정 가능.
 - `reco/adapter.py` 는 챔피언별 `simulate_*_core_path` 를 쓰지 않는다(레벨·타깃·룬이 하드코딩됨).
@@ -208,13 +213,80 @@ class Recommendation:            # coach/reco/types.py
     dps_now: float; dps_after: float
     per_target: dict[str, float]  # 대표 타깃별 ΔDPS%
     defense: dict | None          # 방어 열: Δ생존시간(초)/1000g 등
-    tags: tuple[str, ...]         # "[근사]" "[가정]" "[partial]" "[미지원]"
+    tags: tuple[str, ...]         # "[근사]" "[가정]" "[partial]" "[미지원]" "[통계]"(§4.1)
     reason: str                   # 한국어 한 줄 근거
+    # 계약 밖 보조 필드(기본값 있음, 기존 생성자 호출과 호환): target_key, buy_now_names, sell_ids, step_mdpg,
+    # stale: bool = False — 통계 추천([통계])이 지난 패치 캐시 자료로 만든 것(2026-12-15, 오버레이 buy.stale)
 ```
 - 방어 선택지: 공격과 **한 숫자로 합치지 않는다.** 두 열로 표시: `ΔDPS%/1000g` 와
   `Δ생존시간(초)/1000g`(threat 모듈의 상위 위협 피해 기준, 적 피해 유형 가중은 적 아이템 AD/AP 골드×레벨).
 - 모델 밖 아이템(adc_sim 미지원)은 "스탯만" 근사 또는 제외하고 **표시에 [근사] 태그**.
 - 시간 예산: 상점 진입·골드 임계·아이템 변화 시에만 계산, 결과 캐시. 목표 < 3초(Windows 일반 PC).
+
+## 4.1 엔진 미지원 챔피언의 통계 추천 (reco/opgg.py · reco/stats_fallback.py, 2026-12-15)
+
+계기·결정은 스펙 `docs/superpowers/specs/2026-12-15-jhin-and-stats-fallback-design.md` §3, 작업 분할은 계획
+`docs/superpowers/plans/2026-12-15-jhin-and-stats-fallback.md`. 엔진이 아는 챔피언은 지금 그대로 시뮬 추천이고 통계를 쓰지 않는다.
+통계 추천은 엔진과 **별개의 구현**이다(목표 아이템이 adc_sim 에 없을 수 있어 DPS 를 계산하지 않는다).
+
+**전환과 읽기(app.py)**
+- `CoachApp._feed_reco` 가 `input_from_state` 에서 `UnsupportedChampion` 을 받으면 엔진 추천을 끄고(`_reco_disabled`)
+  `_start_stats` 로 **한 번** 바꾼다. 판정 `stats_fallback.is_sr_mode(game_mode, map_number)` = 맵 11 이고 gameMode 가
+  `CLASSIC`·`SWIFTPLAY`·`PRACTICETOOL`(대소문자 무시) [Hypothesis: 신속 대전의 gameMode 표기 = `SWIFTPLAY`, 실게임 미확인].
+  그 밖(칼바람 맵 12, URF 등)이면 아이템 추천이 꺼진 채로 남는다 — 자기 점검 '챔피언' 줄 "엔진 미지원 — 이 모드는 통계 추천
+  없음", 터미널 `[app] 아이템 추천 끔: …`. 이때 추천 목록이 비어 오버레이 `buy` 는 null(웹 "추천 대기 중")이다.
+  추천이 꺼져 있으면(`--no-reco`, 정적 데이터 없음) 통계 추천도 없다.
+- **추천 접근자는 `CoachApp.recommendations()` 하나**다(허브 `reco_get` → 오버레이·LLM 요약·`recommend_items`·"지금 뭐 사?",
+  그리고 규칙 변수). 통계 모드면 `stats_reco.recommendations(내 보유 아이템 id 멀티셋, 지금 골드)`, 아니면 엔진 워커
+  `latest()`(오류·없음이면 []). 블로킹 없음 — 폴링·오버레이·명령·LLM 스레드가 함께 부른다.
+- `AppOptions.stats_reco` 는 **테스트용 주입**(`ensure`/`recommendations` 를 가진 가짜, 네트워크 없이)이다. None(기본)이면
+  앱이 `StatsReco(sd)` 를 만든다. 켜고 끄는 설정 키가 아니다 — 통계 추천만 끄는 설정은 없다.
+
+**`StatsReco(sd, *, client=None, cache_root=None, loader=opgg.load_build)`**
+- `.ensure(champion_key, live_position, game_mode, map_number) -> bool`: 협곡이면 처음 한 번 데몬 스레드
+  `coach-stats-reco` 에서 로더를 부른다(시작했으면 True). 포지션은 Live Client 값 그대로 — 빈 값(연습 모드)이면 로더가 고른다.
+- `.recommendations(owned_ids, gold) -> list[Recommendation]`(최대 한 줄): 로드 전 [], 로드 실패 = `[미지원]` 한 줄
+  `NO_DATA_REASON`("이 챔피언은 추천 데이터가 없어요"), 순서의 항목을 다 가졌으면 [].
+- `.status`(사람이 읽는 한 줄), `.wait(timeout)`(테스트·진단용, 게임 루프에서는 부르지 않는다).
+
+**데이터 `opgg.load_build(champion_key, live_position, sd, *, client, cache_root, now) -> BuildStats | None`** — 예외를 내지 않는다.
+- OP.GG 공식 MCP(`https://mcp-api.op.gg/mcp`, 키 없음, Streamable HTTP, 표준 라이브러리 urllib). `OpggClient` 는
+  `initialize` → `notifications/initialized` → 도구 호출(JSON-RPC 메서드 tools/call), 세션 id·`MCP-Protocol-Version` 헤더,
+  세션 404 면 한 번 다시 연결, 요청 타임아웃 8초(`DEFAULT_TIMEOUT_S`). 서버가 멈추면 최악 약 32초(요청 4개 × 8초) — 그래서
+  뒤 스레드에서만 부른다.
+- 도구 `lol_get_champion_analysis`: game_mode `ranked`, lang `ko_KR`, tier `emerald_plus`(op.gg 사이트 기본. 2026-12-15 실호출:
+  tier 를 빼도 같은 표본이었다), `desired_output_fields`(시작템·신발·코어·4~6번째·최종 인벤토리·요약·트렌드), `client_app`.
+  포지션이 빈 값·NONE 이면 `lol_list_lane_meta_champions`(position all)에서 그 챔피언의 `play` 최다 레인을 쓴다.
+- **보내는 것**: 챔피언·포지션·모드·언어·티어·필드 목록·`client_app`("lolcoach/1.0")뿐. 소환사 계열 도구와 Riot ID 는 쓰지 않는다.
+- 응답은 압축 텍스트(`class X: f1,f2` 헤더 줄 + 생성자 식 하나) → `parse_compact`. 생성자 인자는 **그 클래스 헤더의 필드 순서**로
+  붙는다(요청한 필드 순서가 아니다 — 진 응답에서 첫 목록은 `last_items`, `fourth_items` 는 그다음).
+- 캐시: `~/.lolcoach/cache/builds/<패치>/<CHAMP>_<position>.json`(패치 = `sd.version` 앞 두 자리, 예 `16.24/JHIN_adc.json`),
+  레인 메타는 같은 폴더 `_lane_meta.json`. (챔피언, 포지션, 패치)마다 한 번 받는다. 저장은 임시 파일 + 바꿔 끼우기,
+  아이템 id 는 불러올 때마다 지금 스냅샷으로 다시 거른다(없는 id 는 버림). 저장소에는 픽스처(`tests/coach/fixtures/opgg/`)만 둔다.
+- 패치 첫날: 받은 자료의 OP.GG 버전(`trends.pick.version`)이 폴더 패치와 다르면 임시로 본다 — 받은 지 12시간
+  (`PROVISIONAL_REFETCH_S`)이 지나면 다시 받고, 실패하면 예전 파일을 그대로 쓴다. 버전이 맞는 캐시는 다시 받지 않는다.
+- 실패: 네트워크·해석 실패 → 더 낮은 패치 폴더의 같은 파일(`stale=True`) → 없으면 None. 받지 못한 응답은 저장하지 않는다.
+- `BuildStats(champion_key, position, version, core, boots, starter, later, sample, win_rate, fetched_at, stale)` — `later` 는
+  4·5·6번째 순번(`fourth_items`·`fifth_items`·`sixth_items`)마다 후보 id(응답 순서 = 인기순).
+- [Hypothesis] 약관: OP.GG 약관은 자동 수집을 금지하지만 MCP 서버가 앱 연동을 전제한다고 보고, 개인·저빈도(패치당 챔피언·포지션
+  1회)로만 쓴다. 지역 구분 인자가 없어 전 지역 집계로 보인다.
+
+**추천 규칙 `recommend_from_build(build, owned_ids, gold, sd) -> Recommendation | None`**
+- 순서 = [코어1, 신발 1순위, 코어2, 코어3, 그다음 4·5·6번째 순번마다 "아직 없고 앞에서 고르지 않은 첫 후보"].
+  신발을 코어 1개 뒤에 두는 것은 [Hypothesis](OP.GG 통계에 신발의 구매 순번이 없다).
+- 목표 = 순서에서 처음으로 아직 없는 항목. **신발 완료** = 그 id 를 가졌거나, 장화(1001)를 **어느 깊이에서든** 재료로 쓰는
+  다른 신발(2단·3단, `components_closure`)을 가졌을 때. 장화만 있으면 완료가 아니다.
+- 지금 살 것 = 목표의 남은 지불액(`sd.recipe_cost`, 현재 패치 상점가·보유 하위템 반영) ≤ 골드면 목표 자체. 아니면 목표 조합
+  트리에서 보유로 채워지지 않은 노드(보유 배정은 `recipe_purchase` 와 같은 위에서부터·멀티셋 규칙) 중 지금 골드로 살 수 있는
+  가장 비싼 것(같으면 트리에서 먼저 나온 것). 없으면 저축(빈 튜플, 0).
+- 필드: `mdpg_now`·`score` = NaN(계산 안 함, 기존 `[미지원]` 과 같은 표기), `dps_*` = 0, `per_target` = {}, `tags` = `("[통계]",)`
+  (`TAG_STATS`), `reason` = "엔진 미지원 — 통계 추천(OP.GG 16.24, adc, 표본 180,746판, 승률 50%)"(낡은 캐시면 뒤에
+  " (지난 패치 자료)"), `stale` = 낡은 캐시 여부, `buy_now_names` = 스냅샷 이름.
+- **NaN 은 밖으로 내보내지 않는다**: `coach.agent.summary._reco` 가 NaN·inf 인 mdpg·score 키를 빼고(LLM 요약·`recommend_items`
+  결과), 오버레이는 `mdpg: null`(§9.2). 프롬프트 태그 범례에 `[통계]`(DPS 계산 아님, "통계로는"이라고 밝힘). "지금 뭐 사?" 즉답은
+  "통계로는 …"으로 시작하고, `[미지원]` 한 줄이면 그 이유 문장("이 챔피언은 추천 데이터가 없어요")을 말한다.
+- 알려진 한계(미룸): 변신 아이템(무라마나 3042·대천사의 포옹 3040·종말의 겨울 3121)을 원래 아이템 보유로 치지 않는다.
+  칸이 다 찬 경우(7번째 아이템)를 따로 처리하지 않아 다음 후보를 계속 가리킬 수 있다.
 
 ## 5. 규칙 엔진 (live/rules.py)
 
@@ -285,7 +357,7 @@ vision(`enemy_jungle_last_seen_zone`, `enemy_jungle_seen_ago`, `enemies_near_bot
 | 모듈 | 계약 |
 |---|---|
 | `state.py` | `overlay_state(hub, *, last_alert=None, mode="live", icon_base="") -> dict` — §9.2 JSON. 순수 함수(읽기만), 칸(buy/timers/alert/enemies)별 예외를 삼키고 그 칸만 비운다. 게임 없음 → `buy/alert` None, 목록 빈 값. NaN/inf 없음 |
-| `web/` | `coach.html`(코치 패널 290×256) · `spells.html`(적 주문 패널 140×272) — 크기는 `<meta name="coach-panel-size">`. 공용 `overlay.css`·`overlay.js`. 모양은 전부 웹이 맡고 파이썬은 데이터만 넣는다. 200ms 자체 틱으로 남은 시간을 줄이고, DOM 은 구조가 바뀔 때만 다시 만든다. 클릭은 예상 모양을 먼저 보인다(호스트 확인 또는 1.5초까지). 같은 주문 칸을 300ms 안에 다시 누르면 무시. 저축 추천(`buy.now` 빈 목록)은 "골드 모으기" |
+| `web/` | `coach.html`(코치 패널 290×256) · `spells.html`(적 주문 패널 140×272) — 크기는 `<meta name="coach-panel-size">`. 공용 `overlay.css`·`overlay.js`. 모양은 전부 웹이 맡고 파이썬은 데이터만 넣는다. 200ms 자체 틱으로 남은 시간을 줄이고, DOM 은 구조가 바뀔 때만 다시 만든다. 클릭은 예상 모양을 먼저 보인다(호스트 확인 또는 1.5초까지). 같은 주문 칸을 300ms 안에 다시 누르면 무시. 저축 추천(`buy.now` 빈 목록)은 "골드 모으기". 통계 추천·데이터 없음 표시는 `buy.source`(§9.2) |
 | `host.py` | `OverlayHost(on_message, layout, icons, opacity=0.8)`: `.call_every(interval, fn)`(start 전에 등록) · `.start()`(메인 스레드, close 까지 블록) · `.push(state)` · `.set_visible(bool)` · `.close()`(push/set_visible/close 는 아무 스레드에서). `should_show(mode, game_live, frontmost)`(리플레이 = 항상, 실게임 = 진행 중 + 맨 앞 앱 이름에 "league of legends"). `OverlayHost.available()` = (bool, 사유) |
 | `layout.py` | `PanelLayout.load(path=~/.lolcoach/overlay.json, screens=…)` · `.get/.set/.save/.fit`. 좌표 = 전역 좌상단 원점 포인트. 머리줄 잡는 점이 어느 화면에도 없으면 그 패널만 기본 위치(36,16)/(36,282) |
 | `icons.py` | `IconCache(version, root=~/.lolcoach/icons)`: `.base_url()`, `.ensure(kind, key) -> Path|None`, `.ensure_for_state(state)`(뒤 스레드). PNG 확인·키 화이트리스트·실패 키 재시도 간격 |
@@ -311,7 +383,8 @@ vision(`enemy_jungle_last_seen_zone`, `enemy_jungle_seen_ago`, `enemies_near_bot
   "icon_base": "file:///Users/<u>/.lolcoach/icons/16.24.1/",
   "buy": {"target": {"id": 6672, "name": "크라켄 학살자"},
           "now": [{"id": 1043}, {"id": 1042}], "cost": 950, "gold": 1240,
-          "affordable": true, "to_complete": 1760, "mdpg": 78.2},
+          "affordable": true, "to_complete": 1760, "mdpg": 78.2,
+          "source": "engine", "stale": false, "reason": ""},
   "timers": [{"key": "cannon", "label": "대포 웨이브", "seconds": 42.0},
              {"key": "dragon", "label": "드래곤 · 화염", "seconds": 95.0},
              {"key": "grubs",  "label": "공허 유충", "seconds": null},
@@ -326,6 +399,12 @@ vision(`enemy_jungle_last_seen_zone`, `enemy_jungle_seen_ago`, `enemies_near_bot
   (보유 하위템 반영) − gold)` — "보유 골드를 다 쓰고도 더 필요한 골드"("완성까지 1,760g"). `to_complete`·`mdpg` 는 null 가능.
   세 번째 타이머 키는 유충이 남아 있으면 `grubs`, 이후 `herald`. 타이머 `seconds`: `null` = 모름/해당 없음, `0` = 출현.
   드래곤 속성은 알 때만 라벨에 붙는다(`GameState.map_terrain` = `gameData.mapTerrain`, "Default"/없음이면 "드래곤"만).
+- `buy.source`(2026-12-15, 늘 있음): `"engine"` = 엔진 추천 | `"stats"` = 1위가 태그 `[통계]`(§4.1) — `mdpg` 는 **항상 null**,
+  웹은 mDPG 자리에 "통계 · OP.GG"(`stale` 이면 "통계 · OP.GG (지난 패치)") | `"none"` = 추천 데이터 없음(1위가 `[미지원]` 이거나
+  목표 id·이름이 둘 다 없음) — 살 것을 지어내지 않는다: `target` {-1, ""}, `now` [], `cost` 0, `affordable` false,
+  `to_complete`·`mdpg` null, 웹은 아이템 칸·"골드 모으기" 대신 `reason` 한 줄(넘치면 말줄임, 비면 "추천 데이터가 없어요").
+  `buy.stale`(bool) 은 `source` 가 stats 일 때만 참일 수 있다(`Recommendation.stale`). `buy.reason`(str) 은 `source` 가 none 일 때
+  추천기 근거, 그 밖에는 "". 웹은 `source` 가 없으면 engine 으로 본다(미리보기 상태 호환).
 - 주문 `phase`: `"ready"` | `"cooldown"`(숫자 카운트다운: `remaining` = 통찰 있다면 남은 초, `total` = 그 쿨) | `"maybe"`(주황 `?`:
   `remaining` = 통찰 없다면 남은 초, `total` = 두 쿨의 차). 계산은 `SummonerSpellTracker.phase(player, spell, now)`.
 - 아이콘 경로(웹이 조합): `icon_base + "champion/<Key>.png"`, `"spell/<Key>.png"`, `"item/<id>.png"`. 파일이 없으면 이름 글자.
@@ -426,8 +505,11 @@ vision(`enemy_jungle_last_seen_zone`, `enemy_jungle_seen_ago`, `enemies_near_bot
   · 음성 질문 빠른 길: `Commands` 가 `agent.ask_voice` → `Trigger("voice")`(사용자 질문, 자동 브리핑 예산 밖) → 별도 워커
     `coach-agent-voice`·큐. `voice_needs_tools`(규칙·킬각 단어 [Hypothesis])가 아니면 호출 1번(tool_choice none, 도구·시스템은
     그대로 보내 캐시 접두부 유지), Haiku 면 `thinking: disabled`, 요청 타임아웃 `voice_timeout`(8초)·재시도 없음, 턴 마감
-    `voice_deadline`(15초, 감시 타이머가 스트림을 닫는다 — SSE 핑만 오는 스트림 대비), 요청 끝에 "한 문장으로 짧게"
-    (`VOICE_HINT`), 사고 끄기는 Haiku + effort low~high 일 때만. 답 Alert priority 1(콘솔 답 2, 자동 3), **교전 억제 통과**
+    `voice_deadline`(15초, 감시 타이머가 스트림을 닫는다 — SSE 핑만 오는 스트림 대비), 요청 끝에 답 길이 힌트(2026-12-15
+    사용자 결정): **교전 중**(`hub.flags["fight"]` — 교전 감지·`/fight on`·"조용히" 60초 동안 참)이면 `VOICE_HINT_FIGHT`
+    ("교전 중이니 한 문장으로 짧게"), 아니면 `VOICE_HINT`("2~3문장으로"). 힌트는 그 턴의 마지막 사용자 블록에만 붙고
+    system·tools(캐시 접두부)와 대화 기록에는 들어가지 않는다(`CoachAgent._user_content`). 시스템 프롬프트의 "1~2개의 짧은
+    문장" 규칙은 그대로다. 사고 끄기는 Haiku + effort low~high 일 때만. 답 Alert priority 1(콘솔 답 2, 자동 3), **교전 억제 통과**
     (`SpeechQueue.push(through_fight=True)`, 사용자 결정 — 우선순위 0 은 아님). 자동 브리핑·규칙 알림·콘솔 답은 예전 교전 규칙.
   · 진단: `CoachAgent(timing_log=…)` → `[agent] 응답 시간(음성|질문|자동 …): 대기 · 첫 문장 · 끝 · 호출 · 도구`,
     `SpeechQueue(log=…)` → `[speech] 코치 답변이 n초 기다린 뒤 말함(교전 억제 · 앞 발화 · 그 밖)`, TTL 로 버린 답, 15초 넘게 걸린 발화.
@@ -477,3 +559,10 @@ vision(`enemy_jungle_last_seen_zone`, `enemy_jungle_seen_ago`, `enemies_near_bot
   "지금 뭐 사?" 즉답(§9.5). 새 의존성은 macOS 표시가 붙은 선택 설치(`requirements-coach.txt`).
 - 2026-12-14 순위 규칙을 챔피언별 저장소 설정(`settings.RANKING_RULE_OVERRIDES`)으로: 유나라 = score 단일(리포트와 일치),
   나머지 = mDPG 1차 유지. `reco.rank_by` 기본값 `"mdpg"` → `null`(저장소 설정을 따름), 명시값은 그대로 우선(§4).
+- 2026-12-15 v0.5 진 + 통계 추천(스펙 `docs/superpowers/specs/2026-12-15-jhin-and-stats-fallback-design.md`, 사용자 승인 2026-12-15):
+  어댑터에 진 추가(엔진 지원 10종, 골든 = `simulate_jhin_core_path`). 엔진 미지원 챔피언은 소환사의 협곡에서 OP.GG 통계 추천
+  (§4.1 — `coach/reco/opgg.py`·`coach/reco/stats_fallback.py`, 태그 `[통계]`, `Recommendation.stale`, 추천 접근자
+  `CoachApp.recommendations()` 하나로 통일, 테스트 주입 `AppOptions.stats_reco`). 오버레이 `buy.source`·`buy.stale`·`buy.reason`
+  (§9.2). 선언된 동작 변경 4건: LLM 요약·`recommend_items` 에서 NaN mdpg·score 키를 뺌(예전 `[미지원]` 줄도 NaN 이 샜다),
+  `[미지원]` 1위의 즉답이 "골드를 모으세요" 대신 이유 문장, 같은 경우 오버레이가 빈 목표 + "골드 모으기" 대신 이유 한 줄,
+  음성 질문 답 길이가 교전 중에만 한 문장·평소 2~3문장(§9.5).

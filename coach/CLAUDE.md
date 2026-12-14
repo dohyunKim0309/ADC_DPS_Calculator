@@ -4,9 +4,9 @@
 
 | 문서 | 내용 |
 |---|---|
-| `docs/coach/DESIGN.md` | **모듈 계약 정본**. 음성·오버레이는 §9 |
-| `docs/coach/README.md` | 사용 안내. macOS 설치·권한 §2-1, 오버레이 §2-2 |
-| `docs/coach/NEXT.md` | **인계 문서**. 다음 작업(실게임 확인·미니맵 실화면 보정·신속 대전)은 §9 |
+| `docs/coach/DESIGN.md` | **모듈 계약 정본**. 통계 추천은 §4.1, 음성·오버레이는 §9 |
+| `docs/coach/README.md` | 사용 안내. macOS 설치·권한 §2-1, 오버레이 §2-2, OP.GG 통계 추천 §5-1 |
+| `docs/coach/NEXT.md` | **인계 문서**. 다음 작업(실게임 확인·미니맵 실화면 보정·신속 대전)은 §9, 진·통계 추천 확인은 §9-3 |
 | `docs/coach/research.md` | 조사 근거 |
 | `docs/coach/patch_diff.md` · `docs/coach/patch_diff_skills.md` | adc_sim 수치와 현재 패치의 차이 표 |
 
@@ -38,7 +38,7 @@
 |---|---|
 | `coach/data/` | DDragon·CDragon 정적 데이터와 커밋된 정규화 스냅샷 |
 | `coach/live/` | Live Client 상태·타이머·주문·규칙 |
-| `coach/reco/` | 라이브 상태용 시뮬 어댑터와 하위템 단위 추천 |
+| `coach/reco/` | 라이브 상태용 시뮬 어댑터와 하위템 단위 추천, 엔진 미지원 챔피언의 OP.GG 통계 추천 |
 | `coach/threat/` | 킬각 |
 | `coach/vision/` | 캡처·미니맵·채팅 OCR |
 | `coach/agent/` | Claude 도구 루프와 비용 장부 |
@@ -51,13 +51,30 @@
 
 - `coach/reco/adapter.py` 가 챔피언 서브클래스·아이템·`Target` 을 직접 만들어 `engine.run_simulation` 을 K=2 로 부른다.
   챔피언 시뮬의 `simulate_*_core_path` 는 레벨·타깃·룬이 고정이라 쓸 수 없다.
-- 어댑터는 `simulate_yunara_core_path` · `simulate_kaisa_core_path` 와 비트 단위로 같은 DPS 를 낸다(골든 테스트).
+- 엔진 지원 챔피언은 어댑터 `CHAMPIONS` 의 10명이다: 애쉬·징크스·유나라·카이사·코르키·이즈리얼·코그모·베인·아지르·진
+  (진은 2026-12-15 추가). 트리스타나는 adc_sim 에만 있고 어댑터에는 없다.
+- 어댑터는 `simulate_yunara_core_path` · `simulate_kaisa_core_path` · `simulate_jhin_core_path` 와 비트 단위로 같은 DPS 를
+  낸다(골든 테스트 `tests/coach/test_reco_adapter.py`).
   챔피언 시뮬의 설정을 그대로 본뜨므로, 어댑터를 고치기 전에 `docs/champions/` 의 그 챔피언 문서를 읽는다.
 - 추천 점수는 `receding.score_combo` 를 라이브 상태에 앵커한 것이다. γ 하나가 즉시와 미래의 무게를 정한다.
 - **γ 와 순위 규칙은 `adc_sim/settings.py` 를 따른다**: 설정 파일의 `reco.gamma` · `reco.rank_by` 명시값 >
   `RANKING_GAMMA_OVERRIDES` · `RANKING_RULE_OVERRIDES` > 기본값(γ 0.8, mDPG 1차·0.5% 동률이면 score).
   지금 유나라는 γ 0.7 · score 단일이고 나머지는 기본값이다. score 규칙이면 후보 전부를 채점한다.
 - "지금 살 것"은 가진 골드 안에서 ΔDPS 가 가장 큰 것이다. 지불액은 **현재 패치 상점가**, mDPG 의 분모는 adc_sim 가격이다.
+
+## 엔진 미지원 챔피언의 통계 추천 (2026-12-15)
+
+계약은 DESIGN §4.1, 스펙 `docs/superpowers/specs/2026-12-15-jhin-and-stats-fallback-design.md` §3.
+
+- 엔진이 모르는 챔피언이면 소환사의 협곡(맵 11, CLASSIC·SWIFTPLAY `[Hypothesis]`·PRACTICETOOL)에서만
+  `coach/reco/stats_fallback.py` 가 OP.GG 빌드 순서로 목표·지금 살 것을 고른다. 태그 `[통계]`, mDPG·score 는 NaN 이고
+  화면·LLM 으로는 내보내지 않는다(오버레이 `mdpg` null, 요약은 키 없음). 엔진이 아는 챔피언은 OP.GG 를 쓰지 않는다.
+- 추천은 `CoachApp.recommendations()` 하나로만 읽는다(오버레이·규칙 변수·LLM 요약·즉답). `AppOptions.stats_reco` 는
+  테스트 주입이지 켜고 끄는 설정이 아니다. 끄려면 `--no-reco`(엔진 추천도 꺼진다).
+- **네트워크**: `coach/reco/opgg.py` 가 OP.GG 공식 MCP 에 챔피언·포지션·모드·언어·티어·필드 목록·`client_app` 만 보낸다.
+  Riot ID·소환사 도구는 쓰지 않는다. 호출은 뒤 스레드에서만(타임아웃 8초), 게임 루프를 막지 않는다.
+- **캐시**는 `~/.lolcoach/cache/builds/<패치>/` 에만 쓴다. 저장소에는 응답 픽스처 `tests/coach/fixtures/opgg/` 만 둔다.
+- 테스트는 가짜 transport·픽스처로 네트워크 없이 돈다: `tests/coach/test_reco_opgg.py`, `tests/coach/test_reco_stats_fallback.py`.
 
 ## 패치와 정적 데이터
 

@@ -110,3 +110,23 @@ results. This label records an implementation boundary, not a claim about the ga
   resolves to the base `Item` for stat-only items; no existing item path changed).
 - User approval justification: the user approved the spec, including the structure changes listed in
   its §0, on 2026-12-15.
+
+### 2026-12-15 — Add the coach's OP.GG stats fallback for champions the engine does not model
+
+- Reason: in the same Jhin game, the coach turned item recommendations off because the champion was
+  not in the engine. The user decided that recommendations stay engine-first, and that champions the
+  engine does not model fall back to OP.GG build statistics on Summoner's Rift (spec
+  `docs/superpowers/specs/2026-12-15-jhin-and-stats-fallback-design.md`, §3).
+- New files: `coach/reco/opgg.py` (minimal client for the official OP.GG MCP server, compact-text
+  parser, per-patch build cache under `~/.lolcoach/cache/builds/`, never raises) and
+  `coach/reco/stats_fallback.py` (build-order rule and `StatsReco`, which loads on a background thread
+  and is read without blocking). Fixtures: `tests/coach/fixtures/opgg/` (OP.GG responses with champion
+  statistics only, no player names). Tests: `tests/coach/test_reco_opgg.py`,
+  `tests/coach/test_reco_stats_fallback.py`.
+- Extended without changing the engine path: `coach/reco/types.py` (`TAG_STATS`, trailing
+  `Recommendation.stale` field with a default), `coach/app.py` (`CoachApp.recommendations()` is the
+  single recommendation accessor; switch to stats mode on `UnsupportedChampion`), and
+  `coach/overlay/state.py` with `coach/overlay/web/overlay.js` (`buy.source`, `buy.stale`,
+  `buy.reason`). Jhin was added to `coach/reco/adapter.py`. The contract is in `docs/coach/DESIGN.md` §4.1
+  and §9.2. `adc_sim/` is unchanged by this entry and stays read-only for the coach.
+- User approval justification: the user approved the spec, including §3, on 2026-12-15.
