@@ -367,7 +367,24 @@ def test_thinking_off_only_at_effort_low_medium_high():
 
 
 def test_voice_request_asks_for_a_short_answer():
-    agent, client, _, _ = make([FakeResponse(text="네.")], model="claude-haiku-5-5")
+    """교전 중 음성 질문은 "짧게"(한 문장) 힌트를 단다."""
+    agent, client, _, hub = make([FakeResponse(text="네.")], model="claude-haiku-5-5")
+    hub.flags["fight"] = True
     agent.run_turn(Trigger("voice", "여보세요?", 600.0))
     blocks = client.calls[0]["messages"][-1]["content"]
     assert blocks[1]["text"] == "<request>여보세요?</request>" and "짧게" in blocks[-1]["text"]
+
+
+def test_voice_hint_depends_on_fight():
+    """음성 답 길이 힌트: 교전 중(``hub.flags["fight"]``)만 한 문장, 아니면 2~3문장.
+    힌트는 사용자 턴 끝 블록에만 들어가고 캐시 접두부(system·tools)는 두 경우가 바이트 단위로 같다."""
+    agent, client, _, hub = make([FakeResponse(text="네."), FakeResponse(text="네.")], model="claude-haiku-5-5")
+    agent.run_turn(Trigger("voice", "여보세요?", 600.0))           # flags 비어 있음 = 교전 아님
+    hub.flags["fight"] = True
+    agent.run_turn(Trigger("voice", "여보세요?", 600.0))
+    calm, fight = client.calls[0], client.calls[1]
+    assert calm["messages"][-1]["content"][-1]["text"] == "(음성 질문입니다. 2~3문장으로 답하세요.)"
+    assert fight["messages"][-1]["content"][-1]["text"] == "(음성 질문입니다. 교전 중이니 한 문장으로 짧게 답하세요.)"
+    assert calm["system"] == fight["system"] and calm["tools"] == fight["tools"]
+    # 대화 기록(앞 턴 재생)에는 힌트가 들어가지 않는다
+    assert all("음성 질문입니다" not in str(m["content"]) for m in fight["messages"][:-1])

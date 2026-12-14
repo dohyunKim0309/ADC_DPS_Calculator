@@ -90,6 +90,7 @@ def test_mark_spell_rejects_spell_not_owned():
     hub, _ = _hub_with_spells()
     r = json.loads(T.dispatch(hub, "mark_spell_used", {"target": "적 원딜", "spell": "강타", "undo": False})[0])
     assert r["status"] == "error"
+    assert r["reason"].endswith("강타가 없음") and "이(가)" not in r["reason"]   # 받침 없는 말엔 "가"
 
 
 RULES_YAML = """version: 1

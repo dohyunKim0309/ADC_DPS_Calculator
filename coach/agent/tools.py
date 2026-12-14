@@ -393,9 +393,10 @@ class CoachHub:
         if s is None:
             return {"status": "unavailable", "reason": "게임 상태 없음"}
         try:
-            from coach.live.spells import normalize_spell, SPELL_KO
+            from coach.live.spells import josa_iga, normalize_spell, SPELL_KO
         except Exception:
             normalize_spell, SPELL_KO = (lambda x: x), {}
+            josa_iga = lambda w: f"{w}이(가)"  # noqa: E731 — 조사 도우미가 없으면 예전 문구 그대로
         now = s.game_time
         p = self.resolve_player(target)
         key = normalize_spell(spell) if spell else None
@@ -419,7 +420,7 @@ class CoachHub:
             if not key:
                 return {"status": "error", "reason": f"주문 '{spell}' 을 해석하지 못함"}
             if p.summoner_spells and any(p.summoner_spells) and key not in p.summoner_spells:
-                return {"status": "error", "reason": f"{p.champion}에게는 {SPELL_KO.get(key, key)}이(가) 없음"}
+                return {"status": "error", "reason": f"{p.champion}에게는 {josa_iga(SPELL_KO.get(key, key))} 없음"}
             k = (p.riot_id, key)
             last = self._recent_marks.get(k)
             if last is not None and abs(now - last) < SPELL_MARK_DEDUPE_S:

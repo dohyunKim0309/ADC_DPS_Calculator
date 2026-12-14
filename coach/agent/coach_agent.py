@@ -98,8 +98,10 @@ def _thinking_off_ok(model: str, effort: Optional[str] = None) -> bool:
     return "haiku" in str(model or "").lower() and eff in ("low", "medium", "high")
 
 
-# 음성 질문 턴에 덧붙이는 한 줄(캐시 접두부 뒤, 대화 기록에는 넣지 않는다). 교전 중에도 바로 읽히므로 짧게.
-VOICE_HINT = "(음성 질문입니다. 교전 중일 수 있으니 한 문장으로 짧게 답하세요.)"
+# 음성 질문 턴에 덧붙이는 한 줄(캐시 접두부 뒤, 대화 기록에는 넣지 않는다). 답 길이는 교전 여부로 고른다:
+# 교전 중(``hub.flags["fight"]``, app.py 가 폴링마다 갱신)이면 한 문장, 아니면 2~3문장(``_user_content``).
+VOICE_HINT = "(음성 질문입니다. 2~3문장으로 답하세요.)"
+VOICE_HINT_FIGHT = "(음성 질문입니다. 교전 중이니 한 문장으로 짧게 답하세요.)"
 
 
 class _VoiceDeadline(Exception):
@@ -552,7 +554,11 @@ class CoachAgent:
 
     # ── 요청 구성 ──
     def _user_content(self, trigger: Trigger) -> list:
-        """이번 사용자 턴: 상태 요약(가변) + 요청. 둘 다 캐시 접두부 뒤."""
+        """이번 사용자 턴: 상태 요약(가변) + 요청. 둘 다 캐시 접두부 뒤.
+
+        음성 질문이면 끝에 답 길이 힌트를 붙인다 — 교전 중(``hub.flags["fight"]``)이면 ``VOICE_HINT_FIGHT``(한 문장),
+        아니면 ``VOICE_HINT``(2~3문장). 힌트는 이 턴에만 있고 system·tools(캐시 접두부)와 대화 기록은 바뀌지 않는다.
+        """
         try:
             summ = self.hub.summary(max_tokens=int(self.cfg["summary_tokens"]))
         except Exception as e:
@@ -562,7 +568,8 @@ class CoachAgent:
             {"type": "text", "text": f"<request>{trigger.text}</request>"},
         ]
         if trigger.kind == "voice":
-            content.append({"type": "text", "text": VOICE_HINT})
+            fight = bool((getattr(self.hub, "flags", None) or {}).get("fight"))
+            content.append({"type": "text", "text": VOICE_HINT_FIGHT if fight else VOICE_HINT})
         return content
 
     def _history_messages(self) -> list:

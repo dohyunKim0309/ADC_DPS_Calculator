@@ -36,6 +36,20 @@ SPELL_SHORT_KO = {
     "SummonerBoost": "정화", "SummonerHaste": "유체화", "SummonerSmite": "강타",
 }
 
+
+def josa_iga(word: str) -> str:
+    """주격 조사를 붙인 말: 마지막 글자에 받침이 있으면 word + "이", 없으면 word + "가"("점멸이", "정화가").
+
+    마지막 글자가 한글 음절이 아니면(영문 키 등) 받침을 알 수 없어 word + "이(가)" 를 그대로 돌려준다.
+    받침 판정은 ``coach/io/voice_text.josa_yo`` · ``coach/io/commands._josa_eun`` 과 같다((ord-0xAC00) % 28 != 0).
+    """
+    w = str(word or "")
+    code = ord(w[-1]) - 0xAC00 if w else -1
+    if 0 <= code < 11172:
+        return w + ("이" if code % 28 != 0 else "가")
+    return w + "이(가)"
+
+
 # 별칭(소문자) → 안정 키. 명령 파싱과 displayName 해석에 같이 쓴다.
 SPELL_ALIASES = {
     "SummonerFlash": ["점멸", "플래시", "플", "flash"],
@@ -725,7 +739,7 @@ class SummonerSpellTracker:
         sp_ko = SPELL_KO.get(cmd.spell, cmd.spell)
         pl = state.find_player(pid)
         if pl is not None and pl.summoner_spells and any(pl.summoner_spells) and cmd.spell not in pl.summoner_spells:
-            return CommandResult(False, f"{who}에게는 {sp_ko}이(가) 없습니다.", pid, cmd.spell, cmd.action)
+            return CommandResult(False, f"{who}에게는 {josa_iga(sp_ko)} 없습니다.", pid, cmd.spell, cmd.action)
         if cmd.action == "used":
             # 스펙 §6.3: ? 구간에서 다시 썼다고 하면 재사용으로 보고 통찰을 추론한다(record_use).
             how = self.record_use(pid, cmd.spell, now, source="user")
@@ -774,7 +788,7 @@ class SummonerSpellTracker:
             if st.ready:
                 use.alerted = True
                 out.append(Alert(key=f"spell_ready:{pid}:{sp}:{use.used_at:.0f}",
-                                 text=f"{self.label(pid)} {SPELL_KO.get(sp, sp)}이(가) 돌아왔을 수 있습니다.",
+                                 text=f"{self.label(pid)} {josa_iga(SPELL_KO.get(sp, sp))} 돌아왔을 수 있습니다.",
                                  priority=2, created_at=now, source="spells"))
         return out
 

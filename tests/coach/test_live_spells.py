@@ -5,7 +5,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from coach.live.spells import (SummonerSpellTracker, cooldown_with_haste, normalize_spell,
+from coach.live.spells import (SummonerSpellTracker, cooldown_with_haste, josa_iga, normalize_spell,
                                parse_chat_spell_timer, parse_spell_command, spell_key_from_raw)
 from coach.live.state import parse_allgamedata
 
@@ -164,6 +164,28 @@ def test_handle_command_flow_and_alert():
     alerts = tr.on_state(later)
     assert len(alerts) == 1 and alerts[0].source == "spells" and "점멸" in alerts[0].text
     assert tr.on_state(later) == []
+
+
+@pytest.mark.parametrize("word,expected", [
+    ("점멸", "점멸이"), ("정화", "정화가"), ("순간이동", "순간이동이"), ("강타", "강타가"),
+    ("Flash", "Flash이(가)"), ("", "이(가)"),
+])
+def test_josa_iga(word, expected):
+    """주격 조사: 받침이 있으면 "이", 없으면 "가". 한글이 아니면 "이(가)" 그대로."""
+    assert josa_iga(word) == expected
+
+
+def test_spell_messages_use_subject_particle():
+    """주문 돌아옴 알림과 '그 주문 없음' 답에 "이(가)" 대신 받침에 맞는 조사가 붙는다."""
+    st = state("allgamedata_early_0330.json")
+    tr = SummonerSpellTracker()
+    bad = tr.handle_command("적 원딜 텔", st)                # 징크스는 텔이 없음
+    assert not bad.ok and "순간이동이 없습니다." in bad.message and "이(가)" not in bad.message
+    assert tr.handle_command("적 원딜 플", st).ok
+    later = parse_allgamedata({**json.loads((FIX / "allgamedata_early_0330.json").read_text("utf-8")),
+                               "gameData": {"gameTime": st.game_time + 301, "gameMode": "CLASSIC", "mapNumber": 11}})
+    alerts = tr.on_state(later)
+    assert len(alerts) == 1 and "점멸이 돌아왔을 수 있습니다." in alerts[0].text and "이(가)" not in alerts[0].text
 
 
 def test_chat_parser_formats():
