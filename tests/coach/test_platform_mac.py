@@ -362,8 +362,87 @@ def test_pick_say_voice_korean_fallback():
     from coach.io.speech import parse_say_voices, pick_say_voice
     v = parse_say_voices("Eddy (Korean (South Korea)) ko_KR    # 안녕\nAlex    en_US    # hi\n")
     assert v == [("Eddy (Korean (South Korea))", "ko_KR"), ("Alex", "en_US")]
-    assert pick_say_voice("Yuna", v)[0] == "Eddy (Korean (South Korea))"
+    # 2026-12-14 사용자 결정: 장난감 목소리(Eddy·Flo·Grandma…)는 자동으로 고르지 않는다(예전: 첫 한국어 목소리 Eddy)
+    assert pick_say_voice("Yuna", v)[0] is None
     assert pick_say_voice("Yuna", [("Alex", "en_US")])[0] is None
+    assert pick_say_voice("Eddy (Korean (South Korea))", v)[0] == "Eddy (Korean (South Korea))"   # 직접 적으면 그대로
+
+
+# 사용자 맥의 실제 `say -v '?'` 출력(2026-12-14, 프리미엄·향상된 목소리 내려받은 뒤) — 한국어 줄 + 다른 언어 몇 줄.
+SAY_LIST_2026_12_14 = """\
+Alex                en_US    # Most people recognize me by my voice.
+Eddy (한국어(한국))      ko_KR    # 안녕하세요. 제 이름은 Eddy입니다.
+Flo (한국어(한국))       ko_KR    # 안녕하세요. 제 이름은 Flo입니다.
+Grandma (이탈리아어(이탈리아)) it_IT    # Ciao! Mi chiamo Grandma.
+Grandma (한국어(한국))   ko_KR    # 안녕하세요. 제 이름은 Grandma입니다.
+Grandpa (한국어(한국))   ko_KR    # 안녕하세요. 제 이름은 Grandpa입니다.
+Jian (Premium)      ko_KR    # 안녕하세요. 제 이름은 지안입니다.
+Suhyun (Enhanced)   ko_KR    # 안녕하세요. 제 이름은 수현입니다.
+Reed (한국어(한국))      ko_KR    # 안녕하세요. 제 이름은 Reed입니다.
+Rocko (한국어(한국))     ko_KR    # 안녕하세요. 제 이름은 Rocko입니다.
+Sandy (한국어(한국))     ko_KR    # 안녕하세요. 제 이름은 Sandy입니다.
+Shelley (한국어(한국))   ko_KR    # 안녕하세요. 제 이름은 Shelley입니다.
+Sora (Enhanced)     ko_KR    # 안녕하세요. 제 이름은 소라입니다.
+Yuna                ko_KR    # 안녕하세요. 제 이름은 유나입니다.
+Yuna (Enhanced)     ko_KR    # 안녕하세요. 제 이름은 유나입니다.
+Yuna (Premium)      ko_KR    # 안녕하세요. 제 이름은 유나입니다.
+"""
+
+
+def test_parse_say_voices_names_with_spaces_and_parentheses():
+    from coach.io.speech import parse_say_voices
+    v = parse_say_voices(SAY_LIST_2026_12_14)
+    ko = [n for n, loc in v if loc == "ko_KR"]
+    assert "Jian (Premium)" in ko and "Yuna (Premium)" in ko and "Suhyun (Enhanced)" in ko and "Yuna" in ko
+    assert "Eddy (한국어(한국))" in ko and len(ko) == 14
+    assert ("Grandma (이탈리아어(이탈리아))", "it_IT") in v          # 이름과 로캘 사이 공백 하나
+
+
+def test_pick_say_voice_auto_premium_enhanced_yuna():
+    """tts_voice 가 null 이면 설치된 한국어 목소리 중 Premium > Enhanced > Yuna, 같은 등급은 이름순(결정적)."""
+    import random
+    from coach.io.speech import parse_say_voices, pick_say_voice
+    v = parse_say_voices(SAY_LIST_2026_12_14)
+    assert pick_say_voice(None, v)[0] == "Jian (Premium)"
+    for seed in range(5):                               # 목록 순서가 달라도 같은 목소리
+        w = list(v)
+        random.Random(seed).shuffle(w)
+        assert pick_say_voice(None, w)[0] == "Jian (Premium)"
+    enhanced = [x for x in v if "Premium" not in x[0]]
+    assert pick_say_voice(None, enhanced)[0] == "Sora (Enhanced)"
+    assert pick_say_voice(None, [("Yuna", "ko_KR"), ("Yuna (향상됨)", "ko_KR")])[0] == "Yuna (향상됨)"
+    compact = [x for x in v if "(" not in x[0] or "한국어" in x[0]]   # Yuna + 장난감 목소리뿐
+    name, why = pick_say_voice(None, compact)
+    assert name == "Yuna" and "음성 관리" in why and "손쉬운 사용" in why   # 압축 목소리뿐이면 내려받기 안내
+    name, why = pick_say_voice(None, [x for x in v if x[0].startswith(("Eddy", "Flo", "Grandma", "Alex"))])
+    assert name is None and "음성 관리" in why                          # 장난감 목소리는 자동으로 안 고른다
+    assert "음성 관리" not in pick_say_voice(None, v)[1]                 # 좋은 목소리가 있으면 안내 없음
+
+
+def test_pick_say_voice_explicit_name_wins_exactly():
+    from coach.io.speech import SaySink, parse_say_voices, pick_say_voice
+    v = parse_say_voices(SAY_LIST_2026_12_14)
+    assert pick_say_voice("Jian (Premium)", v) == ("Jian (Premium)", "Jian (Premium)")
+    assert pick_say_voice("Yuna", v)[0] == "Yuna"                     # 명시값이 자동 선택보다 우선
+    assert pick_say_voice("jian (premium)", v)[0] == "Jian (Premium)"
+    name, why = pick_say_voice("Nope", v)                            # 없는 이름 → 자동 선택 + 이유
+    assert name == "Jian (Premium)" and "Nope 없음" in why
+    assert pick_say_voice(None, []) == ("Yuna", "Yuna(목록 확인 불가)")   # 목록을 못 읽으면 예전 기본값
+    # 공백·괄호가 든 이름이 say -v 인자 하나로 그대로 간다(셸을 거치지 않는다)
+    assert SaySink(voice="Jian (Premium)").command("안녕") == ["say", "-v", "Jian (Premium)", "안녕"]
+
+
+def test_make_sink_auto_voice_and_explicit_voice(monkeypatch):
+    import shutil
+    import subprocess
+    from coach.io import speech
+    monkeypatch.setattr(sys, "platform", "darwin")
+    monkeypatch.setattr(shutil, "which", lambda n: "/usr/bin/say")
+    monkeypatch.setattr(subprocess, "run", lambda *a, **k: SimpleNamespace(stdout=SAY_LIST_2026_12_14))
+    sink, why = speech.make_sink(tts_cfg={"enabled": True, "engine": "say"})           # tts_voice: null
+    assert sink.voice == "Jian (Premium)" and why == "TTS(say, 목소리 Jian (Premium))"
+    sink, why = speech.make_sink(tts_cfg={"engine": "say", "voice": "Yuna (Premium)"})
+    assert sink.voice == "Yuna (Premium)" and "Yuna (Premium)" in why
 
 
 # ─────────────────────────── pynput 핫키 ───────────────────────────

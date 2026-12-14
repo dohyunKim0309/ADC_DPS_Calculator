@@ -42,6 +42,8 @@ agent:
   fallbacks: true             # 서버 측 거절 폴백(server-side-fallback 베타)
   summary_tokens: 600         # 상태 요약 토큰 상한
   timeout: 20                 # API 요청 타임아웃(초)
+  voice_timeout: 8            # 음성 질문 빠른 길: 요청 타임아웃(초, 재시도 없음)
+  voice_deadline: 15          # 음성 질문 빠른 길: 턴 전체 마감(벽시계 초) — 넘으면 끊고 "가져오지 못했어요"
   # objective = 용/바론 5분 전 LLM 브리핑. 기본 꺼짐(사용자 결정 2026-12-14: "직전에 알려주면 충분" — 규칙 알림
   # "용 1분 전" 등은 그대로). 켜려면 사용자 설정에 agent.briefings.objective: true
   briefings: {death: true, objective: false, shop: true}
@@ -55,7 +57,9 @@ agent:
 voice:
   tts: true
   tts_engine: "auto"          # auto(macOS=say, Windows=pyttsx3) | say | pyttsx3 | console
-  tts_voice: null             # macOS say 목소리(null = "Yuna", 없으면 첫 한국어 목소리). Windows 는 pyttsx3 부분 일치 힌트(null = "ko")
+  # macOS say 목소리. null = 설치된 한국어 목소리 중 Premium > Enhanced(향상됨) > Yuna 자동(장난감 목소리 제외, 같은 등급은
+  # 이름순). 이름을 적으면 그대로(괄호·공백 포함, 예 "Jian (Premium)"). Windows 는 pyttsx3 부분 일치 힌트(null = "ko")
+  tts_voice: null
   tts_rate: null              # 말 속도(분당 단어 수). null = 엔진 기본(pyttsx3 190, say 시스템 기본)
   # 한국어 받아쓰기(faster-whisper + sounddevice). auto = 둘 다 설치돼 있으면 켬 | true | false. macOS 는 마이크 권한 필요
   stt: "auto"

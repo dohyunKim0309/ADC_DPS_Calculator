@@ -113,3 +113,40 @@ def test_make_sink_text_only_and_console_format():
     assert isinstance(sink, ConsoleSink) and "text-only" in why
     sink.say("안녕", A("x", 1, src="rules"))
     assert lines == ["[코치·rules] 안녕"]
+
+
+def test_agent_answer_wait_is_logged_with_reason():
+    """두 번째 실게임 시험(2026-12-14): LLM 호출은 21:34:46 에 끝났는데(비용 장부) 답은 21:34:57 에 들렸다 —
+    발화 큐에서 무엇 때문에 기다렸는지(교전 억제·앞 발화) 세션 로그에 남긴다. TTL 로 버린 답도 남긴다."""
+    mono = {"t": 100.0}
+    clock = {"t": 0.0}
+    logs = []
+
+    class SlowSink(RecSink):
+        def say(self, text, alert=None):
+            super().say(text, alert)
+            mono["t"] += 2.0                      # 한 문장 말하는 데 2초
+
+    sink = SlowSink()
+    q = SpeechQueue(sink, now_fn=lambda: clock["t"], log=logs.append, clock=lambda: mono["t"])
+    q.push(A("rule-before", 2, ttl=60))
+    q.push(A("답변", 2, ttl=60, src="agent", dw=0))
+    q.set_in_fight(True)
+    mono["t"] += 9.0                              # 교전 억제 9초
+    q.set_in_fight(False)
+    q.speak_pending()
+    assert sink.said == ["rule-before", "답변"]
+    line = [m for m in logs if "답변" in m or "기다" in m]
+    assert line and "11.0초" in line[0] and "교전 억제 9.0초" in line[0] and "앞 발화 2.0초" in line[0]
+    # 빨리 말한 답은 남기지 않는다
+    logs.clear()
+    q.push(A("빠른 답", 2, ttl=60, src="agent", dw=0))
+    q.speak_pending()
+    assert logs == []
+    # 교전이 길어 TTL 로 버린 답
+    q.set_in_fight(True)
+    q.push(A("늦은 답", 2, t=0.0, ttl=5, src="agent", dw=0))
+    clock["t"] = 10.0
+    q.set_in_fight(False)
+    q.speak_pending()
+    assert any("버림" in m and "TTL" in m for m in logs)

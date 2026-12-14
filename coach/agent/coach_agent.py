@@ -63,6 +63,10 @@ DEFAULTS = {
     "objective_lead": 300.0,      # 오브젝트 몇 초 전 계획 브리핑
     "briefings": {"death": True, "objective": True, "shop": True},
     "rate_limit_cooldown": 30.0,  # 벽시계 초
+    # 음성 질문 빠른 길(두 번째 실게임 시험 2026-12-14: "여보세요?" 답이 약 14초 뒤). 요청 하나의 타임아웃(재시도 없음)과
+    # 턴 전체 마감(벽시계 초 — SSE 핑만 오며 늘어지는 스트림은 요청 타임아웃에 안 걸린다).
+    "voice_timeout": 8.0,
+    "voice_deadline": 15.0,
     # 클라이언트를 직접 만들 때의 자격 증명(auto|env|pi, 스펙 §6.6). 기본 "env" = 예전 동작(환경/프로필만).
     # 앱 설정(default.yaml)의 agent.credentials 가 이 값을 덮는다.
     "credentials": "env",
@@ -72,6 +76,29 @@ DEFAULTS = {
 _REFUSAL_LINE = "그 요청에는 답하기 어려워요."
 _ERROR_LINE = "지금은 코치 답변을 가져오지 못했어요."
 _CAP_LINE = "LLM 비용 상한 {cap}달러에 도달해 코치 답변을 끕니다."
+
+# 사용자가 직접 한 질문의 트리거 종류("user" = 콘솔·/ask, "voice" = 받아쓴 음성 질문). 나머지는 자동 브리핑.
+USER_KINDS = ("user", "voice")
+# [Hypothesis] 음성 질문 중 도구가 필요한 것(상태 요약에 없는 계산·규칙 의논). 이 말이 없으면 도구 없이 한 번에 답한다
+# — 상태 요약(<game_state>)에 타이머·추적 중인 적 주문·추천 1~3위·킬각 요약이 이미 있다. 실게임 질문으로 보정 전.
+VOICE_TOOL_WORDS = ("규칙", "알림", "킬각", "잡을", "잡아", "잡나", "이길", "이겨", "싸워", "싸울", "들어가", "올인",
+                    "딜 계산", "콤보", "몇 대", "승인")
+
+
+def voice_needs_tools(text: str) -> bool:
+    """음성 질문이 도구 루프가 필요한가(``VOICE_TOOL_WORDS`` 포함, 띄어쓰기 무시). [Hypothesis] 휴리스틱."""
+    c = re.sub(r"\s+", "", str(text or ""))
+    return any(w.replace(" ", "") in c for w in VOICE_TOOL_WORDS)
+
+
+def _thinking_off_ok(model: str) -> bool:
+    """``thinking: {type: disabled}`` 를 받는 모델인가. Claude Haiku 5.5 는 effort low~high 에서 받는다;
+    Opus 5.5·Sonnet 5.5 는 400 이라 보내지 않는다(그 모델은 effort low 만으로 짧게)."""
+    return "haiku" in str(model or "").lower()
+
+
+class _VoiceDeadline(Exception):
+    """음성 턴이 마감(``voice_deadline``)을 넘김."""
 
 
 # ─────────────────────────────── 문장 분할 ───────────────────────────────
@@ -119,19 +146,22 @@ class SentenceSplitter:
 class Trigger:
     """에이전트 호출 사유.
 
-    kind: "user"(발화/텍스트) | "death"(부활 대기) | "shop"(상점·귀환) | "objective"(오브젝트 5분 전).
+    kind: "user"(콘솔·/ask 질문) | "voice"(받아쓴 음성 질문 — 빠른 길) | "death"(부활 대기) | "shop"(상점·귀환)
+        | "objective"(오브젝트 5분 전).
     text: 사용자 질문 또는 브리핑 요청 문장.
     game_time: 생성 시각(게임 초).
+    created: 만든 시각(``time.monotonic``, 비교 안 함) — 응답 시간 로그의 '대기' 계산용.
     """
 
     kind: str
     text: str
     game_time: float = 0.0
+    created: float = field(default_factory=time.monotonic, compare=False)
 
     @property
     def auto(self) -> bool:
-        """앱이 자동으로 만든 브리핑이면 True."""
-        return self.kind != "user"
+        """앱이 자동으로 만든 브리핑이면 True(사용자 질문 ``USER_KINDS`` 가 아니면)."""
+        return self.kind not in USER_KINDS
 
 
 @dataclass
@@ -146,6 +176,7 @@ class TurnResult:
     error: Optional[str] = None
     refused: bool = False
     fallback_used: bool = False
+    first_at: Optional[float] = None      # 첫 문장을 출력 콜백에 넘긴 시각(time.monotonic) — 응답 시간 로그용
 
 
 # ─────────────────────────────── 클라이언트 ───────────────────────────────
@@ -289,11 +320,13 @@ class CoachAgent:
     ledger : ``usage_ledger.UsageLedger``(선택). 있으면 응답마다 ``ledger.add(response.model, response.usage)`` 로
         비용을 쌓고, 상한(``over_cap``)이면 에이전트를 끈다(``disabled_reason = "비용 상한 도달"``).
         시작할 때 이미 상한이면 처음부터 꺼진다. None 이면 비용을 세지 않는다(예전 동작).
+    timing_log : 턴마다 응답 시간 한 줄(``응답 시간(음성): 대기 · 첫 문장 · 끝 · 호출 · 도구``)을 받을 함수(선택).
+        None 이면 남기지 않는다(예전 동작). 앱은 세션 로그(``[agent]``)로 보낸다.
     """
 
     def __init__(self, hub, output: Callable[[str, Trigger], None], *, client=None,
                  config: Optional[dict] = None, log: Optional[Callable[[str], None]] = None,
-                 ledger=None):
+                 ledger=None, timing_log: Optional[Callable[[str], None]] = None):
         cfg = dict(DEFAULTS)
         for k, v in (config or {}).items():
             if k == "briefings" and isinstance(v, dict):
@@ -304,6 +337,7 @@ class CoachAgent:
         self.hub = hub
         self.output = output
         self.log = log or (lambda m: print(f"[agent] {m}", file=sys.stderr, flush=True))
+        self.timing_log = timing_log
         self.history: list = []            # [(request_text, answer_text)]
         self.calls_used = 0
         self.disabled_reason: Optional[str] = None
@@ -315,10 +349,14 @@ class CoachAgent:
         self._last_game_time = -1.0
         self._turn_ids = itertools.count(1)
         self._q: "queue.PriorityQueue" = queue.PriorityQueue(maxsize=4)
+        # 음성 질문 전용 줄(별도 워커) — 자동 브리핑·콘솔 질문이 API 를 기다리는 동안에도 바로 답한다
+        self._voice_q: "queue.PriorityQueue" = queue.PriorityQueue(maxsize=2)
         self._seq = itertools.count()
         self._thread: Optional[threading.Thread] = None
+        self._voice_thread: Optional[threading.Thread] = None
         self._stop = threading.Event()
-        self.busy = False
+        self._lock = threading.RLock()         # 두 워커가 함께 쓰는 예산·대화 기록·busy 카운터
+        self._busy_n = 0
         self.ledger = ledger
         self._cap_notice_due = False
         self._ledger_err_seen: Optional[str] = None
@@ -343,6 +381,15 @@ class CoachAgent:
         """에이전트 사용 가능 여부."""
         return self.client is not None and self.disabled_reason is None
 
+    @property
+    def busy(self) -> bool:
+        """지금 처리 중인 턴이 있는가(일반 줄·음성 줄 어느 쪽이든)."""
+        return self._busy_n > 0
+
+    def idle(self) -> bool:
+        """처리 중인 턴도, 대기 중인 트리거도 없다(앱 종료 때 남은 답을 기다리는 데 쓴다)."""
+        return not self.busy and self._q.empty() and self._voice_q.empty()
+
     def budget_left(self) -> int:
         """이번 게임에 남은 API 호출 수."""
         return max(0, int(self.cfg["calls_per_game"]) - self.calls_used)
@@ -360,7 +407,8 @@ class CoachAgent:
         """트리거를 큐에 넣는다. ``(accepted, reason)``.
 
         거절 사유: 비활성, 예산 소진, 자동 브리핑 예산 비율 초과, 자동 브리핑 간격, 큐 가득.
-        사용자 질문은 자동 브리핑보다 먼저 처리된다(우선순위 큐).
+        사용자 질문은 자동 브리핑보다 먼저 처리된다(우선순위 큐). 음성 질문("voice")은 자기 줄(``_voice_q``, 별도 워커)로
+        간다 — 다른 턴이 API 를 기다리는 동안에도 줄 서지 않는다.
         """
         if not self.enabled:
             return False, f"에이전트 꺼짐: {self.disabled_reason}"
@@ -379,8 +427,9 @@ class CoachAgent:
             if not self.cfg["briefings"].get(trigger.kind, True):
                 return False, f"브리핑 {trigger.kind} 꺼짐"
         pri = 1 if trigger.auto else 0
+        q = self._voice_q if trigger.kind == "voice" else self._q
         try:
-            self._q.put_nowait((pri, next(self._seq), trigger))
+            q.put_nowait((pri, next(self._seq), trigger))
         except queue.Full:
             return False, "에이전트 대기열 가득"
         if trigger.auto:
@@ -390,6 +439,13 @@ class CoachAgent:
     def ask(self, text: str) -> tuple[bool, str]:
         """사용자 질문 제출(편의)."""
         return self.submit(Trigger("user", text.strip(), self.hub.game_time()))
+
+    def ask_voice(self, text: str) -> tuple[bool, str]:
+        """받아쓴 음성 질문 제출 — 빠른 길(자기 줄, 대화면 도구 없이 한 번, Haiku 면 사고 끔, 짧은 타임아웃·마감).
+
+        ``coach.io.commands`` 가 음성 입력(``handle_voice``)의 질문을 여기로 보낸다. 콘솔 질문은 예전처럼 ``ask``.
+        """
+        return self.submit(Trigger("voice", text.strip(), self.hub.game_time()))
 
     def on_state(self, state) -> list:
         """폴링 루프 구독자: 자동 브리핑 트리거만 감지해 큐에 넣는다. Alert 는 돌려주지 않는다([]).
@@ -437,29 +493,36 @@ class CoachAgent:
 
     # ── 워커 ──
     def start(self) -> None:
-        """워커 스레드 시작(비활성이면 아무것도 안 함)."""
+        """워커 스레드 시작(비활성이면 아무것도 안 함): 일반 줄 1개 + 음성 질문 줄 1개."""
         if self._thread is not None or not self.enabled:
             return
         self._stop.clear()
-        self._thread = threading.Thread(target=self._run, name="coach-agent", daemon=True)
+        self._thread = threading.Thread(target=self._run, args=(self._q,), name="coach-agent", daemon=True)
         self._thread.start()
+        self._voice_thread = threading.Thread(target=self._run, args=(self._voice_q,), name="coach-agent-voice",
+                                              daemon=True)
+        self._voice_thread.start()
 
     def stop(self, timeout: float = 2.0) -> None:
-        """워커 정지."""
+        """워커 정지(두 줄 모두)."""
         self._stop.set()
-        try:
-            self._q.put_nowait((-1, next(self._seq), None))
-        except queue.Full:
-            pass
-        if self._thread is not None:
-            self._thread.join(timeout)
-            self._thread = None
+        for q in (self._q, self._voice_q):
+            try:
+                q.put_nowait((-1, next(self._seq), None))
+            except queue.Full:
+                pass
+        for name in ("_thread", "_voice_thread"):
+            t = getattr(self, name)
+            if t is not None:
+                t.join(timeout)
+                setattr(self, name, None)
 
-    def _run(self) -> None:
-        """워커 루프: 우선순위 큐에서 트리거를 꺼내 처리."""
+    def _run(self, q: Optional["queue.PriorityQueue"] = None) -> None:
+        """워커 루프: 우선순위 큐(기본 일반 줄)에서 트리거를 꺼내 처리."""
+        q = self._q if q is None else q
         while not self._stop.is_set():
             try:
-                _, _, trig = self._q.get(timeout=0.5)
+                _, _, trig = q.get(timeout=0.5)
             except queue.Empty:
                 continue
             if trig is None:
@@ -470,15 +533,17 @@ class CoachAgent:
                 self.log(f"turn crashed: {type(e).__name__}: {e}")
 
     def drain(self) -> list:
-        """(테스트용) 큐에 있는 트리거를 현재 스레드에서 모두 처리하고 결과 리스트를 돌려준다."""
+        """(테스트용) 두 줄에 있는 트리거를 현재 스레드에서 모두 처리하고 결과 리스트를 돌려준다(음성 줄 먼저)."""
         out = []
-        while True:
-            try:
-                _, _, trig = self._q.get_nowait()
-            except queue.Empty:
-                return out
-            if trig is not None:
-                out.append(self.run_turn(trig))
+        for q in (self._voice_q, self._q):
+            while True:
+                try:
+                    _, _, trig = q.get_nowait()
+                except queue.Empty:
+                    break
+                if trig is not None:
+                    out.append(self.run_turn(trig))
+        return out
 
     # ── 요청 구성 ──
     def _user_content(self, trigger: Trigger) -> list:
@@ -500,8 +565,12 @@ class CoachAgent:
             msgs.append({"role": "assistant", "content": a})
         return msgs
 
-    def _request_params(self, messages: list, last_iteration: bool) -> dict:
-        """요청 파라미터. 마지막 허용 반복이면 tool_choice none 으로 텍스트 답을 받는다."""
+    def _request_params(self, messages: list, last_iteration: bool, voice: bool = False) -> dict:
+        """요청 파라미터. 마지막 허용 반복이면 tool_choice none 으로 텍스트 답을 받는다.
+
+        voice : 음성 질문 빠른 길 — 사고를 끌 수 있는 모델(Haiku)이면 ``thinking: disabled``(첫 문장까지의 시간 단축).
+            도구·시스템은 그대로 보낸다(캐시 접두부 유지 — 도구를 안 쓸 때는 tool_choice none 으로 막는다).
+        """
         p = {
             "model": self.cfg["model"],
             "max_tokens": int(self.cfg["max_tokens"]),
@@ -512,13 +581,24 @@ class CoachAgent:
         }
         if self.cfg.get("effort"):
             p["output_config"] = {"effort": self.cfg["effort"]}
+        if voice and _thinking_off_ok(self.cfg["model"]):
+            p["thinking"] = {"type": "disabled"}
         return p
 
-    def _open_stream(self, params: dict):
-        """스트림 컨텍스트 매니저. 폴백 켜짐이면 beta 경로 + server-side fallback."""
+    def _open_stream(self, params: dict, voice: bool = False):
+        """스트림 컨텍스트 매니저. 폴백 켜짐이면 beta 경로 + server-side fallback.
+
+        voice 면 요청 타임아웃 ``voice_timeout`` 초·재시도 없음(클라이언트가 ``with_options`` 를 지원할 때).
+        """
+        client = self.client
+        if voice and hasattr(client, "with_options"):
+            try:
+                client = client.with_options(timeout=float(self.cfg["voice_timeout"]), max_retries=0)
+            except Exception:
+                client = self.client
         if self._fallbacks:
-            return self.client.beta.messages.stream(betas=[FALLBACK_BETA], fallbacks="default", **params)
-        return self.client.messages.stream(**params)
+            return client.beta.messages.stream(betas=[FALLBACK_BETA], fallbacks="default", **params)
+        return client.messages.stream(**params)
 
     # ── 한 턴 ──
     def run_turn(self, trigger: Trigger) -> TurnResult:
@@ -527,7 +607,8 @@ class CoachAgent:
         if not self.enabled:
             res.error = f"disabled: {self.disabled_reason}"
             return res
-        self.busy = True
+        with self._lock:
+            self._busy_n += 1
         try:
             res = self._run_turn(trigger, res)
             if self._cap_notice_due:   # 이번 턴에 비용 상한을 넘김 → 답 뒤에 한 번 알린다(대화 기록에는 넣지 않음)
@@ -536,7 +617,8 @@ class CoachAgent:
                 res.text = " ".join(res.sentences)
             return res
         finally:
-            self.busy = False
+            with self._lock:
+                self._busy_n -= 1
 
     def _charge(self, final) -> None:
         """응답 1개의 사용량을 비용 장부에 더한다(장부가 있을 때만). 상한을 넘기면 에이전트를 끈다.
@@ -570,19 +652,69 @@ class CoachAgent:
         self._ledger_err_seen = err
 
     def _emit(self, sentences: list, trigger: Trigger, res: TurnResult) -> None:
-        """문장들을 출력 콜백으로 보내고 결과에 기록."""
+        """문장들을 출력 콜백으로 보내고 결과에 기록(첫 문장 시각은 응답 시간 로그용)."""
         for s in sentences:
+            if res.first_at is None:
+                res.first_at = time.monotonic()
             res.sentences.append(s)
             try:
                 self.output(s, trigger)
             except Exception as e:
                 self.log(f"output sink error: {type(e).__name__}: {e}")
 
+    def _log_timing(self, trigger: Trigger, res: TurnResult, t0: float, first_at: Optional[float]) -> None:
+        """한 턴의 응답 시간을 한 줄로 남긴다(세션 로그 ``[agent] 응답 시간(…)``) — 어디서 시간이 가는지 보려고.
+
+        대기 = 트리거를 만든 뒤 턴이 시작되기까지(다른 턴 뒤에 줄 선 시간), 첫 문장 = 턴 시작 → 첫 문장을 발화 큐에
+        넘긴 때(실제로 들리는 시각은 발화 큐 로그 ``[speech]`` 참조), 끝 = 턴 시작 → 끝.
+        """
+        if self.timing_log is None:
+            return
+        kind = {"voice": "음성", "user": "질문"}.get(trigger.kind, f"자동 {trigger.kind}")
+        end = time.monotonic()
+        first = f"{first_at - t0:.1f}초" if first_at is not None else "없음"
+        tools = ", ".join(str(n) for n, _, _ in res.tool_calls) or "없음"
+        err = f" · 오류 {res.error}" if res.error else ""
+        self.timing_log(f"응답 시간({kind}): 대기 {max(0.0, t0 - trigger.created):.1f}초 · 첫 문장 {first} · "
+                        f"끝 {end - t0:.1f}초 · 호출 {res.iterations}회 · 도구 {tools}{err}")
+
+    @staticmethod
+    def _watchdog(stream, deadline: float, abort: threading.Event) -> threading.Timer:
+        """음성 턴 마감 감시: ``deadline``(monotonic)에 ``abort`` 를 세우고 스트림을 닫는다(글자 없이 늘어지는 스트림 대비 —
+        SSE 핑만 오면 요청 타임아웃에 걸리지 않는다). 닫기 실패는 무시한다. 시작한 Timer 를 돌려준다(끝나면 cancel)."""
+        def fire():
+            abort.set()
+            close = getattr(stream, "close", None)
+            if close is not None:
+                try:
+                    close()
+                except Exception:
+                    pass
+        t = threading.Timer(max(0.0, deadline - time.monotonic()), fire)
+        t.daemon = True
+        t.start()
+        return t
+
     def _run_turn(self, trigger: Trigger, res: TurnResult) -> TurnResult:
-        """도구 루프 본체(``run_turn`` 이 busy 플래그로 감쌈). stop_reason·오류 처리는 모듈 docstring 참조."""
+        """도구 루프 + 응답 시간 로그(``run_turn`` 이 busy 카운터로 감쌈)."""
+        t0 = time.monotonic()
+        try:
+            return self._tool_loop(trigger, res, t0)
+        finally:
+            self._log_timing(trigger, res, t0, res.first_at)
+
+    def _tool_loop(self, trigger: Trigger, res: TurnResult, t0: float) -> TurnResult:
+        """도구 루프 본체. stop_reason·오류 처리는 모듈 docstring 참조.
+
+        음성 질문("voice")은 빠른 길: ``voice_needs_tools`` 가 아니면 호출 1번(tool_choice none), Haiku 면 사고 끔,
+        요청 타임아웃 ``voice_timeout``·재시도 없음, 턴 마감 ``voice_deadline``(넘으면 끊고 실패 문장).
+        """
         A = _error_classes()
+        voice = trigger.kind == "voice"
+        tools_ok = not voice or voice_needs_tools(trigger.text)
+        deadline = t0 + float(self.cfg["voice_deadline"]) if voice else None
         messages = self._history_messages() + [{"role": "user", "content": self._user_content(trigger)}]
-        max_iter = max(1, int(self.cfg["max_tool_loops"]))
+        max_iter = max(1, int(self.cfg["max_tool_loops"])) if tools_ok else 1
         fallback_retry_done = False
         it = 0
         while it < max_iter:
@@ -593,21 +725,38 @@ class CoachAgent:
                 res.error = f"disabled: {self.disabled_reason}"
                 break
             last = (it == max_iter - 1)
-            params = self._request_params(messages, last)
+            params = self._request_params(messages, last or not tools_ok, voice=voice)
             splitter = SentenceSplitter()
-            self.calls_used += 1
+            with self._lock:
+                self.calls_used += 1
             it += 1
             res.iterations = it
+            abort = threading.Event()
             try:
-                with self._open_stream(params) as stream:
-                    for event in stream:
-                        etype = getattr(event, "type", "")
-                        if etype == "text":
-                            self._emit(splitter.feed(getattr(event, "text", "")), trigger, res)
-                        elif etype == "content_block_start" and \
-                                _btype(getattr(event, "content_block", None)) == "fallback":
-                            res.fallback_used = True
-                    final = stream.get_final_message()
+                with self._open_stream(params, voice=voice) as stream:
+                    watchdog = self._watchdog(stream, deadline, abort) if deadline is not None else None
+                    try:
+                        for event in stream:
+                            if abort.is_set() or (deadline is not None and time.monotonic() > deadline):
+                                raise _VoiceDeadline()
+                            etype = getattr(event, "type", "")
+                            if etype == "text":
+                                self._emit(splitter.feed(getattr(event, "text", "")), trigger, res)
+                            elif etype == "content_block_start" and \
+                                    _btype(getattr(event, "content_block", None)) == "fallback":
+                                res.fallback_used = True
+                        final = stream.get_final_message()
+                    except Exception:
+                        if abort.is_set():           # 감시 타이머가 스트림을 닫아서 난 오류 → 마감
+                            raise _VoiceDeadline()
+                        raise
+                    finally:
+                        if watchdog is not None:
+                            watchdog.cancel()
+            except _VoiceDeadline:
+                res.error = f"voice deadline {float(self.cfg['voice_deadline']):g}s"
+                self.log(res.error)
+                break
             except ValueError as e:
                 # SDK 가 도구 입력 JSON 을 전혀 파싱하지 못함(strict 라 드묾) → 이번 턴 중단
                 res.error = f"tool input parse error: {e}"
@@ -692,12 +841,18 @@ class CoachAgent:
                 res.error = res.error or "tool loop cap"
 
         res.text = " ".join(res.sentences)
+        if not res.sentences and not res.error and not res.refused and not trigger.auto:
+            # 글자 없이 끝난 답(사고가 max_tokens 를 다 씀 등) — 사용자 질문이면 조용히 사라지지 않게 실패로 본다
+            # (두 번째 실게임 시험 2026-12-14: "여보세요?" 에 답이 안 들렸다. 비용 장부 평균 출력 357토큰/상한 400).
+            res.error = f"empty answer (stop={res.stop_reason})"
+            self.log(res.error)
         if res.error and not res.sentences and not trigger.auto:
             self._emit([_ERROR_LINE], trigger, res)
             res.text = " ".join(res.sentences)
         if res.text and not res.error and not res.refused:
-            self.history.append((trigger.text, res.text))
-            del self.history[:-int(self.cfg["history_turns"])]
+            with self._lock:
+                self.history.append((trigger.text, res.text))
+                del self.history[:-int(self.cfg["history_turns"])]
         return res
 
 

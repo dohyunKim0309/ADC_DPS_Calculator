@@ -81,3 +81,22 @@ def test_main_cli_replay(capsys):
     assert rc == 0
     out = capsys.readouterr().out
     assert "코치 자기 점검" in out and "종료(상태 7개 처리" in out
+
+
+def test_voice_answers_get_priority_1_and_speech_wait_log_goes_to_session_log():
+    """음성 질문의 답은 priority 1(규칙 알림·콘솔 답·자동 브리핑보다 먼저). LLM 은 여전히 0 을 못 낸다.
+    발화 큐의 기다림 진단은 세션 로그에 ``[speech]`` 로 남는다."""
+    from coach.agent.coach_agent import Trigger
+    lines = []
+    client = FakeClient([FakeResponse(text="네.")])
+    app = CoachApp(_opts(lines, agent_client=client))
+    app.build()
+    app.run()
+    app._agent_say("음성 답이에요.", Trigger("voice", "여보세요?"))
+    app._agent_say("콘솔 답이에요.", Trigger("user", "라인전?"))
+    app._agent_say("브리핑이에요.", Trigger("death", "[부활 대기] x"))
+    pri = {a.text: a.priority for a in app.speech.spoken}
+    assert pri["음성 답이에요."] == 1 and pri["콘솔 답이에요."] == 2 and pri["브리핑이에요."] == 3
+    app.speech.log("테스트 진단")
+    assert any(l == "[speech] 테스트 진단" for l in lines)
+    app.shutdown()

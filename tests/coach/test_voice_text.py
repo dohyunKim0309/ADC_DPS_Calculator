@@ -77,6 +77,57 @@ def test_ambiguous_and_fuzzy_names():
     assert not exact.guesses and not exact.ambiguous
 
 
+# ─────────── 받아쓰기 보정: 그 판 어휘에 자모 유사도로 맞추기(두 번째 실게임 시험 2026-12-14) ───────────
+# 그 판(실게임 로그 coach-20261214-213352): 적에 이렐리아·카서스·브랜드. 나머지는 채움.
+KARTHUS_GAME = ["가렌", "리 신", "아리", "카이사", "노틸러스", "이렐리아", "카서스", "브랜드", "케이틀린", "쓰레쉬"]
+
+
+def test_jamo_similarity_is_normalized_weighted_edit_distance():
+    from coach.io.voice_text import jamo_similarity
+    assert jamo_similarity("케이틀린", "케이틀린") == 1.0
+    assert jamo_similarity("케이트린", "케이틀린") == pytest.approx(0.9)          # ㄹ 하나 빠짐(10자모 중 1)
+    assert 0.6 <= jamo_similarity("가오스", "카서스") < 0.85                    # ㄱ↔ㅋ·ㅗ↔ㅓ 는 비슷한 소리(반값)
+    assert 0.6 <= jamo_similarity("설진", "탈진") < 0.85
+    assert jamo_similarity("라인", "라이즈") < 0.85
+    assert jamo_similarity("", "카서스") == 0.0
+
+
+def test_real_mishearing_karthus_exhaust_is_medium_confidence():
+    """'카서스 탈진 없어' 가 처음엔 '가오스 설진 없어' 로 받아써졌다 → 카서스 탈진(되물을 만한 중간 확신)."""
+    from coach.io.voice_text import FUZZY_HIGH
+    it = interpret_utterance("가오스 설진 없어.", KARTHUS_GAME)
+    sc = parse_spell_command(it.text, KARTHUS_GAME)
+    assert sc is not None and (sc.champion, sc.spell, sc.action) == ("카서스", "SummonerExhaust", "used")
+    assert dict(it.guesses) == {"가오스": "카서스", "설진": "탈진"}
+    assert it.confidence < FUZZY_HIGH                                         # 둘 다 고쳤다 → 확인 필요
+    exact = interpret_utterance("카서스 탈진 없어.", KARTHUS_GAME)
+    assert not exact.guesses and exact.confidence == 1.0
+
+
+def test_close_typo_is_high_confidence():
+    from coach.io.voice_text import FUZZY_HIGH
+    it = interpret_utterance("케이트린 노플", NAMES)
+    assert it.guesses == (("케이트린", "케이틀린"),) and it.confidence >= FUZZY_HIGH
+    it = interpret_utterance("케틀 노텐", NAMES)                                 # 주문 말 오타(ㄹ↔ㄴ)
+    assert parse_spell_command(it.text, NAMES).spell == "SummonerTeleport" and it.confidence >= FUZZY_HIGH
+
+
+def test_correction_only_fills_a_missing_slot():
+    """대상·주문이 이미 다 있으면 고치지 않는다 — '자꾸 미드 노텔' 의 '자꾸' 를 그 판 '자크' 로 바꾸면 미드가 아니라 자크가 된다."""
+    names = ["자크", "아리", "브랜드", "카서스", "이렐리아"]
+    it = interpret_utterance("자꾸 미드 노텔.", names)
+    sc = parse_spell_command(it.text, names)
+    assert (sc.champion, sc.position, sc.spell, sc.team) == (None, "MIDDLE", "SummonerTeleport", "enemy")
+    assert not it.guesses
+    # 명령이 되지 않는 말은 고치지 않는다(일반 대화는 그대로 LLM 으로)
+    for text in ("아니 대답 좀 해봐.", "안녕.", "라인 밀어", "여보세요?"):
+        it = interpret_utterance(text, KARTHUS_GAME)
+        assert not it.guesses and parse_spell_command(it.text, KARTHUS_GAME) is None, text
+    # 이 판에 없는 진짜 챔피언 이름은 다른 챔피언으로 바꾸지 않는다("벡스는 이 판에 없어요" 로 가야 한다)
+    it = interpret_utterance("벡스 노플", KARTHUS_GAME)
+    assert not it.guesses and parse_spell_command(it.text, KARTHUS_GAME) is None
+
+
 def test_hint_prompt_has_game_names_and_slang():
     p = hint_prompt(["케이틀린", "다리우스"])
     assert "케이틀린" in p and "케틀" in p and "다리우스" in p

@@ -25,10 +25,16 @@ import shutil
 import subprocess
 import sys
 import threading
+import time
 from dataclasses import replace
 from typing import Callable, Optional
 
 AGENT_SOURCE = "agent"
+# 코치(LLM) 답이 발화 큐에서 이 초 이상 기다렸다 말하면 이유를 로그로 남긴다(두 번째 실게임 시험 2026-12-14: LLM 은
+# 21:34:46 에 끝났는데 답은 21:34:57 에 들렸다 — 비용 장부 시각과 세션 로그 비교).
+SPEAK_WAIT_LOG_S = 1.5
+# 문장 하나를 말하는 데 이보다 오래 걸리면 로그(say 가 멈춘 것 — [Hypothesis] 블루투스 헤드셋이 마이크를 열 때 바뀌는 등).
+SAY_SLOW_LOG_S = 15.0
 
 
 # ─────────────────────────────── 싱크 ───────────────────────────────
@@ -240,21 +246,54 @@ def parse_say_voices(text: str) -> list[tuple[str, str]]:
     return out
 
 
-def pick_say_voice(wanted: Optional[str], voices: list[tuple[str, str]]) -> tuple[Optional[str], str]:
-    """원하는 목소리가 있으면 그것, 없으면 첫 한국어(ko_*) 목소리, 그것도 없으면 None(기본 목소리).
+# 목록을 못 읽었을 때 쓰는 이름(예전 기본값). 목록이 있으면 아래 등급으로 자동 선택한다.
+DEFAULT_SAY_VOICE = "Yuna"
+# 자동 선택에서 빼는 macOS 장난감 목소리(여러 언어 공용, 이름 첫 단어로 본다). 직접 적으면 그대로 쓴다.
+NOVELTY_SAY_VOICES = frozenset({"eddy", "flo", "grandma", "grandpa", "reed", "rocko", "sandy", "shelley"})
+_PREMIUM_MARKS = ("(premium)", "(프리미엄)")
+_ENHANCED_MARKS = ("(enhanced)", "(향상됨)")
+# 압축(기본) 목소리뿐일 때 자기 점검에 붙이는 안내. [Hypothesis] 메뉴 이름은 macOS 버전에 따라 조금 다를 수 있다.
+SAY_VOICE_HINT = ("더 자연스러운 한국어 목소리: 시스템 설정 → 손쉬운 사용 → 읽기 및 말하기 → 시스템 음성 → 음성 관리에서 "
+                  "'Yuna (프리미엄)' 같은 프리미엄·향상된 목소리를 내려받으세요")
 
-    목소리 목록을 못 얻었으면(빈 리스트) 원하는 이름을 그대로 쓴다(실패 시 SaySink 가 기본으로 내려감).
-    Returns (목소리 이름 또는 None, 자기 점검용 설명).
+
+def say_voice_rank(name: str) -> Optional[int]:
+    """한국어 ``say`` 목소리 자동 선택 등급(작을수록 좋음): 0 Premium · 1 Enhanced(향상됨) · 2 Yuna(압축) · 3 그 밖.
+
+    장난감 목소리(``NOVELTY_SAY_VOICES``: "Eddy (한국어(한국))" 등)는 None — 자동으로 고르지 않는다(2026-12-14 사용자 결정).
+    """
+    low = (name or "").strip().lower()
+    if not low or low.split()[0] in NOVELTY_SAY_VOICES:
+        return None
+    if any(m in low for m in _PREMIUM_MARKS):
+        return 0
+    if any(m in low for m in _ENHANCED_MARKS):
+        return 1
+    return 2 if low.split(" (")[0] == "yuna" else 3
+
+
+def pick_say_voice(wanted: Optional[str], voices: list[tuple[str, str]]) -> tuple[Optional[str], str]:
+    """``say`` 목소리 고르기 → (목소리 이름 또는 None = 시스템 기본, 자기 점검용 설명).
+
+    · ``wanted``(설정 ``voice.tts_voice``)가 설치돼 있으면 그 이름 그대로(대소문자 무시, 공백·괄호 포함 "Jian (Premium)").
+    · 없거나 null 이면 설치된 한국어(ko_*) 목소리 중 ``say_voice_rank`` 가 가장 좋은 것, 같은 등급은 이름순(결정적).
+      장난감 목소리는 고르지 않는다. 고른 것이 압축 목소리(Yuna 등)뿐이거나 하나도 없으면 설명에 내려받기 안내를 붙인다.
+    · 목록을 못 얻었으면(빈 리스트) ``wanted`` 또는 ``DEFAULT_SAY_VOICE`` 를 그대로 쓴다(실패 시 SaySink 가 기본 목소리로 내려감).
     """
     if not voices:
-        return wanted, (f"{wanted}(목록 확인 불가)" if wanted else "기본 목소리")
+        w = wanted or DEFAULT_SAY_VOICE
+        return w, f"{w}(목록 확인 불가)"
     names = {n.lower(): n for n, _ in voices}
-    if wanted and wanted.lower() in names:
-        return names[wanted.lower()], names[wanted.lower()]
-    ko = [n for n, loc in voices if loc.lower().startswith("ko")]
-    if ko:
-        return ko[0], f"{ko[0]}({wanted} 없음)" if wanted else ko[0]
-    return None, "한국어 목소리 없음 → 기본 목소리(시스템 설정 → 손쉬운 사용 → 읽기 및 말하기에서 추가)"
+    if wanted and wanted.strip().lower() in names:
+        n = names[wanted.strip().lower()]
+        return n, n
+    ranked = sorted((r, n) for n, loc in voices
+                    if loc.lower().startswith("ko") and (r := say_voice_rank(n)) is not None)
+    if not ranked:
+        return None, f"한국어 목소리 없음 → 기본 목소리. {SAY_VOICE_HINT}"
+    rank, best = ranked[0]
+    why = f"{best}({wanted} 없음)" if wanted else best
+    return best, (f"{why} — {SAY_VOICE_HINT}" if rank >= 2 else why)
 
 
 def default_tts_engine(platform: Optional[str] = None) -> str:
@@ -289,7 +328,7 @@ def make_sink(text_only: bool = False, tts_cfg: dict | None = None,
         ok, why = SaySink.available()
         if not ok:
             return console, f"콘솔({why})"
-        voice, vwhy = pick_say_voice(tts_cfg.get("voice") or "Yuna", SaySink.voices())
+        voice, vwhy = pick_say_voice(tts_cfg.get("voice") or None, SaySink.voices())   # null → 자동(Premium 우선)
         return SaySink(voice=voice, rate=tts_cfg.get("rate"), console=console), f"TTS(say, 목소리 {vwhy})"
     if engine != "pyttsx3":
         return console, f"콘솔(알 수 없는 voice.tts_engine={engine!r})"
@@ -309,12 +348,22 @@ class SpeechQueue:
     sink : ``say(text, alert)`` / ``stop()`` 를 가진 출력 싱크.
     now_fn : 현재 **게임 시간**(초)을 돌려주는 함수. TTL 판정에 쓴다.
     max_pending : 대기 항목 상한. 넘치면 가장 덜 중요한(우선순위 큰·오래된) 항목을 버린다.
+    log : 진단 로그 함수(선택). 코치(LLM) 답이 ``SPEAK_WAIT_LOG_S`` 초 넘게 기다렸다 말하면 기다린 이유(교전 억제·앞 발화)를,
+        TTL 로 버리면 그 사실을, 문장 하나가 ``SAY_SLOW_LOG_S`` 초 넘게 걸리면 그것을 남긴다. None 이면 아무것도 안 남긴다.
+    clock : 기다린 시간 재기용 벽시계(기본 ``time.monotonic``; 테스트 주입용). TTL 은 계속 게임 시간(now_fn)이다.
     """
 
-    def __init__(self, sink, now_fn: Callable[[], float] = lambda: 0.0, *, max_pending: int = 32):
+    def __init__(self, sink, now_fn: Callable[[], float] = lambda: 0.0, *, max_pending: int = 32,
+                 log: Optional[Callable[[str], None]] = None, clock: Optional[Callable[[], float]] = None):
         self.sink = sink
         self.now_fn = now_fn
         self.max_pending = max_pending
+        self.log = log
+        self._clock = clock or time.monotonic
+        self._fight_total = 0.0          # 지금까지 교전 억제가 켜져 있던 벽시계 초(누적)
+        self._fight_since: Optional[float] = None
+        self._speak_total = 0.0          # 지금까지 말하는 데 쓴 벽시계 초(누적)
+        self._waits: dict = {}           # id(코치 답 Alert) → (넣은 시각, 그때 교전 누적, 그때 발화 누적)
         self._heap: list = []
         self._seq = itertools.count()
         self._last_accept: dict[str, float] = {}
@@ -335,8 +384,28 @@ class SpeechQueue:
     def set_in_fight(self, value: bool) -> None:
         """교전 플래그 설정. 해제되면 대기 중인 항목을 깨운다."""
         with self._cv:
-            self._in_fight = bool(value)
+            v = bool(value)
+            if v and self._fight_since is None:
+                self._fight_since = self._clock()
+            elif not v and self._fight_since is not None:
+                self._fight_total += self._clock() - self._fight_since
+                self._fight_since = None
+            self._in_fight = v
             self._cv.notify_all()
+
+    def _fight_secs(self) -> float:
+        """교전 억제가 켜져 있던 누적 벽시계 초(지금 켜져 있으면 지금까지 포함)."""
+        since = self._fight_since
+        return self._fight_total + (self._clock() - since if since is not None else 0.0)
+
+    def _log(self, msg: str) -> None:
+        """진단 로그(없거나 실패해도 큐는 계속)."""
+        if self.log is None:
+            return
+        try:
+            self.log(msg)
+        except Exception:
+            pass
 
     def pending(self) -> int:
         """대기 중 항목 수."""
@@ -346,6 +415,10 @@ class SpeechQueue:
     def _drop(self, reason: str, alert) -> None:
         self.dropped.append((reason, alert))
         del self.dropped[:-200]
+        w = self._waits.pop(id(alert), None)
+        if w is not None and reason == "ttl":
+            self._log(f"코치 답변을 말할 때를 놓쳐 버림(TTL {alert.ttl:g}초, 기다린 {self._clock() - w[0]:.1f}초 중 "
+                      f"교전 억제 {self._fight_secs() - w[1]:.1f}초): {alert.text[:30]}")
 
     # ── 넣기 ──
     def push(self, alert) -> bool:
@@ -365,6 +438,8 @@ class SpeechQueue:
                 return False
             self._last_accept[alert.key] = alert.created_at
             heapq.heappush(self._heap, (alert.priority, next(self._seq), alert))
+            if getattr(alert, "source", "") == AGENT_SOURCE:
+                self._waits[id(alert)] = (self._clock(), self._fight_secs(), self._speak_total)
             if len(self._heap) > self.max_pending:
                 # 가장 덜 중요한 항목(우선순위 큰 것 중 가장 늦게 온 것)을 버린다
                 worst = max(self._heap, key=lambda e: (e[0], e[1]))
@@ -418,6 +493,12 @@ class SpeechQueue:
             n += 1
 
     def _say(self, a) -> None:
+        t0 = self._clock()
+        w = self._waits.pop(id(a), None)
+        if w is not None and t0 - w[0] >= SPEAK_WAIT_LOG_S:
+            wait, fight, busy = t0 - w[0], self._fight_secs() - w[1], self._speak_total - w[2]
+            self._log(f"코치 답변이 {wait:.1f}초 기다린 뒤 말함(교전 억제 {fight:.1f}초 · 앞 발화 {busy:.1f}초 · "
+                      f"그 밖 {max(0.0, wait - fight - busy):.1f}초)")
         self._speaking = a
         try:
             self.sink.say(a.text, a)
@@ -425,6 +506,10 @@ class SpeechQueue:
             print(f"[speech] sink error: {type(e).__name__}: {e}", file=sys.stderr)
         finally:
             self._speaking = None
+            took = self._clock() - t0
+            self._speak_total += took
+            if took > SAY_SLOW_LOG_S:
+                self._log(f"문장 하나를 말하는 데 {took:.1f}초 걸림(출력 장치 확인): {a.text[:30]}")
         self.spoken.append(a)
         del self.spoken[:-200]
 

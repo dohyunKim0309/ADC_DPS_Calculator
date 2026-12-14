@@ -553,7 +553,7 @@ class CoachApp:
                 tts_cfg[dst] = v
         sink, why = make_sink(self.opts.text_only, tts_cfg, print_fn=self.print)
         F.append(Feature("출력", True, why))
-        self.speech = SpeechQueue(sink, now_fn=self.hub.game_time)
+        self.speech = SpeechQueue(sink, now_fn=self.hub.game_time, log=lambda m: self.print(f"[speech] {m}"))
 
         if self.opts.no_llm:
             F.append(Feature("LLM 코치", False, "--no-llm"))
@@ -564,7 +564,8 @@ class CoachApp:
                 acfg["model"] = str(self.opts.llm_model)
             self.ledger = self._make_ledger(acfg)
             self.agent = CoachAgent(self.hub, self._agent_say, config=acfg, client=self.opts.agent_client,
-                                    log=lambda m: self.print(f"[agent] {m}"), ledger=self.ledger)
+                                    log=lambda m: self.print(f"[agent] {m}"), ledger=self.ledger,
+                                    timing_log=lambda m: self.print(f"[agent] {m}"))
             if self.agent.enabled:
                 F.append(Feature("LLM 코치", True,
                                  f"{self.agent.cfg['model']} effort={self.agent.cfg['effort']}, "
@@ -869,11 +870,16 @@ class CoachApp:
 
     # ── 출력 ──
     def _agent_say(self, sentence: str, trigger) -> None:
-        """에이전트 문장 → Alert(source="agent") → 발화 큐."""
+        """에이전트 문장 → Alert(source="agent") → 발화 큐.
+
+        우선순위: 음성 질문의 답 1(말로 물었으니 규칙 알림·콘솔 답보다 먼저 — 두 번째 실게임 시험 2026-12-14) ·
+        콘솔 질문 2 · 자동 브리핑 3. LLM 은 0 을 낼 수 없고 교전 억제는 그대로 받는다(발화 큐 규칙).
+        """
         from coach.live.state import Alert
         self._agent_n += 1
         ttl = 30.0 if not trigger.auto else 20.0
-        a = Alert(key=f"agent:{self._agent_n}", text=sentence, priority=2 if not trigger.auto else 3,
+        pri = 3 if trigger.auto else (1 if trigger.kind == "voice" else 2)
+        a = Alert(key=f"agent:{self._agent_n}", text=sentence, priority=pri,
                   created_at=self.hub.game_time(), ttl=ttl, source="agent", dedupe_window=0.0)
         self.speech.push(a)
         if not self.opts.threaded_speech:
@@ -1396,7 +1402,7 @@ class CoachApp:
         self.stop_event.set()
         if self.agent is not None:
             deadline = time.monotonic() + drain_s
-            while (self.agent.busy or not self.agent._q.empty()) and time.monotonic() < deadline:
+            while not self.agent.idle() and time.monotonic() < deadline:
                 time.sleep(0.05)
             self.agent.stop()
         if self.speech is not None:

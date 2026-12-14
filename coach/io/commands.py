@@ -25,8 +25,11 @@
 
 음성 입력(받아쓰기)은 ``handle_voice`` 로 들어온다(첫 실게임 시험 2026-12-14, "말했을 때 반응해야 해"): 콘솔과 같은
 경로에 더해 **말 대답을 정확히 한 번** 보장한다 — 이 판에 없는 챔피언("케틀은 이 판에 없어요"), 양 팀에 같은
-챔피언("적 유나라요, 우리 유나라요?"), 짧고 질문이 아닌 못 알아들은 말("잘 못 들었어요…", LLM 으로 보내지 않음).
-콘솔 입력(``handle``)의 라우팅·출력·발화는 예전 그대로다.
+챔피언("적 유나라요, 우리 유나라요?"). 명령이 아닌 말은 짧아도 LLM 으로(에이전트 ``ask_voice`` — 음성 빠른 길),
+군말·잡음만 "잘 못 들었어요…"(두 번째 실게임 시험 2026-12-14 사용자 결정).
+받아쓰기 보정(``voice_text`` 의 자모 유사도): 높은 확신은 조용히 적용, 중간 확신은 고친 뜻으로 되묻는다("카서스 탈진이요?").
+주문 받기는 알아들은 뜻으로: 이름·줄임말로 지목했으면 그 말 그대로, 포지션·보정이면 챔피언 이름("오케이, 브랜드 노텔").
+콘솔 입력(``handle``)은 같은 보정·받기를 쓰고, 그 밖의 라우팅·출력은 예전 그대로다.
 
 실행부(``Commands``)는 허브·에이전트·발화 큐를 받아 동작하며, 의존 모듈이 없으면 이유를 출력한다.
 """
@@ -54,7 +57,8 @@ UNCLEAR_REPLY = "잘 못 들었어요. 다시 말해 주세요."
 NO_LLM_REPLY = "코치 질문 기능이 꺼져 있어요."
 NO_LLM_CAP_REPLY = "비용 상한에 도달해서 코치 질문이 꺼져 있어요."
 VOICE_ERROR_REPLY = "명령을 처리하지 못했어요."
-# 음성: 이 길이 이하의 못 알아들은 말은 질문처럼 보이지 않으면 LLM 대신 되묻는다(주문 명령 길이 상한과 같게).
+# (예전 규칙, 2026-12-14 두 번째 실게임 시험 뒤 쓰지 않음) 이 길이 이하의 못 알아들은 말은 질문처럼 보이지 않으면
+# LLM 대신 되묻는다. 지금은 명령이 아닌 말은 짧아도 LLM 으로 보낸다(``_voice_not_command``). 다시 켤 때를 위해 남긴다.
 VOICE_SHORT_LEN = SPELL_MAX_LEN
 # [Hypothesis] 받아쓴 짧은 말이 질문인지: 물음표(whisper 는 올림 억양에 '?' 를 붙이는 편) · 의문사·요청 말 · 의문형 어미.
 # 애매하면 질문으로 본다(예전 동작 = LLM 쪽으로 기운다). 실게임 받아쓰기로 보정 전.
@@ -315,6 +319,7 @@ class Commands:
         self._spoke = 0                      # 이번 줄에서 ack 로 말한 횟수
         self._sent_llm = False               # 이번 줄을 LLM 에 넘겼다(그 답이 대답)
         self._failed = False                 # 이번 줄 처리 중 명령 예외가 났다
+        self._corrected = False              # 이번 명령은 받아쓰기를 고친 것(받기는 알아들은 챔피언 이름으로)
 
     # ── 입구 ──
     def handle(self, text: str) -> list:
@@ -349,6 +354,7 @@ class Commands:
         raw = (text or "").strip()
         if not raw:
             return []
+        self._corrected = False
         names = _champion_names(self.hub)
         out = self._answer_pending(raw, names)
         if out is not None:
@@ -382,8 +388,12 @@ class Commands:
                 if out is not None:
                     return out
             cmd = Command("ask", raw)                # LLM 에는 사용자가 한 말 그대로
-        if it.guesses and self._changes_state(cmd, names):
-            return self._ask_confirm(cmd, it)
+        if it.guesses and cmd.kind != "ask":
+            # 2026-12-14 사용자 결정: 높은 확신 보정은 조용히 적용, 중간 확신은 상태를 바꾸기 전에 고친 뜻으로 되묻는다
+            from coach.io.voice_text import FUZZY_HIGH
+            if it.confidence < FUZZY_HIGH and self._changes_state(cmd, names):
+                return self._ask_confirm(cmd, it)
+            self._corrected = True
         return self._run(cmd, it.heard)
 
     def _run(self, cmd: Command, heard: str) -> list:
@@ -432,12 +442,22 @@ class Commands:
         return sc is not None and sc.action in ("used", "ready")
 
     def _ask_confirm(self, cmd: Command, it) -> list:
-        """비슷한 이름으로 고친 명령은 확인부터: "케이틀린 노플이요?" → 10초 안 "응" 이면 실행."""
+        """중간 확신으로 고친 명령은 고친 뜻으로 확인부터: "가오스 설진 없어" → "카서스 탈진이요?" → 10초 안 "응" 이면 실행.
+
+        되묻는 말 = 들은 말에서 고친 말을 바꿔 넣고, 끝의 '사용' 동작 말("없어", "빠짐" …)은 뺀다(기본 동작이라 군더더기).
+        """
         from coach.io.voice_text import josa_yo
+        from coach.live.spells import ACTION_ALIASES
         heard = it.heard
         for form, name in it.guesses:
             heard = heard.replace(form, name, 1)
-        return self._set_pending("confirm", f"{heard}{josa_yo(heard)}?", command=[cmd.kind, cmd.arg], heard=heard)
+        words = heard.split()
+        used = {_compact(w) for w in ACTION_ALIASES["used"]}
+        if len(words) > 2 and _compact(words[-1]) in used:
+            words = words[:-1]
+        ask_what = " ".join(words)
+        return self._set_pending("confirm", f"{ask_what}{josa_yo(ask_what)}?", command=[cmd.kind, cmd.arg],
+                                 heard=heard, corrected=True)
 
     def _ask_choice(self, it, names) -> Optional[list]:
         """한 말이 두 챔피언에 걸리면 "카사딘이요, 카이사요?" — 후보 이름으로 답하면 실행. 명령이 아니면 None."""
@@ -518,16 +538,16 @@ class Commands:
         return self._set_pending("choose", ask, choices=choices, teams=teams)
 
     def _voice_not_command(self, it, names, raw: str) -> Optional[list]:
-        """명령으로 못 읽은 짧은 말에 대답한다. LLM 으로 보낼 말(질문·긴 말)이면 None.
+        """명령으로 못 읽은 말에 대답한다. LLM 으로 보낼 말이면 None.
 
         · 주문 말투인데 대상이 이 판에 없다 → "케틀은 이 판에 없어요."(들은 말 그대로)
-        · ``VOICE_SHORT_LEN`` 자 이하 + 질문처럼 보이지 않음 → ``UNCLEAR_REPLY``.
+        · 그 밖에는 짧아도 LLM 으로 보낸다("안녕", "하이", "아니 대답 좀 해봐") — 2026-12-14 사용자 결정(두 번째 실게임
+          시험: 대화가 "잘 못 들었어요"로 막혔다). 군말·잡음·빈 소리는 그 전에 ``route`` 가 unclear(되묻기)로 걸러 낸다.
+          예전 규칙(``VOICE_SHORT_LEN`` 자 이하 + 질문처럼 안 보이면 되묻기)은 쓰지 않는다.
         """
         word = self._absent_target(it, names)
         if word:
             return self._reply(f"{word}{_josa_eun(word)} 이 판에 없어요.")
-        if len(raw) <= VOICE_SHORT_LEN and not _looks_like_question(raw):
-            return self._reply(UNCLEAR_REPLY)
         return None
 
     def _absent_target(self, it, names) -> Optional[str]:
@@ -577,6 +597,7 @@ class Commands:
         kind = p.get("kind")
         if kind == "confirm" and c in vw.yes:
             k, arg = p["command"]
+            self._corrected = bool(p.get("corrected"))
             return self._run(Command(k, arg), p.get("heard", ""))
         if kind == "choose":
             choices = p.get("choices") or {}
@@ -621,7 +642,9 @@ class Commands:
         if self.agent is None:
             self._speak(self.no_llm_reply)
             return ["LLM 코치가 꺼져 있습니다(--no-llm 또는 자격 증명 없음). /reco /timers /spells 는 사용 가능."]
-        ok, why = self.agent.ask(arg)
+        # 음성 질문은 에이전트의 음성 전용 빠른 길(자동 브리핑 뒤에 줄 서지 않고, 대화는 도구 없이 한 번에)
+        voice_ask = getattr(self.agent, "ask_voice", None) if self._voice else None
+        ok, why = (voice_ask or self.agent.ask)(arg)
         if not ok:
             self._speak(NO_LLM_CAP_REPLY if _is_cap_reason(why) else "지금은 질문을 보낼 수 없어요.")
         else:
@@ -655,10 +678,34 @@ class Commands:
         if self.say and ok:
             self.say(msg)
         if ok and action in ("used", "reused", "ready"):
-            self._ack_heard()
+            self._ack_spell(arg, res)
         else:
             self._speak(msg)                     # 조회 답 · 실패 안내는 그 문장을 말한다
         return [msg]
+
+    def _ack_spell(self, arg: str, res) -> None:
+        """주문 기록 받기 — 알아들은 뜻을 짧게(2026-12-14 사용자 결정).
+
+        · 사용자가 이름·줄임말로 지목했고 고친 게 없으면 들은 말 그대로("오케이, 케틀 노플").
+        · 포지션으로 지목했거나(누구인지 이름으로 확인시킨다) 받아쓰기를 고쳤으면 챔피언 이름 + 짧은 주문 말:
+          사용 → "오케이, 브랜드 노텔", 돌아옴 → "오케이, 이렐리아 플 있음". 우리 팀(나 제외)은 "우리 "를 붙인다.
+        arg : 실행한 정규화 명령 문장. res : 추적기 ``CommandResult``(player·spell·action).
+        """
+        from coach.live.spells import SPELL_KO, SPELL_SHORT_KO, parse_spell_command
+        sc = parse_spell_command(arg, _champion_names(self.hub))
+        if sc is not None and sc.champion and not self._corrected:
+            self._ack_heard()
+            return
+        s = getattr(self.hub, "state", None)
+        pid, spell = getattr(res, "player", None), getattr(res, "spell", None)
+        pl = s.find_player(pid) if (s is not None and pid and hasattr(s, "find_player")) else None
+        if pl is None or not spell:
+            self._ack_heard()
+            return
+        short = SPELL_SHORT_KO.get(spell) or SPELL_KO.get(spell, spell)
+        phrase = f"{short} 있음" if getattr(res, "action", "") == "ready" else f"노{short}"
+        who = f"우리 {pl.champion}" if (pl.is_ally and not pl.is_me) else pl.champion
+        self._speak(f"오케이, {who} {phrase}")
 
     def _do_undo(self, arg):
         r = self.hub.mark_spell("", "", undo=True)

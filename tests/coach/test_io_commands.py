@@ -150,7 +150,8 @@ def test_voice_spell_ack_and_undo():
     assert out[0].startswith("취소") and _flash_ready(hub, CAIT)
     assert acks[-1] == "오케이, 취소"
     c.handle("적 원딜 플")                      # 기존 말투도 같은 경로
-    assert not _flash_ready(hub, CAIT) and acks[-1] == "오케이, 적 원딜 플"
+    # 2026-12-14 사용자 결정: 포지션으로 지목하면 알아들은 뜻(챔피언 이름)으로 받는다(예전: "오케이, 적 원딜 플")
+    assert not _flash_ready(hub, CAIT) and acks[-1] == "오케이, 케이틀린 노플"
 
 
 def test_spell_query_answer_is_spoken():
@@ -247,26 +248,72 @@ def test_ambiguous_name_asks_back_then_choice():
     assert "pending_confirm" not in hub.flags
 
 
-def test_fuzzy_name_confirm_yes_and_expiry():
+def test_fuzzy_name_high_confidence_applies_silently():
+    """2026-12-14 사용자 결정: 높은 확신 보정은 조용히 적용(예전: 항상 "케이틀린 노플이요?" 로 확인).
+    받기는 알아들은 뜻(챔피언 이름)으로 — 들은 말("케이트린")을 되풀이하지 않는다."""
     hub = _named_hub()
+    acks = []
+    c = Commands(hub, ack=acks.append)
+    c.handle("케이트린 노플")
+    assert not _flash_ready(hub, CAIT) and acks == ["오케이, 케이틀린 노플"]
+    assert "pending_confirm" not in hub.flags
+
+
+# 두 번째 실게임 시험(2026-12-14, 세션 로그 coach-20261214-213352)의 판: 적 탑 이렐리아·정글 카서스·미드 브랜드.
+KARTHUS_NAMES = ["가렌", "리 신", "아리", "카이사", "노틸러스", "이렐리아", "카서스", "브랜드", "케이틀린", "쓰레쉬"]
+IRELIA, KARTHUS, BRAND = "P5#KR1", "P6#KR1", "P7#KR1"
+
+
+def _karthus_hub():
+    hub = _named_hub(names=KARTHUS_NAMES)
+    spells = {"카서스": ("SummonerFlash", "SummonerExhaust"), "브랜드": ("SummonerFlash", "SummonerTeleport")}
+    st = hub.state
+    hub.set_state(dataclasses.replace(st, players=tuple(
+        dataclasses.replace(p, summoner_spells=spells.get(p.champion, p.summoner_spells)) for p in st.players)))
+    return hub
+
+
+def test_real_mishearing_asks_back_with_corrected_meaning_then_expiry_and_no():
+    """"카서스 탈진 없어" → 받아쓰기 "가오스 설진 없어"(실게임) → 중간 확신 → "카서스 탈진이요?" 로 되묻는다."""
+    hub = _karthus_hub()
     acks = []
     now = [100.0]
     c = Commands(hub, ack=acks.append, clock=lambda: now[0])
-    c.handle("케이트린 노플")
-    assert acks[-1] == "케이틀린 노플이요?" and _flash_ready(hub, CAIT)
-    c.handle("응")
-    assert not _flash_ready(hub, CAIT) and acks[-1] == "오케이, 케이틀린 노플"
+    assert c.handle_voice("가오스 설진 없어.") == ["카서스 탈진이요?"]
+    assert acks == ["카서스 탈진이요?"] and _ready(hub, KARTHUS, "SummonerExhaust")
+    c.handle_voice("응")
+    assert not _ready(hub, KARTHUS, "SummonerExhaust") and acks[-1] == "오케이, 카서스 노탈진"
     # 10초가 지나면 "응" 은 확정이 아니다
-    hub2 = _named_hub()
+    hub2 = _karthus_hub()
     c2 = Commands(hub2, ack=acks.append, clock=lambda: now[0])
-    c2.handle("케이트린 노플")
+    c2.handle_voice("가오스 설진 없어.")
     now[0] += 11.0
-    out = c2.handle("응")
-    assert _flash_ready(hub2, CAIT) and "다시" in out[0]
+    out = c2.handle_voice("응")
+    assert _ready(hub2, KARTHUS, "SummonerExhaust") and "다시" in out[0]
     # "아니" 는 취소
-    c2.handle("케이트린 노플")
-    c2.handle("아니")
-    assert _flash_ready(hub2, CAIT) and "pending_confirm" not in hub2.flags
+    c2.handle_voice("가오스 설진 없어.")
+    c2.handle_voice("아니")
+    assert _ready(hub2, KARTHUS, "SummonerExhaust") and "pending_confirm" not in hub2.flags
+
+
+def test_ack_says_understood_meaning():
+    """받기(스펙 §6.5 + 2026-12-14 사용자 결정): 사용자가 이름·줄임말로 지목했으면 그 말 그대로, 포지션으로 지목했거나
+    받아쓰기를 고쳤으면 알아들은 챔피언 이름으로("자꾸 미드 노텔" → "오케이, 브랜드 노텔")."""
+    hub = _karthus_hub()
+    acks = []
+    c = Commands(hub, ack=acks.append)
+    c.handle_voice("자꾸 미드 노텔.")                      # 실게임: '적 미드 노텔' 이 '자꾸 미드 노텔' 로
+    assert not _ready(hub, BRAND, "SummonerTeleport") and acks == ["오케이, 브랜드 노텔"]
+    c.handle_voice("이렐리아 노플.")
+    assert not _ready(hub, IRELIA) and acks[-1] == "오케이, 이렐리아 노플"
+    c.handle_voice("카서스 탈진 없어.")
+    assert acks[-1] == "오케이, 카서스 탈진 없어"
+    c.handle_voice("케이트린 노플")
+    assert acks[-1] == "오케이, 케이틀린 노플"
+    c.handle_voice("탑 플 있음")                             # 돌아옴 보고도 이름으로
+    assert _ready(hub, IRELIA) and acks[-1] == "오케이, 이렐리아 플 있음"
+    c.handle_voice("우리 미드 노플")                         # 우리 팀은 '우리' 를 붙인다
+    assert not _ready(hub, "P2#KR1") and acks[-1] == "오케이, 우리 아리 노플"
 
 
 def test_partial_utterance_asks_for_missing_part():
@@ -380,17 +427,41 @@ def test_voice_mirrored_champion_asks_which_team():
     assert acks[n:] == ["오케이, 우리 유나라 노플"] and not _ready(hub, ME)
 
 
-def test_voice_short_non_question_asks_again_instead_of_llm():
-    """짧고 질문이 아닌 못 알아들은 말 → "잘 못 들었어요…"(LLM 으로 보내지 않음). 질문은 예전처럼 LLM(답이 곧 대답)."""
+def test_voice_short_chat_goes_to_llm_but_filler_and_noise_ask_again():
+    """2026-12-14 사용자 결정(두 번째 실게임 시험): 명령이 아닌 짧은 말("안녕", "하이", "아니 대답 좀 해봐")은 LLM 으로
+    (예전: 질문처럼 안 보이면 "잘 못 들었어요"). 군말·잡음·빈 소리만 예전처럼 되묻는다."""
     hub = _named_hub()
     ag = FakeAgent()
     acks = []
     c = Commands(hub, agent=ag, ack=acks.append)
-    assert c.handle_voice("라인 밀어") == [UNCLEAR_REPLY]
-    assert acks == [UNCLEAR_REPLY] and ag.asked == []
-    assert c.handle_voice("라인전 어떻게 해?") == [] and c.handle_voice("지금 싸워도 돼") == []
-    assert ag.asked == ["라인전 어떻게 해?", "지금 싸워도 돼"] and acks == [UNCLEAR_REPLY]
+    chat = ["안녕.", "어 어, 하이.", "아니 대답 좀 해봐.", "여보세요?", "라인 밀어", "라인전 어떻게 해?"]
+    for text in chat:
+        assert c.handle_voice(text) == [], text
+    assert ag.asked == chat and acks == []                     # LLM 답이 곧 대답(따로 말하지 않는다)
+    for text in ("어어 음", "음", "시청해 주셔서 감사합니다.", "...", "네"):
+        c.handle_voice(text)
+        assert acks[-1] == UNCLEAR_REPLY, text
+    assert ag.asked == chat and len(acks) == 5
     assert c.handle("라인 밀어") == [] and ag.asked[-1] == "라인 밀어"       # 콘솔은 그대로 LLM
+
+
+def test_voice_question_uses_agent_voice_lane_console_does_not():
+    """음성 질문은 에이전트의 음성 전용 빠른 길(``ask_voice``)로, 콘솔 질문은 예전 ``ask`` 로."""
+    class VoiceAgent(FakeAgent):
+        def __init__(self):
+            super().__init__()
+            self.voiced = []
+
+        def ask_voice(self, text):
+            self.voiced.append(text)
+            return True, "ok"
+
+    hub = _named_hub()
+    ag = VoiceAgent()
+    c = Commands(hub, agent=ag, ack=lambda _: None)
+    c.handle_voice("여보세요?")
+    c.handle("라인전 어떻게 해?")
+    assert ag.voiced == ["여보세요?"] and ag.asked == ["라인전 어떻게 해?"]
 
 
 def test_voice_question_when_llm_off_or_over_cap():
@@ -412,14 +483,15 @@ def test_voice_every_utterance_gets_exactly_one_reply():
     acks = []
     c = Commands(hub, agent=ag, ack=acks.append)
     for text in ("케틀 노플", "케틀 플 언제?", "취소", "용 언제", "뭐 사?", "어어 음", "시청해 주셔서 감사합니다.",
-                 "라인 밀어", "벡스 노플", "케틀 통찰 있어", "조용히", "말해", "카사 노플", "카사딘", "케틀", "노플",
+                 "벡스 노플", "케틀 통찰 있어", "조용히", "말해", "카사 노플", "카사딘", "케틀", "노플",
                  "승인", "   "):
         n = len(acks)
         c.handle_voice(text)
         assert len(acks) == n + 1, (text, acks[n:])
     n = len(acks)
     c.handle_voice("라인전 어떻게 해?")              # LLM 답이 대답 — 따로 말하지 않는다
-    assert len(acks) == n and ag.asked == ["라인전 어떻게 해?"]
+    c.handle_voice("라인 밀어")                     # 짧은 말도 LLM(2026-12-14 사용자 결정)
+    assert len(acks) == n and ag.asked == ["라인전 어떻게 해?", "라인 밀어"]
 
     def boom(arg):
         raise RuntimeError("x")

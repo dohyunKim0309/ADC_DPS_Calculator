@@ -983,11 +983,14 @@ def test_voice_input_wiring_and_replies(tmp_path, monkeypatch):
     assert p.kw["input_check"] is True and p.kw["blocked_reason_fn"] == app._ptt_block_reason
     assert isinstance(p.kw["press_cue"], Cue)
     app.on_data(_snaps()[0])
-    p.on_text("라인 밀어")                               # 짧고 질문 아님 → 되묻기(LLM 꺼져 있어도 같은 대답)
+    p.on_text("어어 음")                                 # 군말뿐 → 되묻기
+    # 2026-12-14 사용자 결정: 명령이 아닌 짧은 말은 LLM 으로(예전: 되묻기) — 이 앱은 LLM 이 꺼져 있어 꺼짐 안내
+    p.on_text("라인 밀어")
     p.on_text("케틀 노플")                               # 이 판(영어 표시명)엔 '케이틀린'이 없다
     p.kw["on_feedback"](inp.MIC_SILENT_REPLY)
     acks = [a for a in app.speech.spoken if a.source == "ack"]
-    assert [a.text for a in acks] == [UNCLEAR_REPLY, "케틀은 이 판에 없어요.", inp.MIC_SILENT_REPLY]
+    from coach.io.commands import NO_LLM_REPLY
+    assert [a.text for a in acks] == [UNCLEAR_REPLY, NO_LLM_REPLY, "케틀은 이 판에 없어요.", inp.MIC_SILENT_REPLY]
     assert all(a.priority == 0 for a in acks)
     assert "케틀은 이 판에 없어요." in lines                # 콘솔(세션 로그)에도
     app.shutdown()

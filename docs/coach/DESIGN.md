@@ -405,9 +405,28 @@ vision(`enemy_jungle_last_seen_zone`, `enemy_jungle_seen_ago`, `enemies_near_bot
   (선언된 동작 변경: "지금 뭐 사?"가 LLM 대신 즉답.)
 - 음성 대답 보장(첫 실게임 시험 2026-12-14, 옆 버튼 말에 아무 반응이 없었다): 받아쓴 말은 `Commands.handle_voice` —
   콘솔(`handle`)과 같은 경로 + 음성 전용 규칙(이 판에 없는 대상 "케틀은 이 판에 없어요", 양 팀 같은 챔피언 팀 되묻기
-  `pending_confirm` choose + `teams`, 짧고 질문이 아닌 말은 `UNCLEAR_REPLY`[질문 판정 Hypothesis]) + 끝에 말한 대답이 없고 LLM 에도
+  `pending_confirm` choose + `teams`; 짧은 비명령 말 되묻기는 두 번째 시험 뒤 폐지 — 아래) + 끝에 말한 대답이 없고 LLM 에도
   안 넘겼으면 한 번 말한다(정확히 한 번). 명령까지 못 간 누름은 `PushToTalk(on_feedback=_ack)`: 빈 받아쓰기(무음 =
   최대 음량 < `SILENT_PEAK` [Hypothesis] → 마이크 안내, 아니면 되묻기)·0.3초 미만·녹음 시작/STT 실패. 콘솔은 예전 그대로.
+- 두 번째 실게임 시험 뒤(2026-12-14, 사용자 결정, 세션 로그 coach-20261214-213352):
+  · TTS 목소리 자동 선택(`speech.pick_say_voice`): `voice.tts_voice` 가 null 이면 설치된 ko_* 중 Premium > Enhanced(향상됨) > Yuna
+    > 그 밖(같은 등급은 이름순), 장난감 목소리(Eddy·Flo·Grandma·Grandpa·Reed·Rocko·Sandy·Shelley) 제외. 명시 이름이 이긴다
+    (`say -v` 인자 하나로, 공백·괄호 그대로). 압축 목소리뿐이면 자기 점검 '출력' 줄에 내려받기 안내.
+  · 받아쓰기 보정(`voice_text.jamo_similarity` = 자모 가중 편집 거리, 비슷한 소리 반값): 명령의 빈 자리(대상·주문)만
+    그 판 어휘(챔피언·그 판 줄임말·포지션·주문·"노+주문", 팀 말은 높은 확신만)로 채우고 바꾼 문장이 명령으로 읽힐 때만 받는다
+    (`_fill_slots`). `Interpretation.confidence` ≥ `FUZZY_HIGH`(0.85) 면 조용히 적용, 그 아래(≥ `FUZZY_MEDIUM` 0.6)면
+    상태를 바꾸기 전에 고친 뜻으로 되묻는다("카서스 탈진이요?"). 대상·주문을 둘 다 추정했으면 중간 확신으로 낮춘다. [Hypothesis] 문턱값.
+  · 받기: 이름·줄임말로 지목 + 보정 없음 → 들은 말 그대로, 포지션·보정 → "<챔피언> 노<짧은 주문>"/"<챔피언> <주문> 있음"
+    (우리 팀은 "우리 "). `Commands._ack_spell`.
+  · 명령이 아닌 짧은 말은 LLM 으로(예전 `VOICE_SHORT_LEN` 되묻기 규칙은 쓰지 않음). 군말·잡음·빈 소리만 `unclear`.
+  · 음성 질문 빠른 길: `Commands` 가 `agent.ask_voice` → `Trigger("voice")`(사용자 질문, 자동 브리핑 예산 밖) → 별도 워커
+    `coach-agent-voice`·큐. `voice_needs_tools`(규칙·킬각 단어 [Hypothesis])가 아니면 호출 1번(tool_choice none, 도구·시스템은
+    그대로 보내 캐시 접두부 유지), Haiku 면 `thinking: disabled`, 요청 타임아웃 `voice_timeout`(8초)·재시도 없음, 턴 마감
+    `voice_deadline`(15초, SSE 핑만 오는 스트림 대비). 답 Alert priority 1(콘솔 답 2, 자동 3). 교전 억제는 그대로.
+  · 진단: `CoachAgent(timing_log=…)` → `[agent] 응답 시간(음성|질문|자동 …): 대기 · 첫 문장 · 끝 · 호출 · 도구`,
+    `SpeechQueue(log=…)` → `[speech] 코치 답변이 n초 기다린 뒤 말함(교전 억제 · 앞 발화 · 그 밖)`, TTL 로 버린 답, 15초 넘게 걸린 발화.
+  · `stt_bench --record`(내 목소리 20문장 → `~/.lolcoach/voice_clips/` WAV + labels.jsonl) / `--clips DIR`(medium vs
+    large-v3-turbo, mps, 문장당 지연·명령 정확도[보정 뒤, 되묻고 맞힌 수 따로]).
 - 단계 로그(한 번 시험으로 끊긴 곳을 짚게): 탭 `[voice] 버튼 눌림`(무시면 `— 무시: 게임 아님/롤이 맨 앞 아님(맨 앞: …)`),
   `[voice] 녹음 n.n초, 최대 음량 x`, `[voice] 받아쓰기 '…' (n.n초, 장치)`(빈 것도), `[voice] STT 실패`, 시작 때
   `[voice] 마우스 탭 생성됨/실패` + `ptt_mouse.input_monitoring_access()`(IOKit `IOHIDCheckAccess(ListenEvent)`, 허용이 아니면

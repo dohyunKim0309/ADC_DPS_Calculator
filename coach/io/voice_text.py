@@ -8,8 +8,10 @@
   - 챔피언 줄임말(케틀·블츠·미포)·유일한 앞부분(다리 → 다리우스)·붙여 쓴 이름(리신 → 리 신) → 그 판의 챔피언 이름
   - 조사(케틀이 → 케이틀린), 군말(어, 음, 그), 끝 마침표 정리. "?" 는 조회 표시라 남긴다.
 · ``interpret_utterance`` 는 같은 일을 하면서 **확신이 없는 부분**을 함께 돌려준다:
-  ``guesses``(받아쓰기 오타를 비슷한 이름으로 고친 것 — 상태를 바꾸기 전에 확인)와
-  ``ambiguous``(한 말이 그 판의 두 챔피언에 걸림 — 되묻기). 되묻기 자체는 ``coach.io.commands`` 가 한다.
+  ``guesses``(받아쓰기 오타를 그 판 어휘로 고친 것)와 ``confidence``(자모 유사도 ``jamo_similarity`` — 높으면 조용히
+  적용, 중간이면 고친 뜻으로 되묻기), ``ambiguous``(한 말이 그 판의 두 챔피언에 걸림 — 되묻기).
+  명령의 빈 자리(대상·주문)는 ``_fill_slots`` 가 그 판 챔피언·줄임말·포지션·주문·"노+주문" 말로 채운다(실게임 "가오스 설진
+  없어" → 카서스 탈진). 되묻기 자체는 ``coach.io.commands`` 가 한다.
 · ``ack_text(heard)`` → "오케이, " + 들은 말(사용자 말투 그대로 받기).
 · ``hint_prompt(champion_names)`` → whisper ``initial_prompt``(그 판 챔피언 이름·줄임말 + 명령 어휘).
 
@@ -17,7 +19,6 @@ import 시 부작용 없음(YAML 은 처음 쓸 때 읽고 캐시).
 """
 from __future__ import annotations
 
-import difflib
 import re
 import threading
 from dataclasses import dataclass
@@ -26,10 +27,14 @@ from typing import Iterable, Optional
 
 ALIASES_PATH = Path(__file__).resolve().parents[1] / "config" / "aliases.yaml"
 
-# 받아쓰기 오타를 이름으로 고칠 최소 유사도(자모 단위 SequenceMatcher). [Hypothesis] 0.8 — "케이트린"(0.95)·
-# "다리어스"(0.88)는 잡고 "라인"↔"라이즈"(0.73) 같은 일반어는 거른다. 고친 것은 항상 확인을 거친다.
-FUZZY_MIN = 0.8
-# 1·2위 유사도 차가 이보다 작으면 하나로 고르지 않고 되묻는다.
+# 받아쓰기 보정 확신 단계(``jamo_similarity`` = 자모 가중 편집 거리를 0~1 로 정규화한 값). 2026-12-14 사용자 결정:
+# 높은 확신은 조용히 고치고, 중간 확신은 고친 뜻으로 되묻고("카서스 탈진이요?"), 낮으면 예전 흐름.
+# [Hypothesis] 0.85 / 0.6 — "케이트린"→케이틀린(0.90)·"노텐"→노텔(0.92)은 높음, 실게임의 "가오스"→카서스(0.67)·
+# "설진"→탈진(0.75)은 중간, "라인"↔"라이즈"(0.67) 같은 일반어는 명령 자리가 비어 있을 때만 후보가 된다(``_fill_slots``).
+FUZZY_HIGH = 0.85
+FUZZY_MEDIUM = 0.6
+FUZZY_MIN = FUZZY_HIGH          # 예전 이름(이름 유사도로 바로 고치는 문턱) — 지금은 높은 확신과 같다
+# 1·2위 유사도 차가 이보다 작으면 하나로 고르지 않고 되묻는다(이름) 또는 고치지 않는다(빈 자리 채우기).
 FUZZY_MARGIN = 0.08
 
 _DROP_TRAIL = ".,!~…。"               # 토큰 끝에서 지우는 문장부호("?" 는 조회 표시라 남긴다)
@@ -133,9 +138,56 @@ def _jamo(text: str) -> str:
     return "".join(out)
 
 
-def _similarity(a: str, b: str) -> float:
-    """자모 단위 유사도(0~1)."""
-    return difflib.SequenceMatcher(None, _jamo(a), _jamo(b)).ratio()
+# 받아쓰기에서 서로 잘 바뀌는 자모(교체 비용 반값). [Hypothesis] 예사·거센·된소리 짝(ㄱ/ㅋ/ㄲ …), ㄴ/ㄹ,
+# 가까운 모음(ㅐ/ㅔ, ㅓ/ㅗ, ㅗ/ㅜ, ㅜ/ㅡ, ㅏ/ㅓ …) — 실게임 "가오스"(카서스)·"설진"(탈진)·stt_bench "노테"(노텔)에서 고름.
+_SIMILAR_JAMO_GROUPS = ("ㄱㅋㄲ", "ㄷㅌㄸ", "ㅂㅍㅃ", "ㅈㅊㅉ", "ㅅㅆ", "ㄴㄹ",
+                        "ㅐㅔ", "ㅓㅗ", "ㅗㅜ", "ㅜㅡ", "ㅏㅓ", "ㅕㅛ", "ㅙㅚㅞ", "ㅢㅣ")
+_SIMILAR_JAMO = frozenset((a, b) for g in _SIMILAR_JAMO_GROUPS for a in g for b in g if a != b)
+SIMILAR_JAMO_COST = 0.5
+
+
+def jamo_similarity(a: str, b: str) -> float:
+    """자모 단위 유사도(0~1) = 1 − 가중 편집 거리 / 긴 쪽 자모 수.
+
+    한글 음절을 초·중·종성으로 풀고(``_jamo``) 넣기·빼기·바꾸기 비용 1, 비슷한 소리끼리 바꾸기는
+    ``SIMILAR_JAMO_COST``(0.5). 예: "케이트린"↔"케이틀린" 0.90, "가오스"↔"카서스" 0.67. 둘 중 하나가 비면 0.
+    """
+    ja, jb = _jamo(a or ""), _jamo(b or "")
+    if not ja or not jb:
+        return 0.0
+    prev = [float(j) for j in range(len(jb) + 1)]
+    for i, ca in enumerate(ja, 1):
+        cur = [float(i)] + [0.0] * len(jb)
+        for j, cb in enumerate(jb, 1):
+            sub = 0.0 if ca == cb else (SIMILAR_JAMO_COST if (ca, cb) in _SIMILAR_JAMO else 1.0)
+            cur[j] = min(prev[j] + 1.0, cur[j - 1] + 1.0, prev[j - 1] + sub)
+        prev = cur
+    return max(0.0, 1.0 - prev[-1] / max(len(ja), len(jb)))
+
+
+_similarity = jamo_similarity     # 예전 이름(이름 유사도)
+
+
+def known_champion_names() -> frozenset:
+    """모든 챔피언의 한국어 이름(띄어쓰기 뺀 형태) — 커밋된 정적 스냅샷에서(프로세스 안에서 캐시).
+
+    이 판에 없는 **진짜 챔피언 이름**("벡스")을 그 판의 비슷한 챔피언으로 고치지 않으려고 쓴다
+    ("벡스는 이 판에 없어요"가 맞는 대답). 스냅샷을 못 읽으면 빈 집합(그때는 별칭표만으로 거른다).
+    """
+    key = ("known_champions",)
+    with _cache_lock:
+        if key in _cache:
+            return _cache[key]
+    try:
+        from coach.data.static import load_snapshot_dict
+        snap = load_snapshot_dict(allow_fetch=False)
+        names = frozenset(str(c.get("name_ko", "")).replace(" ", "") for c in (snap.get("champions") or {}).values()
+                          if c.get("name_ko"))
+    except Exception:
+        names = frozenset()
+    with _cache_lock:
+        _cache[key] = names
+    return names
 
 
 # ───────────────────────── 해석 ─────────────────────────
@@ -145,13 +197,16 @@ class Interpretation:
 
     text : 정규화 문장(``route`` 입력). 되묻기 대상(ambiguous) 말은 고치지 않고 그대로 둔다.
     heard : 받아쓴 원문(끝 문장부호 제거) — 받기 문장용.
-    guesses : ((들은 말, 고친 챔피언 이름), ...) — 비슷한 이름으로 고친 것. 상태를 바꾸기 전에 확인한다.
+    guesses : ((들은 말, 고친 말), ...) — 비슷한 챔피언 이름·주문 말·포지션 말로 고친 것.
     ambiguous : ((들은 말, (후보 이름, ...)), ...) — 그 판의 둘 이상 챔피언에 걸린 말. 되묻는다.
+    confidence : 고친 것들의 가장 낮은 유사도(고친 게 없으면 1.0). ``FUZZY_HIGH`` 이상이면 조용히 적용하고,
+        그보다 낮으면 상태를 바꾸기 전에 고친 뜻으로 되묻는다(``coach.io.commands``).
     """
     text: str
     heard: str
     guesses: tuple = ()
     ambiguous: tuple = ()
+    confidence: float = 1.0
 
 
 def _vocab(al: dict) -> frozenset:
@@ -235,10 +290,10 @@ def _forms(core: str) -> list:
 
 
 def _match_champion(core: str, names: list, al: dict, vocab: frozenset):
-    """토큰 하나 → ("exact", 이름, 형태) | ("ambiguous", (후보,...), 형태) | ("guess", 이름, 형태) | None.
+    """토큰 하나 → ("exact", 이름, 형태) | ("ambiguous", (후보,...), 형태) | ("guess", 이름, 형태, 유사도) | None.
 
-    순서: 명령 어휘면 None → 정확히 같은 이름(붙여 쓴 이름 포함) → 별칭표 ∪ 유일한 앞부분 → 자모 유사도.
-    names 가 비어 있으면(게임 없음) 별칭표만 쓴다.
+    순서: 명령 어휘면 None → 정확히 같은 이름(붙여 쓴 이름 포함) → 별칭표 ∪ 유일한 앞부분 → 자모 유사도
+    (``FUZZY_MIN`` 이상, 이 판에 없는 진짜 챔피언 이름은 고치지 않음). names 가 비어 있으면(게임 없음) 별칭표만 쓴다.
     """
     forms = _forms(core)
     if any(f.lower() in vocab for f in forms):
@@ -261,8 +316,9 @@ def _match_champion(core: str, names: list, al: dict, vocab: frozenset):
             return "ambiguous", tuple(cands), f
     if not names:
         return None
+    known = known_champion_names()
     for f in forms:
-        if len(f) < 2:
+        if len(f) < 2 or f in known:
             continue
         scores: dict = {}
         for n in names:
@@ -275,7 +331,7 @@ def _match_champion(core: str, names: list, al: dict, vocab: frozenset):
             continue
         close = tuple(n for n, s in ranked if s >= FUZZY_MIN and s >= ranked[0][1] - FUZZY_MARGIN)
         if len(close) == 1:
-            return "guess", close[0], f
+            return "guess", close[0], f, ranked[0][1]
         return "ambiguous", close, f
     return None
 
@@ -323,6 +379,7 @@ def interpret_utterance(text: str, champion_names: Iterable = (), aliases: Optio
     tokens = s.split()
     out: list = []
     guesses: list = []
+    scores: list = []           # guesses 와 같은 순서의 유사도
     ambiguous: list = []
     i = 0
     while i < len(tokens):
@@ -355,12 +412,13 @@ def interpret_utterance(text: str, champion_names: Iterable = (), aliases: Optio
                 tokens[i:i + 1] = [glued2[0], glued2[1] + tail]
                 continue
         if m is not None:
-            kind, val, form = m
+            kind, val, form = m[:3]
             if kind == "exact":
                 out.append(val + tail)
             elif kind == "guess":
                 out.append(val + tail)
                 guesses.append((form, val))
+                scores.append(m[3])
             else:
                 out.append(core + tail)
                 ambiguous.append((form, val))
@@ -378,7 +436,126 @@ def interpret_utterance(text: str, champion_names: Iterable = (), aliases: Optio
     kept = [t for t in toks if _split_trailing(t)[0].lower() not in fillers]
     if kept and len(kept) < len(toks):
         norm = " ".join(kept)
-    return Interpretation(norm, heard, tuple(guesses), tuple(ambiguous))
+    if names and not ambiguous:
+        fixed = _fill_slots(norm, names, al, vocab)
+        if fixed is not None:
+            norm, more, more_scores = fixed
+            guesses += more
+            scores += more_scores
+    conf = min(scores) if scores else 1.0
+    if len(guesses) >= 2:       # 대상과 주문을 둘 다 추정했다 → 문장 전체가 추정이니 확인을 거친다
+        conf = min(conf, FUZZY_HIGH - 0.01)
+    return Interpretation(norm, heard, tuple(guesses), tuple(ambiguous), conf)
+
+
+# ───────────────────────── 빈 자리 채우기(받아쓰기 보정) ─────────────────────────
+def _hangul_len(s: str) -> int:
+    """한글 음절 수."""
+    return sum(1 for ch in s if 0 <= ord(ch) - 0xAC00 < 11172)
+
+
+def _recognized(core: str, names: list, al: dict, vocab: frozenset) -> bool:
+    """이미 아는 말인가(고치지 않을 말): 명령 어휘·군말, 이 판 챔피언 이름, 별칭표의 줄임말·이름, 진짜 챔피언 이름,
+    한글이 두 음절 미만인 말(너무 짧아 유사도가 뜻이 없다)."""
+    if _hangul_len(core) < 2:
+        return True
+    table = al.get("champions") or {}
+    known = known_champion_names()
+    game = {n.replace(" ", "") for n in names}
+    aliases = set(table) | {v.replace(" ", "") for v in table.values()}
+    fillers = {w.lower() for w in al.get("fillers", ())}
+    for f in _forms(core):
+        if f.lower() in vocab or f.lower() in fillers or f in game or f in aliases or f in known:
+            return True
+    return False
+
+
+def _slot_vocab(names: list, al: dict) -> dict:
+    """빈 자리별 보정 후보: {"target": [(비교 말, 정규화 말, 묶음 키)], "spell": [...], "team": [...]}.
+
+    target = 이 판 챔피언 이름(띄어쓰기 뺀 형태)·그 판 챔피언을 가리키는 줄임말·포지션 말. spell = 주문 말(한국어)과
+    "노+주문"(정규화 말은 "<주문> 사용"). team = 적/우리 말. 묶음 키가 같은 후보끼리는 1·2위 차(``FUZZY_MARGIN``)를 따지지 않는다.
+    """
+    from coach.live.spells import POSITION_ALIASES, SPELL_ALIASES, SPELL_KO, TEAM_ALIASES
+    target = [(n.replace(" ", ""), n, ("champ", n)) for n in names]
+    target += [(short, full, ("champ", full)) for short, full in (al.get("champions") or {}).items() if full in names]
+    target += [(w, w, ("pos", pos)) for pos, ws in POSITION_ALIASES.items() for w in ws if not w.isascii()]
+    spell = [(w.replace(" ", ""), w, ("spell", k)) for k, ws in SPELL_ALIASES.items() for w in ws if not w.isascii()]
+    spell += [("노" + w, f"{SPELL_KO.get(k, k)} 사용", ("spell", k)) for w, k in (al.get("no_spell") or {}).items()]
+    team = [(w, w, ("team", side)) for side in ("enemy", "ally") for w in TEAM_ALIASES[side] if not w.isascii()]
+    return {"target": target, "spell": spell, "team": team}
+
+
+def _best_slot_match(core: str, cands: list):
+    """토큰 하나를 후보 목록에 맞춘다 → (유사도, 비교 말, 정규화 말) 또는 None.
+
+    조사 뗀 형태까지 비교해 가장 높은 후보를 고르고, 다른 묶음 키의 2위와 ``FUZZY_MARGIN`` 이상 차이 날 때만 돌려준다.
+    """
+    best: dict = {}
+    for f in _forms(core):
+        for surface, norm_word, group in cands:
+            s = jamo_similarity(f, surface)
+            if s > best.get(group, (0.0,))[0]:
+                best[group] = (s, surface, norm_word)
+    if not best:
+        return None
+    ranked = sorted(best.values(), key=lambda x: x[0], reverse=True)
+    if len(ranked) > 1 and ranked[0][0] - ranked[1][0] < FUZZY_MARGIN:
+        return None
+    return ranked[0]
+
+
+def _fill_slots(norm: str, names: list, al: dict, vocab: frozenset):
+    """주문 명령의 **빈 자리**(대상·주문)를 그 판 어휘와 자모 유사도로 채운다(스펙 §6.5, 두 번째 실게임 시험 2026-12-14).
+
+    실게임: "카서스 탈진 없어" → "가오스 설진 없어" 로 받아써져 "잘 못 들었어요"가 됐다. 여기서는 모르는 말 하나가
+    빈 자리 후보와 ``FUZZY_MEDIUM`` 이상 비슷하면 그 말로 바꾸고, **바꾼 문장이 주문 명령으로 읽힐 때만** 받아들인다.
+    · 이미 있는 자리는 채우지 않는다("자꾸 미드 노텔" 의 '자꾸' 를 그 판 '자크' 로 바꾸면 미드가 아니라 자크가 된다).
+    · 명령이 이미 읽히면 팀 말만 본다: 팀을 말하지 않았고 모르는 말이 적/우리 말과 ``FUZZY_HIGH`` 이상 비슷할 때.
+    · 아는 말(``_recognized``)은 고치지 않는다 — 이 판에 없는 진짜 챔피언 이름은 "이 판에 없어요"로 간다.
+    Returns (새 정규화 문장, ((들은 말, 고친 말), ...), [유사도, ...]) 또는 None(고칠 것 없음).
+    """
+    from coach.live.spells import parse_spell_command
+    toks = norm.split()
+    if not toks or len(toks) > 5 or len(compact(norm)) > 20:
+        return None
+    cands = _slot_vocab(names, al)
+    sc = parse_spell_command(norm, names)
+    if sc is not None:
+        if sc.explicit_team:
+            return None
+        need = {"team": FUZZY_HIGH}
+    else:
+        need = {}
+        if parse_spell_command(norm + " 점멸", names) is None:
+            need["target"] = FUZZY_MEDIUM
+        if parse_spell_command("적 원딜 " + norm, names) is None:
+            need["spell"] = FUZZY_MEDIUM
+        if not need:
+            return None
+    out, fixes, scores = list(toks), [], []
+    for i, tok in enumerate(toks):
+        core, tail = _split_trailing(tok)
+        if not need or _recognized(core, names, al, vocab):
+            continue
+        pick = None
+        for slot, floor in need.items():
+            m = _best_slot_match(core, cands[slot])
+            if m is not None and m[0] >= floor and (pick is None or m[0] > pick[1][0]):
+                pick = (slot, m)
+        if pick is None:
+            continue
+        slot, (score, surface, norm_word) = pick
+        out[i] = norm_word + tail
+        fixes.append((core, surface))
+        scores.append(score)
+        del need[slot]
+    if not fixes:
+        return None
+    text = " ".join(out)
+    if parse_spell_command(text, names) is None:
+        return None
+    return text, fixes, scores
 
 
 def normalize_utterance(text: str, champion_names: Iterable = ()) -> str:

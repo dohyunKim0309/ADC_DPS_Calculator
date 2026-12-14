@@ -219,3 +219,142 @@ def test_objective_triggers_when_timer_starts_inside_window_and_death_bypasses_i
     agent.on_state(dataclasses.replace(st, game_time=930.0, players=players))   # 25초 뒤 사망
     agent.drain()
     assert [k for _, k in out] == ["objective", "death"]
+
+
+# ─────────── 음성 질문 빠른 길(두 번째 실게임 시험 2026-12-14: "여보세요?" 답이 약 14초 뒤) ───────────
+def test_voice_chat_is_one_call_without_tools_and_thinking_off_on_haiku():
+    """대화·상태로 답할 수 있는 음성 질문: 호출 1번(tool_choice none), Haiku 면 사고 끔, 도구·시스템 접두부는 그대로(캐시)."""
+    agent, client, out, _ = make([FakeResponse(text="네, 듣고 있어요.")], model="claude-haiku-5-5")
+    res = agent.run_turn(Trigger("voice", "여보세요?", 600.0))
+    assert res.error is None and res.iterations == 1 and out == [("네, 듣고 있어요.", "voice")]
+    c0 = client.calls[0]
+    assert c0["tool_choice"] == {"type": "none"} and c0["thinking"] == {"type": "disabled"}
+    assert c0["system"][0]["text"] == prompts.SYSTEM_PROMPT and all(t["strict"] for t in c0["tools"])
+    assert c0["output_config"] == {"effort": "low"}
+    assert agent.history[-1] == ("여보세요?", "네, 듣고 있어요.")
+    assert Trigger("voice", "x").auto is False                    # 사용자 질문(자동 브리핑 예산·간격 규칙 밖)
+
+
+def test_voice_question_that_needs_tools_keeps_tool_loop():
+    agent, client, out, _ = make([FakeResponse(tool_calls=[("estimate_kill", {"target": "적 원딜"})]),
+                                  FakeResponse(text="지금은 잡기 어려워요.")], model="claude-haiku-5-5")
+    res = agent.run_turn(Trigger("voice", "적 원딜 잡을 수 있어?", 600.0))
+    assert res.iterations == 2 and client.calls[0]["tool_choice"] == {"type": "auto"}
+    assert out[-1] == ("지금은 잡기 어려워요.", "voice")
+
+
+def test_voice_path_keeps_thinking_default_on_models_that_reject_disabled():
+    agent, client, _, _ = make([FakeResponse(text="네.")], model="claude-opus-5-5")
+    agent.run_turn(Trigger("voice", "안녕", 600.0))
+    assert "thinking" not in client.calls[0] and client.calls[0]["tool_choice"] == {"type": "none"}
+    agent2, client2, _, _ = make([FakeResponse(text="네.")], model="claude-haiku-5-5")
+    agent2.run_turn(Trigger("user", "라인전 어떻게 해?", 600.0))           # 콘솔 질문은 예전 그대로
+    assert "thinking" not in client2.calls[0] and client2.calls[0]["tool_choice"] == {"type": "auto"}
+
+
+def test_voice_turn_deadline_gives_error_line():
+    """음성 답이 마감(``voice_deadline`` 초) 안에 끝나지 않으면 끊고 실패 문장을 말한다(스트림이 핑만 보내며 늘어지는 경우)."""
+    agent, client, out, _ = make([FakeResponse(text="아주 늦은 답이에요. 계속.")], model="claude-haiku-5-5",
+                                 voice_deadline=0.0)
+    res = agent.run_turn(Trigger("voice", "여보세요?", 600.0))
+    assert res.error and "deadline" in res.error
+    assert out == [("지금은 코치 답변을 가져오지 못했어요.", "voice")]
+
+
+def test_voice_turn_logs_timing():
+    logs = []
+    agent, client, out, _ = make([FakeResponse(text="네, 듣고 있어요.")], model="claude-haiku-5-5")
+    agent.timing_log = logs.append                      # 앱은 세션 로그로 보낸다(없으면 남기지 않음 — 예전 동작)
+    agent.run_turn(Trigger("voice", "여보세요?", 600.0))
+    line = [m for m in logs if "응답 시간" in m]
+    assert line and "음성" in line[0] and "첫 문장" in line[0] and "호출 1회" in line[0]
+
+
+def test_voice_lane_does_not_wait_behind_auto_briefing():
+    """자동 브리핑(사망)이 API 응답을 기다리는 중에도 음성 질문은 자기 줄(별도 워커)에서 바로 답한다."""
+    import threading
+    gate, entered = threading.Event(), threading.Event()
+
+    class SlowBriefingClient(FakeClient):
+        def _stream(self, kw):
+            if "[부활 대기]" in str(kw["messages"][-1]["content"]):
+                entered.set()
+                gate.wait(5)
+            return super()._stream(kw)
+
+    hub = CoachHub(timers=FakeTimers())
+    hub.set_state(make_state(600.0))
+    out = []
+    client = SlowBriefingClient([FakeResponse(text="부활하면 바텀으로.")] * 2)
+    agent = CoachAgent(hub, lambda s, trig: out.append((s, trig.kind)), client=client,
+                       config={"model": "claude-haiku-5-5"}, log=lambda m: None)
+    agent.start()
+    try:
+        assert agent.submit(Trigger("death", "[부활 대기] 할 일", 600.0))[0]
+        assert entered.wait(2)
+        assert agent.ask_voice("여보세요?")[0]
+        for _ in range(200):
+            if any(k == "voice" for _, k in out):
+                break
+            threading.Event().wait(0.01)
+        assert [k for _, k in out] == ["voice"] and agent.busy      # 브리핑은 아직 막혀 있다
+    finally:
+        gate.set()
+        for _ in range(200):
+            if len(out) == 2:
+                break
+            threading.Event().wait(0.01)
+        agent.stop()
+    assert [k for _, k in out] == ["voice", "death"]
+
+
+def test_empty_answer_to_user_question_says_error_line():
+    """사고가 max_tokens 를 다 써서 글자 없이 끝난 답(비용 장부 평균 출력 357토큰 / 상한 400 — 사고가 대부분)은
+    사용자 질문이면 조용히 사라지지 않고 실패 문장을 말한다(음성은 항상 대답). 자동 브리핑은 예전처럼 조용히."""
+    agent, client, out, _ = make([FakeResponse(text="", stop_reason="max_tokens")] * 2)
+    res = agent.run_turn(Trigger("voice", "여보세요?", 600.0))
+    assert res.error and "empty" in res.error and out == [("지금은 코치 답변을 가져오지 못했어요.", "voice")]
+    out.clear()
+    agent.run_turn(Trigger("death", "[부활 대기] x", 600.0))
+    assert out == []
+
+
+def test_voice_deadline_closes_a_stream_that_stops_sending_text():
+    """스트림이 글자 없이 늘어지면(SSE 핑만 오면 요청 타임아웃에 안 걸린다) 마감 시각에 감시 타이머가 스트림을 닫는다."""
+    import threading
+    import time as _t
+
+    class HangingStream:
+        def __init__(self):
+            self.closed = threading.Event()
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+        def __iter__(self):
+            yield type("E", (), {"type": "text", "text": "네"})()
+            if not self.closed.wait(5):
+                raise AssertionError("감시 타이머가 닫지 않음")
+            raise RuntimeError("stream closed")
+
+        def close(self):
+            self.closed.set()
+
+    class HangingClient(FakeClient):
+        def _stream(self, kw):
+            self.calls.append(kw)
+            return HangingStream()
+
+    hub = CoachHub(timers=FakeTimers())
+    hub.set_state(make_state(600.0))
+    out = []
+    agent = CoachAgent(hub, lambda s, trig: out.append((s, trig.kind)), client=HangingClient([]),
+                       config={"model": "claude-haiku-5-5", "voice_deadline": 0.3}, log=lambda m: None)
+    t0 = _t.monotonic()
+    res = agent.run_turn(Trigger("voice", "여보세요?", 600.0))
+    assert _t.monotonic() - t0 < 2.0
+    assert res.error and "deadline" in res.error
+    assert out == [("지금은 코치 답변을 가져오지 못했어요.", "voice")]
