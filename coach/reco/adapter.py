@@ -9,7 +9,7 @@ DESIGN §4: 챔피언별 `simulate_*_core_path` 는 레벨·타깃·룬이 하�
     → engine.run_simulation(champion, Target, skill_plan=챔피언별, respawn_to_full_kills=K)
 
 챔피언별 skill_plan·생성자 옵션은 저장소 시뮬(simulations/<champ>.py)의 값을 그대로 옮겼다
-(골든 테스트 `tests/coach/test_reco_adapter.py` 가 Yunara·KaiSa 를 1e-6 상대오차로 대조한다).
+(골든 테스트 `tests/coach/test_reco_adapter.py` 가 Yunara·KaiSa·Jhin 을 1e-6 상대오차로 대조한다).
 
 메모이즈 키 = (챔피언, 레벨, 스킬, 정렬된 아이템 멀티셋(+윤탈 치확), 정렬된 하위템, 룬,
 extras, 양자화 타깃(HP 100 / 저항 5 단위), K). 양자화를 켜면 **양자화된 타깃으로 시뮬**한다
@@ -125,6 +125,13 @@ CHAMPIONS: dict[str, ChampionModel] = {
                            yuntal_purchase_crit=0.0, sim_module="vayne"),
     "Azir": ChampionModel("Azir", ("q", "w", "e", "r"), "WQE", _AZIR_PLAN,
                           phys_share=0.1, sim_module="azir"),
+    # 진: simulations/jhin.py simulate_jhin_core_path — 생성자 Jhin(level, q_level, w_level),
+    # skill_plan 없음(Q·W 시전 자리는 챔피언이 정한다), 윤탈 구매 코어 0% → 이후 25%,
+    # 파편 공속 10% + AD 5.4. 기본 오더 QWE 는 [H-JHIN-SKILL] 표(Q 1·4·5·7·9, W 2·8·10·12·13)와
+    # 1~18레벨 모두 같다(테스트). E·R 미모델이라 피해는 전부 물리(phys_share 1.0).
+    "Jhin": ChampionModel("Jhin", ("q", "w"), "QWE", None, yuntal_purchase_crit=0.0,
+                          default_extras={"shard_as": 0.10, "shard_ad": 5.4},
+                          phys_share=1.0, sim_module="jhin"),
 }
 # 표시명/별칭 → DDragon 키.
 _CHAMP_ALIASES = {
@@ -133,6 +140,7 @@ _CHAMP_ALIASES = {
     "jinx": "Jinx", "징크스": "Jinx", "yunara": "Yunara", "유나라": "Yunara",
     "corki": "Corki", "코르키": "Corki", "ezreal": "Ezreal", "이즈리얼": "Ezreal",
     "vayne": "Vayne", "베인": "Vayne", "azir": "Azir", "아지르": "Azir",
+    "jhin": "Jhin", "진": "Jhin",
 }
 
 

@@ -1,11 +1,13 @@
 """coach.reco.adapter 테스트 — 저장소 시뮬과의 골든 동치, 메모, 미지원 챔피언.
 
 골든: 같은 레벨·스킬·룬·아이템·타깃이면 adapter.dps 가 simulate_yunara_core_path /
-simulate_kaisa_core_path / simulate_yunara_half_tier 와 상대오차 1e-6 안에서 같아야 한다.
+simulate_kaisa_core_path / simulate_yunara_half_tier / simulate_jhin_core_path 와 상대오차 1e-6 안에서
+같아야 한다.
 """
 import pytest
 
-from adc_sim.runes import CoupDeGrace, PressTheAttack
+from adc_sim.runes import CoupDeGrace, LethalTempo, PressTheAttack
+from adc_sim.simulations import jhin as J
 from adc_sim.simulations import kaisa as K
 from adc_sim.simulations import yunara as Y
 from coach.reco import adapter as A
@@ -90,6 +92,71 @@ def test_golden_kaisa_core(path, tier, keystone, sub):
     got = A.dps(spec, K.build_target_for_core(tier), quantize=False, memo=A.DpsMemo())
     assert _close(got, ref), (got, ref)
     assert A.item_cost(spec) == ref_gold
+
+
+def _jhin_spec(tier, keys, keystone="LethalTempo", package=J.DEFAULT_PACKAGE, yuntal_crit=None):
+    """저장소 simulate_jhin_core_path 와 같은 설정의 어댑터 스펙.
+
+    레벨 = CORE_LEVELS, 스킬 = skill_levels(레벨), 아이템 = 패키지 도란·신발 + 코어,
+    extras = 패키지 룬 공속(rune_as) + 핏빛길 피흡(rune_lifesteal). 파편은 챔피언 default_extras.
+    """
+    lvl = J.CORE_LEVELS[tier]
+    q, w = J.skill_levels(lvl)
+    items = (package["doran"], package["boots"]) + tuple(keys)
+    ex = {"rune_as_bonus": package.get("rune_as", 0.0),
+          "rune_lifesteal": package.get("bloodline_lifesteal", 0.0)}
+    return A.LiveSimSpec("Jhin", lvl, {"Q": q, "W": w}, keystone, items, (),
+                         yuntal_crit=yuntal_crit, extras=ex)
+
+
+@pytest.mark.parametrize("path,tier,keystone", [
+    (("hubris",), 1, "LethalTempo"),
+    (("hubris", "pd", "ie"), 3, "LethalTempo"),
+    (("yuntal25", "hubris"), 2, "LethalTempo"),          # 윤탈 1코어 구매 → 2코어 시점 25%
+    (("hubris", "pd", "ie", "collector", "ldr"), 5, "LethalTempo"),   # 컨트롤 경로
+    (("hubris", "yuntal25"), 2, "PressTheAttack"),       # PtA + 윤탈 구매 코어 0%
+])
+def test_golden_jhin_core(path, tier, keystone):
+    """진 완성 코어 — simulate_jhin_core_path(패키지 A, 파편, 룬 교체 포함)와 1e-6 일치, 골드 동일."""
+    rune_cls = {"LethalTempo": LethalTempo, "PressTheAttack": PressTheAttack}[keystone]
+    ref, ref_gold = J.simulate_jhin_core_path(list(path), tier, rune_cls=rune_cls)
+    # 저장소 윤탈 규약: 구매 코어(마지막) 0%, 이후 25%.
+    crit = None
+    if "yuntal25" in path[:tier]:
+        crit = 0.0 if path[tier - 1] == "yuntal25" else 0.25
+    spec = _jhin_spec(tier, path[:tier], keystone, yuntal_crit=crit)
+    got = A.dps(spec, J._target(J.CORE_TARGET_STATS[tier]), quantize=False, memo=A.DpsMemo())
+    assert _close(got, ref), (got, ref)
+    assert A.item_cost(spec) == ref_gold
+
+
+def test_jhin_model_and_aliases():
+    """진 어댑터 설정 — 윤탈 구매 코어 0%(저장소 규약), 파편 기본값, 물리 비중 1, 별칭."""
+    model = A.champion_model("Jhin")
+    assert model.skills == ("q", "w")
+    assert model.yuntal_key == "yuntal25"
+    assert model.yuntal_purchase_crit == 0.0
+    assert dict(model.default_extras) == {"shard_as": J.SHARD_AS, "shard_ad": J.SHARD_AD}
+    assert model.phys_share == 1.0
+    assert model.sim_module == "jhin"
+    assert A.resolve_champion("진") == "Jhin"
+    assert A.resolve_champion("jhin") == "Jhin"
+    assert A.resolve_champion("Jhin") == "Jhin"
+
+
+def test_jhin_default_skill_order_matches_repo():
+    """라이브 스킬 레벨이 없을 때의 기본 오더(QWE)가 저장소 skill_levels 표와 1~18레벨 모두 같다."""
+    for lvl in range(1, 19):
+        d = A.default_ability_levels("Jhin", lvl)
+        assert (max(1, d["Q"]), max(1, d["W"])) == J.skill_levels(lvl), lvl
+
+
+def test_jhin_recommender_uses_repo_pool():
+    """sim_module="jhin" → 추천기가 저장소 CANDIDATES_BY_SLOT(오만 포함)을 후보 풀로 쓴다."""
+    from coach.reco import recommender as R
+    pools = R.repo_pool_by_slot("진")
+    assert pools == {s: list(v) for s, v in J.CANDIDATES_BY_SLOT.items()}
+    assert "hubris" in pools[1]
 
 
 def test_memo_hits_and_order_independence():
