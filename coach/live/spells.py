@@ -50,6 +50,18 @@ def josa_iga(word: str) -> str:
     return w + "이(가)"
 
 
+def josa_eunneun(word: str) -> str:
+    """보조사를 붙인 말: 마지막 글자에 받침이 있으면 word + "은", 없으면 word + "는"("점멸은", "정화는").
+
+    마지막 글자가 한글 음절이 아니면(영문 키 등) word + "은(는)" 을 그대로 돌려준다. 받침 판정은 ``josa_iga`` 와 같다.
+    """
+    w = str(word or "")
+    code = ord(w[-1]) - 0xAC00 if w else -1
+    if 0 <= code < 11172:
+        return w + ("은" if code % 28 != 0 else "는")
+    return w + "은(는)"
+
+
 # 별칭(소문자) → 안정 키. 명령 파싱과 displayName 해석에 같이 쓴다.
 SPELL_ALIASES = {
     "SummonerFlash": ["점멸", "플래시", "플", "flash"],
@@ -762,7 +774,7 @@ class SummonerSpellTracker:
         st = self.status(pid, cmd.spell, now)
         ph, rem, _total = self.phase(pid, cmd.spell, now)
         if ph == "ready":
-            msg = f"{who} {sp_ko}은(는) 있는 것으로 봅니다." if st.tracked else f"{who} {sp_ko} 기록이 없습니다."
+            msg = f"{who} {josa_eunneun(sp_ko)} 있는 것으로 봅니다." if st.tracked else f"{who} {sp_ko} 기록이 없습니다."
         elif ph == "maybe":
             msg = f"{who} {sp_ko} 이미 돌아왔을 수 있음, 늦어도 {_mmss(rem)}"
         else:

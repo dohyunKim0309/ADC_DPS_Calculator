@@ -5,7 +5,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from coach.live.spells import (SummonerSpellTracker, cooldown_with_haste, josa_iga, normalize_spell,
+from coach.live.spells import (SummonerSpellTracker, cooldown_with_haste, josa_eunneun, josa_iga, normalize_spell,
                                parse_chat_spell_timer, parse_spell_command, spell_key_from_raw)
 from coach.live.state import parse_allgamedata
 
@@ -186,6 +186,25 @@ def test_spell_messages_use_subject_particle():
                                "gameData": {"gameTime": st.game_time + 301, "gameMode": "CLASSIC", "mapNumber": 11}})
     alerts = tr.on_state(later)
     assert len(alerts) == 1 and "점멸이 돌아왔을 수 있습니다." in alerts[0].text and "이(가)" not in alerts[0].text
+
+
+@pytest.mark.parametrize("word,expected", [
+    ("점멸", "점멸은"), ("정화", "정화는"), ("순간이동", "순간이동은"), ("강타", "강타는"),
+    ("Flash", "Flash은(는)"), ("", "은(는)"),
+])
+def test_josa_eunneun(word, expected):
+    """보조사: 받침이 있으면 "은", 없으면 "는". 한글이 아니면 "은(는)" 그대로."""
+    assert josa_eunneun(word) == expected
+
+
+def test_spell_query_ready_answer_uses_topic_particle():
+    """기록된 주문이 쿨이 다 돈 뒤 조회하면 "점멸은 있는 것으로 봅니다." — "은(는)" 이 없다."""
+    st = state("allgamedata_early_0330.json")
+    tr = SummonerSpellTracker()
+    assert tr.handle_command("적 원딜 플", st).ok
+    q = tr.handle_command("원딜 플 언제", st, now=st.game_time + 400)
+    assert q.ok and q.action == "query"
+    assert "점멸은 있는 것으로 봅니다." in q.message and "은(는)" not in q.message
 
 
 def test_chat_parser_formats():
