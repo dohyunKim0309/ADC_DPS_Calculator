@@ -15,6 +15,8 @@ adc_sim/
     vayne.py              Vayne combat model, candidate pools, and default 1–5 core search
     azir.py               Azir combat setup (sand-soldier AA, mid-quest boots/AP), candidate pools,
                           default 1–5 core receding-horizon search, legacy 4-core ranking
+    jhin.py               Jhin combat setup (4-shot magazine, passive bonus AS/crit → AD), candidate pools,
+                          default 1–5 core receding-horizon search with half cores (no legacy ranking)
     ranking_core.py       Preserved weighted exhaustive-ranking helper
 ```
 
@@ -93,3 +95,18 @@ results. This label records an implementation boundary, not a claim about the ga
 - Search: receding-horizon default per rule 8; `legacy-ranking` 4-core exhaustive kept as a mode.
 - User approval justification: the user requested the addition and confirmed the modeling
   decisions (soldier event model, W+Q+E+R, item scope, PtA·LT + control build) on 2026-08-27.
+
+### 2026-12-15 — Add Jhin champion module and document
+
+- Reason: the live coach had no engine support for Jhin, so item recommendations stayed off for a whole
+  Jhin game. The user decided to add Jhin to the engine (spec
+  `docs/superpowers/specs/2026-12-15-jhin-and-stats-fallback-design.md`, §0 and §2).
+- New files: `adc_sim/simulations/jhin.py` (Jhin 1–5 core receding-horizon search with half cores,
+  archetype targets, starting packages A–E, LT/PtA keystone axis; no legacy 4-core ranking mode) and
+  `docs/champions/jhin.md` (champion document: model, hypotheses, search settings, results). Tests:
+  `tests/test_jhin.py`, `tests/test_jhin_sim.py`.
+- Extended without changing existing behavior: `champion.py` (`Jhin` class appended; other classes
+  unchanged), `items_data.py` (new `hubris` key), `items_registry.py` (behavior name `"StatOnly"`
+  resolves to the base `Item` for stat-only items; no existing item path changed).
+- User approval justification: the user approved the spec, including the structure changes listed in
+  its §0, on 2026-12-15.

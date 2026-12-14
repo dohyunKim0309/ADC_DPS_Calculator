@@ -44,6 +44,7 @@ DPS 와 골드 효율로 비교·랭킹하는 도구다.
 | 베인 | `docs/champions/vayne.md` | 은화살 고정 피해, 8시나리오 탐색 |
 | 아지르 | `docs/champions/azir.md` | 미드 AP, 병사 평타 대체 |
 | 트리스타나 | `docs/champions/tristana.md` | E 스택 폭발, 기존 템플릿 리포트 |
+| 진 | `docs/champions/jhin.md` | 4발 탄창·재장전, 공속·치명타가 AD 로. 재장전 경계로 DPS 가 계단식 |
 
 ## 실행
 
@@ -54,7 +55,7 @@ DPS 와 골드 효율로 비교·랭킹하는 도구다.
 
 | 명령 | 무엇 |
 |---|---|
-| `python -m adc_sim.simulations.<champ>` | 기본은 1~5코어 탐색(표 출력). 옛 4코어 전수 랭킹은 `legacy-ranking` 인자(유나라·트리스타나는 없음). 인자는 챔피언 문서 |
+| `python -m adc_sim.simulations.<champ>` | 기본은 1~5코어 탐색(표 출력). 옛 4코어 전수 랭킹은 `legacy-ranking` 인자(유나라·트리스타나·진은 없음). 인자는 챔피언 문서 |
 | `python -m adc_sim.simulations.power_compare` | 챔피언 간 Top1 / Basic 비교 |
 | `python -m adc_sim.simulations.case_ranking` | 애쉬 케이스 기반 랭킹(표만 출력) |
 | `python -m tools.yunara_state_table` | 유나라 리포트 v2 데이터(약 2분). `--verify` 로 점수식 검사 |
@@ -75,7 +76,7 @@ DPS 와 골드 효율로 비교·랭킹하는 도구다.
 ```
 adc_sim/            시뮬 패키지 — 상세는 adc_sim/CLAUDE.md
   engine.py           이벤트 루프, 방어력·관통 경감
-  champion.py         Target, Champion 베이스(데미지 모델), 챔피언 10종
+  champion.py         Target, Champion 베이스(데미지 모델), 챔피언 11종
   item_base.py · core_items.py · component_items.py · utility_items.py   아이템 동작
   runes.py · growth.py · settings.py
   data/               items_data.py(숫자의 단일 출처) · items_registry.py · recipe_states.py · cdragon.py
@@ -84,7 +85,7 @@ tools/              리포트 데이터·빌드 도구(python -m tools.<모듈>)
 coach/              실시간 코치 — adc_sim 을 읽기 전용으로 쓴다. 상세는 coach/CLAUDE.md
 tests/              pytest. tests/coach 는 게임·네트워크 없이 돈다
 docs/
-  champions/          챔피언 문서 10개 + 틀(README.md)
+  champions/          챔피언 문서 11개 + 틀(README.md)
   reports/            탐색기 리포트 템플릿·계산부·README
   coach/              코치 설계·사용·인계 문서
   superpowers/        설계(specs)·계획(plans) 기록
@@ -107,7 +108,7 @@ results/ · reports/       생성물(git 제외)
 | 컨트롤 빌드 | 상대 지표의 기준 빌드. 챔피언마다 정해져 있고 후보 풀에 반드시 있어야 한다 |
 | rel_dpg_score | 컨트롤 대비 코어별 DPG 비율의 가중합 ×100. 옛 4코어 전수 랭킹의 주 지표(예외는 챔피언 문서) |
 | score · γ | 다음 구매부터의 마지널 DPG 를 γ 로 할인해 더한 값. 1~5코어 탐색의 지표(식은 두 계열) |
-| 하프 코어 | 다음 아이템의 하위템만 든 구간. 유나라·카이사·트리스타나 탐색이 채점한다 |
+| 하프 코어 | 다음 아이템의 하위템만 든 구간. 유나라·카이사·트리스타나·진 탐색이 채점한다 |
 | 타깃 아키타입 | 딜러·브루저·탱커 세 종류의 상대 스탯표 |
 
 ## 거버넌스

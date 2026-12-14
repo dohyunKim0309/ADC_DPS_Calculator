@@ -12,7 +12,7 @@ from pathlib import Path
 import pytest
 
 ROOT = Path(__file__).resolve().parent.parent
-CHAMPIONS = ["ashe", "jinx", "yunara", "kaisa", "corki", "ezreal", "cogmaw", "vayne", "azir", "tristana"]
+CHAMPIONS = ["ashe", "jinx", "yunara", "kaisa", "corki", "ezreal", "cogmaw", "vayne", "azir", "tristana", "jhin"]
 SECTIONS = ["## 한눈에", "## 모델", "## 가정과 가설", "## 탐색 설정", "## 결론", "## 함정", "## 이력"]
 HUB_MAX_LINES = 200          # Claude Code 권장: CLAUDE.md 파일당 200줄 이하
 

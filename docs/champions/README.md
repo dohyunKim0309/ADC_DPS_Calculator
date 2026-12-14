@@ -15,6 +15,7 @@
 | 베인 | `docs/champions/vayne.md` |
 | 아지르 | `docs/champions/azir.md` |
 | 트리스타나 | `docs/champions/tristana.md` |
+| 진 | `docs/champions/jhin.md` |
 
 ## 틀 — 이 순서의 절 일곱 개
 
