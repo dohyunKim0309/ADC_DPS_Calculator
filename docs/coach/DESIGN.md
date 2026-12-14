@@ -261,7 +261,8 @@ vision(`enemy_jungle_last_seen_zone`, `enemy_jungle_seen_ago`, `enemies_near_bot
 ## 6.1 자동 브리핑 트리거(구현)
 - 사망 전이 → 부활 대기 브리핑. **간격 제한(60초) 예외**(부활 대기가 가장 좋은 발화 시간).
 - 용/바론까지 남은 시간이 `objective_lead`(300초) 창에 **들어오는 순간** 1회(위에서 내려오며 지나는 경우와
-  처치 직후 리스폰 타이머가 창 안에서 시작하는 경우 모두).
+  처치 직후 리스폰 타이머가 창 안에서 시작하는 경우 모두). **기본 꺼짐**(`agent.briefings.objective: false`, 사용자 결정
+  2026-12-14 "직전에 알려주면 충분") — 규칙 알림("용 1분 전" 등)은 그대로.
 - API 에 상점/귀환 신호가 없어 상점 브리핑은 `/shop`·핫키·사망 시점뿐이다(자동 귀환 감지는 미해결 과제).
 - 대화 기록은 텍스트만 유지(사고·도구 블록 미재전송), 마지막 반복은 `tool_choice` 없이 텍스트 답을 강제.
 
@@ -340,9 +341,9 @@ vision(`enemy_jungle_last_seen_zone`, `enemy_jungle_seen_ago`, `enemies_near_bot
 
 | 스레드 | 하는 일 |
 |---|---|
-| **메인** = AppKit 런루프 | `OverlayHost.start()`. 0.5초 타이머 `_overlay_tick`: `should_show` → `set_visible`, 보이면 `push(overlay_state(…))`. 웹 메시지(`on_overlay_message`): 주문 클릭 → 허브 → 받기 문장 + 바로 push. 예외는 삼키고 `[overlay]` 로그 |
+| **메인** = AppKit 런루프 | `OverlayHost.start()`. 0.5초 타이머 `_overlay_tick`: `should_show` → `set_visible`, 보이면 `push(overlay_state(…))`. 웹 메시지(`on_overlay_message`): 주문 클릭 → 허브 → 바로 push(말 대답 없음 — 2026-12-14 사용자 결정, 받기는 음성만). 예외는 삼키고 `[overlay]` 로그 |
 | `coach-poll` | 기존 `run()`: 폴 → `hub.set_state` → 동기 구독자(timers·spells·rules) → 발화 큐. 리플레이 끝·`/quit` 이면 `host.close()`. 호스트가 닫히면(Ctrl+C·종료 Apple Event) `stop_event` → 최대 5초 join |
-| `coach-mouse-ptt` | 옆 버튼 듣기 전용 탭(전용 CFRunLoop). 누름 → 녹음 시작(sounddevice 콜백 스레드), 뗌 → 받아쓰기 스레드 → `Commands.handle`(RLock 으로 콘솔·음성·오버레이 직렬화). `enabled_fn = _should_show`(0.5초 캐시) |
+| `coach-mouse-ptt` | 옆 버튼 듣기 전용 탭(전용 CFRunLoop). 누름 → 녹음 시작(sounddevice 콜백 스레드), 뗌 → 받아쓰기 스레드 → `Commands.handle_voice`(RLock 으로 콘솔·음성·오버레이 직렬화). `enabled_fn = _should_show`(0.5초 캐시) |
 | `chat-ocr` | 1초마다(보일 때만) 캡처 → Vision → 새 줄 → `on_chat_line` |
 | `coach-speech` | 발화 큐(우선순위·TTL·교전 억제). 받기·채팅 소식은 priority 0 이라 교전 중에도 말한다 |
 | 그 밖 | `coach-console-input`, `coach-agent`(LLM), `coach-stt-warmup`(모델 미리 올리기), `coach-mic-probe`(시작 때 마이크 확인), 추천 워커(별도 프로세스) |
@@ -383,6 +384,17 @@ vision(`enemy_jungle_last_seen_zone`, `enemy_jungle_seen_ago`, `enemies_near_bot
   용·바론·대포·유충·전령·아타칸 — LLM 없이), `detail`(LLM), `quiet`(`hub.flags["quiet_until"]` = 지금+60초) / `speak`(삭제),
   `undo`, 승인/거절(받은 뒤 적용), `unclear`(되묻기). 40자 넘는 말은 바로 LLM. 받기 = Alert(priority 0, source `ack`, ttl 5).
   (선언된 동작 변경: "지금 뭐 사?"가 LLM 대신 즉답.)
+- 음성 대답 보장(첫 실게임 시험 2026-12-14, 옆 버튼 말에 아무 반응이 없었다): 받아쓴 말은 `Commands.handle_voice` —
+  콘솔(`handle`)과 같은 경로 + 음성 전용 규칙(이 판에 없는 대상 "케틀은 이 판에 없어요", 양 팀 같은 챔피언 팀 되묻기
+  `pending_confirm` choose + `teams`, 짧고 질문이 아닌 말은 `UNCLEAR_REPLY`[질문 판정 Hypothesis]) + 끝에 말한 대답이 없고 LLM 에도
+  안 넘겼으면 한 번 말한다(정확히 한 번). 명령까지 못 간 누름은 `PushToTalk(on_feedback=_ack)`: 빈 받아쓰기(무음 =
+  최대 음량 < `SILENT_PEAK` [Hypothesis] → 마이크 안내, 아니면 되묻기)·0.3초 미만·녹음 시작/STT 실패. 콘솔은 예전 그대로.
+- 단계 로그(한 번 시험으로 끊긴 곳을 짚게): 탭 `[voice] 버튼 눌림`(무시면 `— 무시: 게임 아님/롤이 맨 앞 아님(맨 앞: …)`),
+  `[voice] 녹음 n.n초, 최대 음량 x`, `[voice] 받아쓰기 '…' (n.n초, 장치)`(빈 것도), `[voice] STT 실패`, 시작 때
+  `[voice] 마우스 탭 생성됨/실패` + `ptt_mouse.input_monitoring_access()`(IOKit `IOHIDCheckAccess(ListenEvent)`, 허용이 아니면
+  `IOHIDRequestAccess` 한 번 — 결과는 값과 함께 '입력' 줄에). 누름 소리 `PressCue`(NSSound "Tink", `voice.ptt_cue`).
+- 세션 로그(`app.SessionLog`, `--live` 만): `AppOptions.print_fn` 을 tee 해 `~/.lolcoach/logs/coach-YYYYMMDD-HHMMSS.log`
+  (권한 600, 최근 10개)에 시각 머리와 함께 남긴다. `sk-ant-…` 모양과 이름에 KEY·TOKEN·SECRET 등이 든 환경 변수 값은 `***`.
 
 ### 9.6 채팅 읽기 (`vision/chat_ocr.py`) [Experimental]
 

@@ -32,12 +32,14 @@
 from __future__ import annotations
 
 import os
+import re
 import signal
 import subprocess
 import sys
 import threading
 import time
 from dataclasses import dataclass, field
+from datetime import datetime
 from pathlib import Path
 from typing import Any, Callable, Optional
 
@@ -411,6 +413,20 @@ def _overlay_opacity(cfg) -> float:
     return min(1.0, max(0.1, v))
 
 
+def ptt_block_reason(mode: str, game_live: bool, frontmost: Optional[str]) -> str:
+    """마우스 PTT·오버레이가 꺼진 이유(스펙 §6.7 ``should_show`` 와 같은 조건, 로그용). 켜져 있으면 "".
+
+    mode: "replay" 면 항상 켜짐. game_live: Live Client 가 게임 진행 중으로 응답하는가. frontmost: 맨 앞 앱 이름.
+    """
+    if mode == "replay":
+        return ""
+    if not game_live:
+        return "게임 아님(Live Client 응답 없음)"
+    if "league of legends" not in (frontmost or "").lower():
+        return f"롤이 맨 앞 아님(맨 앞: {frontmost or '알 수 없음'})"
+    return ""
+
+
 def _in_bundle(environ=None) -> bool:
     """지금 앱 묶음 안에서 도는가(``coach.overlay.bundle.in_bundle``). 모듈을 못 읽으면 False."""
     try:
@@ -562,9 +578,11 @@ class CoachApp:
         self._ledger_feature = Feature("비용 장부", False, "")
         F.append(self._ledger_feature)
 
-        from coach.io.commands import Commands
+        from coach.io.commands import NO_LLM_CAP_REPLY, Commands
         self.commands = Commands(self.hub, self.agent, self.speech, on_quit=self.stop,
                                  status_fn=self.status_lines, say=None, ack=self._ack)
+        if self._cap_noted:                      # 시작 때 이미 비용 상한 → 질문에 "꺼져 있어요" 대신 상한이라고 말한다
+            self.commands.no_llm_reply = NO_LLM_CAP_REPLY
         self._build_inputs()
         self._build_overlay_feature()
         self._build_chat()
@@ -729,6 +747,9 @@ class CoachApp:
         직접 적지 않았으면 small 로 낮춘다(스펙 §3: 다른 플랫폼은 예전 동작 = small).
         macOS 면 시작 때 마이크를 한 번 열었다 닫는다(``mic_check`` — 권한 대화상자를 게임 전에, 결과는 '입력' 줄에).
         다른 OS 는 예전처럼 첫 누름에 처음 연다(스펙 §3).
+        첫 실게임 시험(2026-12-14) 뒤: 받아쓴 말은 ``_on_voice``(항상 말로 대답), 명령까지 못 간 누름은
+        ``on_feedback=_ack``, 녹음 시작 때 누름 소리(``voice.ptt_cue``), macOS 마우스 PTT 는 시작 때 입력 모니터링
+        확인·요청(``input_check`` — 결과는 '입력' 줄에), 무시한 누름의 이유(``_ptt_block_reason``)를 로그에.
         """
         from coach.io.input import PushToTalk
         from coach.io.ptt_mouse import mouse_button_from_spec
@@ -739,16 +760,18 @@ class CoachApp:
                 device = "auto"                 # mps 는 Apple GPU 전용 — 다른 OS 에서 매번 CPU 대체 알림이 나지 않게
             if model == "medium" and not _cfg_user_set(self.cfg, "voice.stt_model"):
                 model = "small"                 # 내장 기본 medium 은 맥(mps) 측정값 — CPU 에서는 small(0.85초)
-        common = dict(on_text=self._on_line, on_press_no_stt=(lambda: self._on_line("/shop")),
+        common = dict(on_text=self._on_voice, on_press_no_stt=(lambda: self._on_line("/shop")),
                       approve_hotkey=approve_key, on_approve=lambda: self._on_line("/approve"),
                       use_stt=self._stt_wanted(), log=self.print, hint_fn=self._stt_hint,
                       model_size=model, stt_device=device, on_device_fallback=self._on_stt_fallback,
-                      mic_check=(sys.platform == "darwin"))
+                      mic_check=(sys.platform == "darwin"), on_feedback=self._ack, press_cue=self._press_cue(),
+                      input_check=(sys.platform == "darwin"))
         notes = []
         stt = None
         if mouse_button_from_spec(ptt) is not None:
             if sys.platform == "darwin":
-                p = PushToTalk(hotkey, ptt=ptt, enabled_fn=self._should_show, **common)
+                p = PushToTalk(hotkey, ptt=ptt, enabled_fn=self._should_show,
+                               blocked_reason_fn=self._ptt_block_reason, **common)
                 ok, why = p.start()
                 if ok:
                     self._ptt = p
@@ -767,6 +790,41 @@ class CoachApp:
             self._ptt = p
             return True, prefix + why
         return False, prefix + why
+
+    def _press_cue(self):
+        """설정 voice.ptt_cue(기본 켬)면 누름 소리(``coach.io.input.PressCue``, macOS 시스템 소리). 끄거나 못 쓰면 None.
+
+        macOS 에서 켜 두었는데 못 쓰면 이유를 한 줄 남긴다(다른 OS 는 원래 없는 기능이라 조용히).
+        """
+        if _tristate(_cfg_get(self.cfg, "voice.ptt_cue", True)) is False:
+            return None
+        try:
+            from coach.io.input import PressCue
+            cue = PressCue()
+            ok, why = cue.available()
+        except Exception as e:
+            ok, why = False, f"{type(e).__name__}: {e}"
+        if ok:
+            return cue
+        if sys.platform == "darwin":
+            self.print(f"[voice] 누름 소리 꺼짐: {why}")
+        return None
+
+    def _ptt_block_reason(self) -> str:
+        """옆 버튼 누름을 무시한 이유(``[voice] 버튼 눌림 — 무시: …`` 로그용, 탭 스레드에서 불린다).
+
+        ``_should_show`` 와 같은 판정을 지금 다시 해 이유를 문장으로 만든다. 지금은 켜져 있다고 나오면 누름 때 본 값이
+        0.5초 캐시였다는 뜻이라 그렇게 적는다. 실패는 "판정 실패(…)".
+        """
+        try:
+            if self.opts.mode == "replay":
+                why = ptt_block_reason("replay", True, None)
+            else:
+                from coach.overlay.host import frontmost_app_name
+                why = ptt_block_reason("live", self._game_live(), frontmost_app_name())
+        except Exception as e:
+            return f"판정 실패({type(e).__name__})"
+        return why or f"직전 판정({SHOW_CACHE_S:g}초 캐시)"
 
     def _stt_hint(self) -> str:
         """받아쓰기 힌트(whisper initial_prompt): 명령 어휘 + 그 판 챔피언 이름(``voice_text.hint_prompt``)."""
@@ -841,13 +899,19 @@ class CoachApp:
         return ok
 
     def _ack(self, text: str) -> None:
-        """받기·즉답·되묻기(``Commands(ack=…)``, 주문 클릭) → Alert(priority 0, source "ack", ttl 5).
-        교전 중에도 짧게 말한다(스펙 §6.5)."""
+        """받기·즉답·되묻기(``Commands(ack=…)``)·음성 누름 안내(``PushToTalk(on_feedback=…)``)
+        → Alert(priority 0, source "ack", ttl 5). 교전 중에도 짧게 말한다(스펙 §6.5)."""
         self._push_alert(text, priority=0, source="ack", ttl=ACK_TTL)
 
     def _on_line(self, line: str) -> None:
-        """입력 한 줄(콘솔·STT) 처리."""
+        """입력 한 줄(콘솔, 그리고 STT 없는 핫키의 "/shop"·승인 핫키) 처리 — 예전 그대로."""
         for out in self.commands.handle(line):
+            self.print(out)
+
+    def _on_voice(self, text: str) -> None:
+        """받아쓴 말 한 줄(푸시투토크 STT) 처리 — 콘솔과 같은 명령 경로 + 말 대답을 정확히 한 번
+        (``Commands.handle_voice``, 첫 실게임 시험 2026-12-14). 출력 줄은 콘솔(과 세션 로그)에."""
+        for out in self.commands.handle_voice(text):
             self.print(out)
 
     # ── 채팅 읽기(채팅 스레드) ──
@@ -915,7 +979,7 @@ class CoachApp:
     def on_overlay_message(self, msg: dict) -> None:
         """웹 → 파이썬 메시지(호스트가 메인 스레드에서 부른다). 예외는 삼키고 ``[overlay]`` 로그만.
 
-        - ``spell_click`` → ``hub.spell_click`` → 받기 문장("오케이, 케이틀린 노플") + 바로 상태 다시 넣기.
+        - ``spell_click`` → ``hub.spell_click`` → 바로 상태 다시 넣기(말 대답 없음 — 2026-12-14 사용자 결정).
         - ``perf`` → 보이는 동안 fps < 30 일 때만 로그(앱 묶음이 아니면 게임 모드 감속 안내).
         - ``minimize`` → 호스트가 창 높이·위치 파일 저장을 이미 했다(여기선 할 일 없음).
         """
@@ -929,12 +993,13 @@ class CoachApp:
             self.print(f"[overlay] 메시지 처리 오류({type(e).__name__}: {e})")
 
     def _on_spell_click(self, msg: dict) -> None:
-        """주문 칸 클릭(스펙 §6.3 클릭 규칙) — 기록·취소는 허브가, 받기는 발화 큐로."""
+        """주문 칸 클릭(스펙 §6.3 클릭 규칙) — 기록·취소는 허브가, 화면은 바로 다시 넣는다. 콘솔 로그 한 줄.
+
+        말로 받지 않는다(사용자 결정 2026-12-14: 클릭은 조용히, "오케이, …" 받기는 음성 입력에만).
+        """
         res = self.hub.spell_click(str(msg.get("player") or ""), str(msg.get("spell") or ""))
         label = str(res.get("label") or "") if isinstance(res, dict) else ""
         if label:
-            from coach.io.voice_text import ack_text
-            self._ack(ack_text(label))
             self.print(f"[overlay] 주문 클릭: {label}")
         else:
             self.print("[overlay] 주문 클릭 무시(대상·주문을 모르거나 게임 상태 없음)")
@@ -1587,6 +1652,114 @@ def _run_bundle(cmd: list, say: Callable[[str], None], *, popen: Callable = subp
                 pass
 
 
+# ─────────────────────────────── 세션 로그(첫 실게임 시험 2026-12-14) ───────────────────────────────
+SESSION_LOG_KEEP = 10                         # 남길 세션 로그 파일 수(가장 최근 것부터)
+_SECRET_RE = re.compile(r"sk-ant-[A-Za-z0-9_\-]+")          # Anthropic API 키 모양
+_SECRET_ENV_HINTS = ("KEY", "TOKEN", "SECRET", "PASSWORD", "AUTH", "CREDENTIAL")
+_SECRET_ENV_MIN = 8                           # 이보다 짧은 환경 변수 값은 가리지 않는다(흔한 낱말까지 지워지지 않게)
+
+
+def _env_secrets(environ=None) -> list:
+    """이름에 KEY·TOKEN·SECRET 등이 든 환경 변수 값(로그에서 가릴 것). 긴 것부터."""
+    env = os.environ if environ is None else environ
+    vals = {str(v) for k, v in env.items()
+            if v and len(str(v)) >= _SECRET_ENV_MIN and any(h in str(k).upper() for h in _SECRET_ENV_HINTS)}
+    return sorted(vals, key=len, reverse=True)
+
+
+class SessionLog:
+    """세션 로그: 앱이 찍는 모든 줄(자기 점검·``[나]``·``[voice]``·``[agent]``·``[overlay]``·``[chat]``·명령 결과·
+    말한 문장 ``[코치·…]``)을 ``~/.lolcoach/logs/coach-YYYYMMDD-HHMMSS.log`` 에도 남긴다(로컬 전용, 파일 권한 600).
+
+    목적: 첫 실게임 시험에서 콘솔을 볼 수 없어 음성 입력이 어디서 끊겼는지 몰랐다 — 다음 시험은 이 파일 하나로 단계를 짚는다.
+    ``tee(print_fn)`` 이 돌려주는 함수를 ``AppOptions.print_fn`` 으로 쓴다(화면 출력은 예전 그대로, 파일에만 시각 머리를 붙인다).
+    비밀은 남기지 않는다: Anthropic 키 모양(``sk-ant-…``)과 이름에 KEY·TOKEN·SECRET 등이 든 환경 변수 값은 ``***`` 로 가린다
+    (pi 키 파일 값은 환경 변수가 아니라 키 모양으로 가린다). 쓰기 실패는 삼킨다(코치는 계속). 스레드 안전.
+    """
+
+    def __init__(self, path: Path, fh, secrets=()):
+        self.path = Path(path)
+        self._fh = fh
+        self._secrets = list(secrets)
+        self._lock = threading.Lock()
+
+    @classmethod
+    def open(cls, directory=None, now: Optional[datetime] = None, keep: int = SESSION_LOG_KEEP,
+             environ=None) -> "SessionLog":
+        """새 로그 파일을 만들고(같은 초에 이미 있으면 ``_1``, ``_2`` …) 오래된 ``coach-*.log`` 를 ``keep`` 개만 남긴다.
+
+        directory : 기본 ``~/.lolcoach/logs``(부를 때의 HOME 기준). now : 파일 이름 시각(테스트 주입).
+        environ : 가릴 환경 변수를 읽을 곳(기본 ``os.environ``). 실패하면 OSError 를 던진다.
+        """
+        d = Path(directory) if directory is not None else Path.home() / ".lolcoach" / "logs"
+        d.mkdir(parents=True, exist_ok=True)
+        stamp = (now or datetime.now()).strftime("%Y%m%d-%H%M%S")
+        path, n = d / f"coach-{stamp}.log", 0
+        while True:
+            try:
+                fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+                break
+            except FileExistsError:
+                n += 1
+                path = d / f"coach-{stamp}_{n}.log"     # '_' 는 '.' 보다 뒤라 이름순 = 시간순이 유지된다
+        log = cls(path, os.fdopen(fd, "w", encoding="utf-8"), _env_secrets(environ))
+        for old in sorted(d.glob("coach-*.log"))[:-max(1, int(keep))]:
+            try:
+                old.unlink()
+            except OSError:
+                pass
+        return log
+
+    def redact(self, text: str) -> str:
+        """비밀로 보이는 값을 ``***`` 로."""
+        out = _SECRET_RE.sub("***", str(text))
+        for v in self._secrets:
+            out = out.replace(v, "***")
+        return out
+
+    def write(self, text: str) -> None:
+        """한 줄(여러 줄이면 첫 줄에) 시각 머리 ``[HH:MM:SS.mmm]`` 를 붙여 쓰고 바로 flush. 닫혔거나 실패면 조용히."""
+        stamp = datetime.now().strftime("%H:%M:%S.%f")[:-3]
+        line = f"[{stamp}] {self.redact(text)}\n"
+        with self._lock:
+            if self._fh is None:
+                return
+            try:
+                self._fh.write(line)
+                self._fh.flush()
+            except Exception:
+                pass
+
+    def tee(self, print_fn: Callable[[str], None]) -> Callable[[str], None]:
+        """``print_fn`` 과 이 로그에 함께 쓰는 출력 함수(로그 먼저 — 화면 쓰기가 실패해도 기록은 남게)."""
+        def f(s: str) -> None:
+            self.write(s)
+            print_fn(s)
+        return f
+
+    def close(self) -> None:
+        """파일을 닫는다(이후 write 는 무시). 여러 번 불러도 안전."""
+        with self._lock:
+            fh, self._fh = self._fh, None
+        if fh is not None:
+            try:
+                fh.close()
+            except Exception:
+                pass
+
+
+def _start_session_log(opts: AppOptions) -> Optional[SessionLog]:
+    """세션 로그를 열고 ``opts.print_fn`` 을 tee 로 바꾼다(``CoachApp`` 을 만들기 전에 불러야 한다). 실패하면 None + 한 줄."""
+    try:
+        log = SessionLog.open()
+    except Exception as e:
+        opts.print_fn(f"[app] 세션 로그를 만들지 못했습니다({type(e).__name__}: {e}) — 화면에만 찍습니다")
+        return None
+    opts.print_fn = log.tee(opts.print_fn)
+    opts.print_fn(f"[app] 세션 로그: {str(log.path).replace(str(Path.home()), '~', 1)}")
+    return log
+
+
 def _reset_usage(say: Callable[[str], None]) -> int:
     """LLM 비용 장부(``~/.lolcoach/usage.json``)를 0 으로. 코치를 끈 상태에서 쓴다(도는 코치는 재시작해야 LLM 이 다시 켜진다)."""
     from coach.agent.usage_ledger import UsageLedger
@@ -1632,20 +1805,27 @@ def main(argv: Optional[list] = None) -> int:
     rc = _relaunch_in_bundle(opts, list(sys.argv[1:] if argv is None else argv))
     if rc is not None:
         return rc
-    app = CoachApp(opts)
+    # 세션 로그는 실제로 앱을 돌리는 프로세스(앱 묶음 안 또는 묶음 없이 띄운 --live)에서만 연다 — 묶음을 띄우고 기다리는
+    # 터미널 쪽은 위에서 이미 돌아갔다. 리플레이는 만들지 않는다(개발·테스트 실행이 실게임 로그를 밀어내지 않게).
+    slog = _start_session_log(opts) if opts.mode == "live" else None
     try:
-        for line in app.build():
-            opts.print_fn(line)
-    except Exception as e:
-        opts.print_fn(f"시작 실패: {type(e).__name__}: {e}")
-        return 2
-    opts.print_fn("입력: 질문을 치거나 '적 원딜 플' 같은 명령, /help. 종료: /quit 또는 Ctrl+C")
-    try:
-        n = app.run_with_overlay() if app.overlay_enabled else app.run()
+        app = CoachApp(opts)
+        try:
+            for line in app.build():
+                opts.print_fn(line)
+        except Exception as e:
+            opts.print_fn(f"시작 실패: {type(e).__name__}: {e}")
+            return 2
+        opts.print_fn("입력: 질문을 치거나 '적 원딜 플' 같은 명령, /help. 종료: /quit 또는 Ctrl+C")
+        try:
+            n = app.run_with_overlay() if app.overlay_enabled else app.run()
+        finally:
+            app.shutdown()
+        opts.print_fn(f"종료(상태 {n}개 처리, 알림 {app.alerts_pushed}개).")
+        return 0
     finally:
-        app.shutdown()
-    opts.print_fn(f"종료(상태 {n}개 처리, 알림 {app.alerts_pushed}개).")
-    return 0
+        if slog is not None:
+            slog.close()
 
 
 if __name__ == "__main__":

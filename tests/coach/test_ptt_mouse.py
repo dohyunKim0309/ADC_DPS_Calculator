@@ -459,3 +459,231 @@ def test_push_to_talk_mic_check_opens_mic_at_start(quartz, monkeypatch):
                          log=lambda m: None, mic_check=True)
     assert ptt.start()[0] and sd.opened == []
     ptt.stop()
+
+
+# ─────────────── 단계 로그 + 말 대답(첫 실게임 시험 2026-12-14: 옆 버튼에 아무 반응이 없었다) ───────────────
+class ScriptedRecorder:
+    """stop() 이 돌려줄 녹음(seconds 초, 값 level)을 정한다. fail_start 면 start() 가 실패(마이크 열기 실패 흉내)."""
+
+    def __init__(self, sr=16000, seconds=1.0, level=0.0, fail_start=False):
+        self.sr, self.seconds, self.level, self.fail_start = sr, seconds, level, fail_start
+
+    def start(self):
+        if self.fail_start:
+            raise RuntimeError("Invalid device")
+
+    def stop(self):
+        return np.full(int(self.sr * self.seconds), self.level, dtype="float32")
+
+
+class ScriptSTT:
+    """받아쓰기 결과(문자열) 또는 예외를 정해 둔 STT."""
+
+    device_used = "mps"
+
+    def __init__(self, result=""):
+        self.result = result
+
+    def warmup(self):
+        pass
+
+    def transcribe(self, audio, initial_prompt=None):
+        if isinstance(self.result, Exception):
+            raise self.result
+        return self.result
+
+
+def test_mouse_ptt_logs_each_press_and_why_blocked(quartz):
+    """탭 콜백이 버튼 4 누름을 받을 때마다 한 줄: 켜져 있으면 '버튼 눌림', 꺼져 있으면 왜 무시했는지."""
+    from coach.io.ptt_mouse import MouseButtonPTT
+    q = quartz()
+    logs, calls = [], []
+    enabled = [False]
+    m = MouseButtonPTT(4, on_press=lambda: calls.append("press"), on_release=lambda: calls.append("release"),
+                       enabled_fn=lambda: enabled[0], blocked_reason_fn=lambda: "롤이 맨 앞 아님(맨 앞: Safari)",
+                       log=logs.append)
+    assert m.start()[0]
+    ev = FakeEvent(4)
+    q.callback(None, DOWN, ev, None)
+    q.callback(None, UP, ev, None)
+    assert calls == [] and logs == ["[voice] 버튼 눌림 — 무시: 롤이 맨 앞 아님(맨 앞: Safari)"]
+    enabled[0] = True
+    q.callback(None, DOWN, ev, None)
+    assert calls == ["press"] and logs[-1] == "[voice] 버튼 눌림"
+    q.callback(None, UP, ev, None)
+    q.callback(None, DOWN, FakeEvent(3), None)            # 다른 버튼은 로그도 없다
+    assert len(logs) == 2
+    m.stop()
+    # 이유 함수가 없거나 실패해도 죽지 않는다
+    m = MouseButtonPTT(4, on_press=lambda: None, enabled_fn=lambda: False, log=logs.append)
+    assert m.start()[0]
+    q.callback(None, DOWN, ev, None)
+    assert logs[-1] == "[voice] 버튼 눌림 — 무시: 꺼짐"
+    m.stop()
+    m = MouseButtonPTT(4, on_press=lambda: None, enabled_fn=lambda: False, blocked_reason_fn=lambda: 1 / 0,
+                       log=logs.append)
+    assert m.start()[0]
+    q.callback(None, DOWN, ev, None)
+    assert logs[-1].startswith("[voice] 버튼 눌림 — 무시: 판정 실패")
+    m.stop()
+
+
+def test_push_to_talk_stage_logs_and_spoken_feedback(quartz, monkeypatch):
+    """누름 → 녹음 길이·최대 음량 → 받아쓰기 결과(빈 것도)를 한 줄씩. 명령까지 못 가면 짧게 말한다(on_feedback)."""
+    from coach.io import input as inp
+    from coach.io.commands import UNCLEAR_REPLY
+    q = quartz()
+    monkeypatch.setattr(inp.STT, "available", staticmethod(lambda: (True, "fake")))
+    logs, said, texts, cues = [], [], [], []
+    done = threading.Event()
+
+    def feedback(t):
+        said.append(t)
+        done.set()
+
+    def on_text(t):
+        texts.append(t)
+        done.set()
+
+    stt = ScriptSTT("")
+    ptt = inp.PushToTalk("", on_text=on_text, ptt="mouse4", use_stt=True, stt=stt, enabled_fn=lambda: True,
+                         log=logs.append, on_feedback=feedback, press_cue=lambda: cues.append(1))
+    assert ptt.start()[0]
+    ev = FakeEvent(4)
+
+    def utter(rec, result=""):
+        done.clear()
+        stt.result = result
+        ptt._rec = rec
+        q.callback(None, DOWN, ev, None)
+        q.callback(None, UP, ev, None)
+        assert done.wait(2.0)
+
+    utter(ScriptedRecorder(seconds=1.0, level=0.0))                 # 무음(전부 0) + 빈 받아쓰기 → 마이크 안내
+    assert said == [inp.MIC_SILENT_REPLY] and texts == []
+    assert "[voice] 버튼 눌림" in logs
+    assert any(l.startswith("[voice] 녹음 1.0초, 최대 음량 0.000") for l in logs), logs
+    assert any(l.startswith("[voice] 받아쓰기 '' (") and "mps" in l for l in logs), logs
+    utter(ScriptedRecorder(seconds=1.0, level=0.2))                 # 소리는 있는데 빈 받아쓰기 → 다시 말해 달라
+    assert said[-1] == UNCLEAR_REPLY
+    n = len(said)
+    utter(ScriptedRecorder(seconds=1.0, level=0.2), "케틀 노플")    # 성공 → 명령으로(대답은 명령 쪽이 한다)
+    assert texts == ["케틀 노플"] and len(said) == n
+    assert any(l.startswith("[voice] 받아쓰기 '케틀 노플' (") for l in logs) and "[나] 케틀 노플" in logs
+    utter(ScriptedRecorder(seconds=1.0, level=0.2), RuntimeError("boom"))   # STT 예외 → 로그 + 짧은 안내
+    assert said[-1] == inp.STT_FAILED_REPLY and any("STT 실패" in l and "boom" in l for l in logs)
+    utter(ScriptedRecorder(seconds=0.1, level=0.2), "들리면 안 됨")  # 너무 짧게 누름 → 받아쓰지 않고 안내
+    assert said[-1] == inp.SHORT_PRESS_REPLY and "들리면 안 됨" not in texts
+    assert any(l.startswith("[voice] 녹음 0.1초") for l in logs)
+    utter(ScriptedRecorder(fail_start=True))                        # 녹음 시작 실패 → 로그 + 안내
+    assert said[-1] == inp.MIC_OPEN_FAILED_REPLY
+    assert any(l.startswith("[voice] 녹음 시작 실패: RuntimeError") for l in logs)
+    assert len(cues) == 5                                           # 녹음이 시작된 누름마다 누름 소리 한 번
+    ptt.stop()
+
+
+class FakeIOKit:
+    """IOHIDCheckAccess / IOHIDRequestAccess 흉내(실제 TCC 를 건드리지 않는다)."""
+
+    def __init__(self, access, grant=False):
+        self.access, self.grant = access, grant
+        self.checked, self.requests = [], 0
+
+    def IOHIDCheckAccess(self, request_type):
+        self.checked.append(request_type)
+        return self.access
+
+    def IOHIDRequestAccess(self, request_type):
+        self.requests += 1
+        return self.grant
+
+
+def test_input_monitoring_access(monkeypatch):
+    """입력 모니터링(IOHIDCheckAccess, ListenEvent=1): 허용·거부·미정을 문구로. request=True 면 없을 때 한 번 요청."""
+    from coach.io import ptt_mouse as pm
+    monkeypatch.setattr(sys, "platform", "darwin")
+    k = FakeIOKit(0)
+    st, text = pm.input_monitoring_access(request=True, iokit=k)
+    assert st == "granted" and "입력 모니터링 허용" in text and "IOHIDCheckAccess=0" in text
+    assert k.checked == [1] and k.requests == 0
+    k = FakeIOKit(1)
+    st, text = pm.input_monitoring_access(request=False, iokit=k)
+    assert st == "denied" and "IOHIDCheckAccess=1" in text and k.requests == 0
+    st, text = pm.input_monitoring_access(request=True, iokit=k)
+    assert st == "requested" and k.requests == 1 and "요청" in text and "입력 모니터링" in text
+    k = FakeIOKit(2, grant=True)
+    st, text = pm.input_monitoring_access(request=True, iokit=k)
+    assert st == "granted" and k.requests == 1 and "IOHIDCheckAccess=2" in text
+
+    def broken():
+        raise OSError("no IOKit")
+
+    monkeypatch.setattr(pm, "_load_iokit", broken)
+    st, text = pm.input_monitoring_access(request=True)
+    assert st == "unavailable" and "OSError" in text
+    monkeypatch.setattr(sys, "platform", "linux")
+    k = FakeIOKit(0)
+    assert pm.input_monitoring_access(request=True, iokit=k)[0] == "unavailable" and k.checked == []
+
+
+def test_push_to_talk_start_reports_tap_and_input_monitoring(quartz, monkeypatch):
+    """input_check=True(앱, macOS): 시작 때 입력 모니터링을 확인·요청하고 결과를 시작 문구(자기 점검 '입력' 줄)와 로그에.
+    탭을 만들었는지도 로그에. 기본(False)은 확인하지 않는다."""
+    from coach.io import input as inp
+    from coach.io import ptt_mouse as pm
+    quartz()
+    monkeypatch.setattr(inp.STT, "available", staticmethod(lambda: (True, "fake")))
+    k = FakeIOKit(1)
+    monkeypatch.setattr(pm, "_load_iokit", lambda: k)
+    logs = []
+    ptt = inp.PushToTalk("", on_text=lambda t: None, ptt="mouse4", use_stt=True, stt=ScriptSTT(),
+                         enabled_fn=lambda: True, log=logs.append, input_check=True)
+    ok, why = ptt.start()
+    assert ok and "입력 모니터링" in why and "IOHIDCheckAccess=1" in why and k.requests == 1
+    assert any(l.startswith("[voice] 마우스 탭 생성됨") for l in logs), logs
+    assert any(l.startswith("[voice] 입력 모니터링") for l in logs), logs
+    ptt.stop()
+    quartz(tap_ok=False)
+    ok, why = inp.PushToTalk("", on_text=lambda t: None, ptt="mouse4", use_stt=True, stt=ScriptSTT(),
+                             log=logs.append, input_check=True).start()
+    assert not ok and "IOHIDCheckAccess=1" in why
+    assert any(l.startswith("[voice] 마우스 탭 생성 실패") for l in logs)
+    quartz()
+    k2 = FakeIOKit(1)
+    monkeypatch.setattr(pm, "_load_iokit", lambda: k2)
+    ptt = inp.PushToTalk("", on_text=lambda t: None, ptt="mouse4", use_stt=True, stt=ScriptSTT(), log=logs.append)
+    ok, why = ptt.start()
+    assert ok and "입력 모니터링" not in why and k2.checked == [] and k2.requests == 0
+    ptt.stop()
+
+
+def test_press_cue_plays_system_sound(monkeypatch):
+    """누름 소리: macOS NSSound("Tink") 를 작은 음량으로. 없거나 다른 OS 면 꺼짐(예외 없음)."""
+    from coach.io import input as inp
+
+    class Snd:
+        def __init__(self):
+            self.volume, self.calls = None, []
+
+        def setVolume_(self, v):
+            self.volume = v
+
+        def stop(self):
+            self.calls.append("stop")
+
+        def play(self):
+            self.calls.append("play")
+
+    snd = Snd()
+    appkit = types.SimpleNamespace(NSSound=types.SimpleNamespace(soundNamed_=lambda n: snd if n == "Tink" else None))
+    monkeypatch.setattr(sys, "platform", "darwin")
+    cue = inp.PressCue(appkit=appkit)
+    ok, why = cue.available()
+    assert ok and "Tink" in why and snd.volume == inp.PTT_CUE_VOLUME < 0.5
+    cue()
+    assert snd.calls == ["stop", "play"]
+    missing = inp.PressCue(name="Nope", appkit=appkit)
+    assert not missing.available()[0]
+    missing()                                             # 소리가 없어도 조용히
+    monkeypatch.setattr(sys, "platform", "linux")
+    assert not inp.PressCue(appkit=appkit).available()[0]

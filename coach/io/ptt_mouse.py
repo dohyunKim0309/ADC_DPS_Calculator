@@ -10,16 +10,79 @@
   [Hypothesis] 마우스 버튼만 듣는 듣기 전용 탭도 권한이 없으면 생성이 실패한다(키보드 탭과 같은 규칙으로 가정).
 · 탭은 전용 데몬 스레드의 CFRunLoop 에서 돈다(메인 스레드가 AppKit 이어도 무관).
 · 콜백 예외는 삼키고 ``log`` 로만 남긴다(탭이 죽지 않게).
+· 단계 로그(첫 실게임 시험 2026-12-14 — 옆 버튼에 반응이 없었고 어디서 끊겼는지 몰랐다): 버튼 누름마다
+  ``[voice] 버튼 눌림`` 또는 ``[voice] 버튼 눌림 — 무시: <이유>``(이유 = ``blocked_reason_fn()``).
+· ``input_monitoring_access()``: 이 프로세스의 입력 모니터링 권한(IOKit ``IOHIDCheckAccess``)을 확인하고, 필요하면
+  한 번 요청한다(``IOHIDRequestAccess`` — 대화상자를 게임 전에). 자기 점검 '입력' 줄에 그대로 싣는다.
 """
 from __future__ import annotations
 
 import re
 import sys
 import threading
+import types
 from typing import Callable, Optional
 
 INPUT_MONITORING_HELP = ("시스템 설정 → 개인정보 보호 및 보안 → 입력 모니터링에서 코치를 실행한 앱(터미널, "
                          "PyCharm 또는 코치 앱 묶음)을 켠 뒤 다시 실행하세요.")
+IOKIT_PATH = "/System/Library/Frameworks/IOKit.framework/IOKit"
+IOHID_REQUEST_LISTEN = 1          # IOHIDRequestType.kIOHIDRequestTypeListenEvent (IOKit/hidsystem/IOHIDLib.h)
+IOHID_ACCESS = {0: "granted", 1: "denied", 2: "unknown"}   # IOHIDAccessType: Granted / Denied / Unknown(아직 안 물음)
+IOHID_REQUEST_TIMEOUT_S = 2.0     # 요청이 이 안에 안 끝나면 '요청함'으로 보고 시작을 계속한다
+
+
+def _load_iokit():
+    """IOKit 의 ``IOHIDCheckAccess`` / ``IOHIDRequestAccess``(ctypes, macOS 10.15+) → 두 함수를 가진 객체. 없으면 예외."""
+    import ctypes
+    lib = ctypes.CDLL(IOKIT_PATH)
+    check, request = lib.IOHIDCheckAccess, lib.IOHIDRequestAccess
+    check.argtypes, check.restype = [ctypes.c_int], ctypes.c_int
+    request.argtypes, request.restype = [ctypes.c_int], ctypes.c_bool
+    return types.SimpleNamespace(IOHIDCheckAccess=check, IOHIDRequestAccess=request)
+
+
+def input_monitoring_access(request: bool = False, iokit=None) -> tuple:
+    """이 프로세스의 입력 모니터링 권한(IOHID ListenEvent) → ``(상태, 자기 점검 문구)``. 예외를 던지지 않는다.
+
+    상태: ``"granted"`` | ``"denied"`` | ``"unknown"``(아직 묻지 않음) | ``"requested"``(없어서 요청함) | ``"unavailable"``.
+    문구에는 원래 값(``IOHIDCheckAccess=n``)을 함께 적는다 — 앱 묶음에서 exec 한 python 을 macOS(TCC)가 어느 앱으로
+    보는지 확인하는 데 쓴다(2026-12-14: 시스템 설정에 LoLCoach 를 켰는데도 옆 버튼이 안 됐다).
+    request : 허용이 아니면 ``IOHIDRequestAccess`` 를 한 번 부른다(대화상자를 게임 전에 — 마이크·화면 기록 처리와 같은
+        이유). 다른 스레드에서 ``IOHID_REQUEST_TIMEOUT_S`` 초까지만 기다린다.
+    iokit : 테스트 주입(``IOHIDCheckAccess``·``IOHIDRequestAccess`` 를 가진 객체). None 이면 ``_load_iokit()``.
+    [Hypothesis] 마우스 버튼만 듣는 듣기 전용 CGEventTap 도 이 권한(ListenEvent)의 적용을 받는다 — 권한이 없으면 탭 생성이
+    실패하거나, 만들어져도 이벤트가 오지 않을 수 있다. 실기 확인 전.
+    """
+    if sys.platform != "darwin":
+        return "unavailable", f"입력 모니터링 확인은 macOS 전용(platform={sys.platform})"
+    try:
+        k = iokit if iokit is not None else _load_iokit()
+        raw = int(k.IOHIDCheckAccess(IOHID_REQUEST_LISTEN))
+    except Exception as e:
+        return "unavailable", f"입력 모니터링 확인 불가({type(e).__name__}: {e})"
+    status = IOHID_ACCESS.get(raw, "unknown")
+    tag = f"IOHIDCheckAccess={raw}"
+    if status == "granted":
+        return "granted", f"입력 모니터링 허용됨({tag})"
+    word = "거부됨" if status == "denied" else "미정"
+    if not request:
+        return status, f"입력 모니터링 {word}({tag}) — {INPUT_MONITORING_HELP}"
+    box: dict = {}
+
+    def ask():
+        try:
+            box["granted"] = bool(k.IOHIDRequestAccess(IOHID_REQUEST_LISTEN))
+        except Exception as e:
+            box["error"] = f"{type(e).__name__}: {e}"
+
+    t = threading.Thread(target=ask, name="coach-iohid-request", daemon=True)
+    t.start()
+    t.join(IOHID_REQUEST_TIMEOUT_S)
+    if box.get("granted"):
+        return "granted", f"입력 모니터링 허용됨(방금, {tag})"
+    if "error" in box:
+        return status, f"입력 모니터링 {word}({tag}), 요청 실패({box['error']}) — {INPUT_MONITORING_HELP}"
+    return "requested", f"입력 모니터링 {word}({tag}) — 권한을 요청함. 허용했으면 코치를 다시 켜세요. {INPUT_MONITORING_HELP}"
 
 
 def mouse_button_from_spec(spec) -> Optional[int]:
@@ -38,18 +101,22 @@ class MouseButtonPTT:
     enabled_fn : False 를 돌려주면 누름을 무시한다. 단 켜져 있을 때 누른 버튼의 뗌은 꺼진 뒤라도 전달한다
         (녹음이 멈추지 않는 일을 막기 위해). 예외는 False 로 본다.
     quartz : Quartz 모듈 주입(테스트용). None 이면 ``import Quartz``.
-    log : 오류 로그 함수.
+    log : 오류·단계 로그 함수(누름마다 ``[voice] 버튼 눌림…`` 한 줄).
+    blocked_reason_fn : ``enabled_fn`` 이 False 일 때 무시한 이유(예 "게임 아님", "롤이 맨 앞 아님(맨 앞: Safari)").
+        None 이면 "꺼짐". 예외는 "판정 실패(…)".
     """
 
     def __init__(self, button: int = 4, on_press: Optional[Callable[[], None]] = None,
                  on_release: Optional[Callable[[], None]] = None,
                  enabled_fn: Callable[[], bool] = lambda: True, *, quartz=None,
-                 log: Callable[[str], None] = lambda m: print(m, flush=True)):
+                 log: Callable[[str], None] = lambda m: print(m, flush=True),
+                 blocked_reason_fn: Optional[Callable[[], str]] = None):
         self.button = int(button)
         self.on_press = on_press
         self.on_release = on_release
         self.enabled_fn = enabled_fn
         self.log = log
+        self.blocked_reason_fn = blocked_reason_fn
         self._q = quartz
         self._tap = None
         self._cb_ref = None                     # 탭 콜백(PyObjC 가 수거하지 않게 붙잡아 둔다)
@@ -166,6 +233,22 @@ class MouseButtonPTT:
         except Exception:
             return False
 
+    def _blocked_reason(self) -> str:
+        """누름을 무시한 이유(``blocked_reason_fn``, 없으면 "꺼짐", 실패하면 "판정 실패(…)")."""
+        if self.blocked_reason_fn is None:
+            return "꺼짐"
+        try:
+            return str(self.blocked_reason_fn() or "꺼짐")
+        except Exception as e:
+            return f"판정 실패({type(e).__name__})"
+
+    def _log(self, msg: str) -> None:
+        """단계 로그(로그 함수 실패가 탭 콜백을 깨지 않게)."""
+        try:
+            self.log(msg)
+        except Exception:
+            pass
+
     def _call(self, fn) -> None:
         """콜백 호출(예외는 로그만 — 탭 스레드가 죽지 않게)."""
         if fn is None:
@@ -189,9 +272,14 @@ class MouseButtonPTT:
         if btn != self.button:
             return event
         if etype == q.kCGEventOtherMouseDown:
-            if not self._pressed and self._enabled():
+            if self._pressed:
+                return event
+            if self._enabled():
+                self._log("[voice] 버튼 눌림")
                 self._pressed = True
                 self._call(self.on_press)
+            else:
+                self._log(f"[voice] 버튼 눌림 — 무시: {self._blocked_reason()}")
         elif etype == q.kCGEventOtherMouseUp:
             if self._pressed:
                 self._pressed = False
