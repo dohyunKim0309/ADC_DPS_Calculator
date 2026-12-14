@@ -1908,7 +1908,7 @@ class Ezreal(Champion):
         self.auto_skill_order = ["q", "w", "e"]
         # 스킬 마나 비용 (Task 5 확정, R 미모델). [spec §3.5]
         # 16.24 갱신(사용자 승인 2026-12-13, docs/coach/patch_diff*.md): Q 마나 40 고정 → 랭크별 31/34/37/40/43
-        self.mana_cost = {"q": [31.0, 34.0, 37.0, 40.0, 43.0][self.q_level - 1], "w": 50.0, "e": 70.0}
+        self.mana_cost = {"q": [28.0, 31.0, 34.0, 37.0, 40.0][self.q_level - 1], "w": 50.0, "e": 70.0}  # 라이브 값(DDragon 16.24.1 cost). 12-13 반영 때 bin mana 배열을 한 칸 밀어 읽은 것을 2026-12-15 되돌림(사용자 승인)
 
     # ---- 추가AD(W/E 계수용) ----
     def _bonus_ad(self):
@@ -2124,7 +2124,7 @@ class CogMaw(Champion):
 
         # 스킬 마나비용 (spec §3.5). R은 동적(스택)이라 _r_mana_cost()로 계산.
         self.mana_cost = {"q": 40.0, "w": 40.0, "e": 0.0, "r": 0.0}
-        self.e_mana = [55.0, 70.0, 85.0, 100.0, 110.0]  # 16.24 갱신(사용자 승인 2026-12-13, docs/coach/patch_diff*.md): 40~100→55~110
+        self.e_mana = [40.0, 55.0, 70.0, 85.0, 100.0]  # 라이브 값(DDragon 16.24.1 cost). 12-13 반영 때 bin mana 배열을 한 칸 밀어 읽은 것을 2026-12-15 되돌림(사용자 승인)
         self.mana_cost["e"] = self.e_mana[self.e_level - 1]
 
         # 이벤트/버프 상태 (Task 2~4에서 채움)
@@ -2676,13 +2676,13 @@ class Azir(Champion):
     W_RECHARGE = [12.0, 10.5, 9.0, 7.5, 6.0]   # bin mAmmoRechargeTime
     W_MAX_CHARGES = 2
     W_CD = 1.5
-    W_MANA = [35.0, 30.0, 25.0, 20.0, 20.0]  # 16.24 갱신(사용자 승인 2026-12-13, docs/coach/patch_diff*.md): 40~20→35~20
+    W_MANA = [40.0, 35.0, 30.0, 25.0, 20.0]  # 라이브 값(DDragon 16.24.1 cost). 12-13 반영 때 bin mana 배열을 한 칸 밀어 읽은 것을 2026-12-15 되돌림(사용자 승인)
     W_CAST_TIME = 0.25
     # ── Q 사막의 맹습 ──
     Q_BASE = [75.0, 95.0, 115.0, 135.0, 155.0]
     Q_AP = [0.35, 0.40, 0.45, 0.50, 0.55]
     Q_CD = [14.0, 12.0, 10.0, 8.0, 6.0]
-    Q_MANA = [80.0, 90.0, 100.0, 110.0, 110.0]  # 16.24 갱신(사용자 승인 2026-12-13, docs/coach/patch_diff*.md): 70~110→80~110
+    Q_MANA = [70.0, 80.0, 90.0, 100.0, 110.0]  # 라이브 값(DDragon 16.24.1 cost). 12-13 반영 때 bin mana 배열을 한 칸 밀어 읽은 것을 2026-12-15 되돌림(사용자 승인)
     Q_CAST_TIME = 0.25
     # ── E 신기루 ──
     E_BASE = [70.0, 110.0, 150.0, 190.0, 230.0]
