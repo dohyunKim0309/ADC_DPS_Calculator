@@ -5,7 +5,18 @@
     python -m coach --live                       # 실게임(Live Client Data API 폴링)
     python -m coach --replay rec.jsonl.gz --speed 8
     python -m coach --live --record out.jsonl.gz # 폴 결과 녹화
+    python -m coach --reset-usage                # LLM 비용 장부 초기화(코치를 끈 상태에서)
     옵션: --no-llm  --no-vision  --text-only  --config my.yaml  --no-input
+          --no-overlay  --no-chat  --llm-model MODEL
+
+오버레이 모드(스펙 docs/superpowers/specs/2026-12-14-coach-voice-overlay-design.md §6.1):
+  · 오버레이가 켜지면(macOS + PyObjC, 설정 overlay.enabled, ``--no-overlay`` 아님) **메인 스레드 = AppKit 런루프**
+    (``OverlayHost.start()``), 아래 폴링 루프(``run()``)는 워커 스레드에서 돈다(``run_with_overlay``). 0.5초마다
+    메인 스레드 타이머가 ``overlay_state(hub)`` 를 밀어 넣고 보이기(게임 중 + 롤이 맨 앞, §6.7)를 정한다.
+  · ``--live`` 는 LSUIElement 앱 묶음(``~/.lolcoach/LoLCoach.app``)으로 자기 자신을 다시 띄운다(게임 모드 감속 회피,
+    §5 함정 4). 리플레이·테스트·``--no-overlay`` 는 묶음 없이 이 프로세스에서.
+  · 오버레이가 꺼져 있으면 지금까지처럼 ``run()`` 이 메인 스레드에서 돈다(기존 테스트 경로).
+  · 오버레이·PTT·채팅 쪽 예외는 삼키고 ``[overlay]``/``[voice]``/``[chat]`` 로그만 남긴다(음성 코치는 계속).
 
 구조(DESIGN §2 이벤트 버스):
   · 폴링 루프(메인 스레드): ``src.poll(interval, callback)`` → ``parse_allgamedata`` → ``hub.set_state``
@@ -20,6 +31,9 @@
 """
 from __future__ import annotations
 
+import os
+import signal
+import subprocess
 import sys
 import threading
 import time
@@ -30,6 +44,30 @@ from typing import Any, Callable, Optional
 from coach.agent.tools import CoachHub
 from coach.io.speech import SpeechQueue, make_sink
 
+REPO_ROOT = Path(__file__).resolve().parents[1]
+
+# ── 오버레이·음성·채팅 통합(Task 7) 상수 ──
+OVERLAY_TICK_S = 0.5          # 오버레이 상태 갱신 주기(스펙 §6.1)
+GAME_LIVE_STALE_S = 3.0       # 마지막 폴 성공 뒤 이만큼 응답이 없으면 '게임 없음'(로비·로딩·오류)으로 본다(§6.7)
+SHOW_CACHE_S = 0.5            # PTT·채팅 스레드용 보이기 판정 캐시(맨 앞 앱 조회를 매번 하지 않게)
+PERF_MIN_FPS = 30.0           # 웹 rAF fps 가 이보다 낮으면 로그(스펙 §11-4 60fps 확인)
+PERF_GRACE_S = 6.0            # 숨김 → 보임 직후 perf 무시(웹 측정 창 5초에 rAF 가 멈춘 숨김 구간이 섞인다)
+PERF_LOG_EVERY_S = 60.0       # 같은 패널의 느림 로그는 이 간격으로만(게임 중 콘솔 도배 방지)
+ACK_TTL = 5.0                 # 받기·채팅 알림 TTL(게임 초)
+# [Hypothesis] 채팅 타임스탬프는 게임 시계다(chat_ocr.chat_line_game_time). 지금 게임 시각보다 이 초 이내 과거인
+# 줄만 반영한다 — 첫 폴이 화면에 남은 옛 줄을 다 내보내고, OCR 이 "13:50" 을 "3.50" 으로 읽을 수 있어서다.
+CHAT_FRESH_S = 30.0
+# 하한: '지금'은 마지막 폴 시각(최대 폴 간격만큼 과거)이고 타임스탬프는 초 단위라, 방금 찍힌 줄이 지금보다 조금 '미래'로
+# 보일 수 있다 — 그 줄을 버리면 중복 제거 때문에 다시 오지 않는다. 이만큼 미래까지는 받는다(더 먼 미래 = OCR 오독, 버림).
+CHAT_FUTURE_TOL_S = 2.0
+# 이미 쿨 중인 주문은 채팅 복귀 시각이 지금 기록보다 이 초 넘게 늦을 때만 새 소식(다시 썼다)으로 말한다.
+# 그보다 이르거나 이 안이면 같은 사용(내가 늦게 기록·OCR 재방출·타임스탬프 반올림) → 시각만 조용히 고친다(§6.9).
+CHAT_SAME_TOL_S = 3.0
+CHAT_ANNOUNCE_PRIORITY = 0    # 채팅 소식 발화 우선순위(계획 Task 7: 받기와 같이 0 — 팀원 주문 소식은 교전 중에 가장 중요)
+WORKER_JOIN_S = 5.0           # 오버레이를 닫은 뒤 폴링 스레드를 기다리는 시간
+RESET_USAGE_HINT = "초기화: 코치를 끈 뒤 python -m coach --reset-usage"
+STT_FALLBACK_LINE = "음성 인식을 CPU 로 바꿨어요"
+
 
 @dataclass
 class AppOptions:
@@ -39,6 +77,10 @@ class AppOptions:
     record_path: 녹화 출력. no_llm/no_vision/text_only: 기능 끄기. no_input: 콘솔 입력 스레드 안 띄움(테스트·서비스).
     threaded_speech: False 면 발화 워커 스레드 대신 매 상태마다 동기로 말한다(테스트용 결정적 동작).
     max_polls: 폴 횟수 상한(테스트). print_fn: 콘솔 출력 함수.
+    no_overlay / no_chat: 오버레이·채팅 읽기 끄기(CLI ``--no-overlay``/``--no-chat``).
+    llm_model: 설정 agent.model 대신 쓸 모델(CLI ``--llm-model``, 예 "claude-haiku-5-5").
+    usage_ledger: 비용 장부 주입(테스트). None 이면 설정 agent.max_usd_total 로 ``~/.lolcoach/usage.json`` 장부를
+        만든다 — 단 ``agent_client`` 를 주입했으면(테스트 클라이언트) 실제 장부 파일을 건드리지 않게 장부 없이.
     """
 
     mode: str = "live"
@@ -55,6 +97,10 @@ class AppOptions:
     max_polls: Optional[int] = None
     agent_client: Any = None          # 테스트: FakeClient 주입(네트워크 없이 에이전트 경로 검증)
     print_fn: Callable[[str], None] = field(default=lambda s: print(s, flush=True))
+    no_overlay: bool = False
+    no_chat: bool = False
+    llm_model: Optional[str] = None
+    usage_ledger: Any = None
 
 
 @dataclass
@@ -140,6 +186,29 @@ def _cfg_get(cfg, dotted: str, default=None):
         return cfg.get(dotted, default)
     except Exception:
         return default
+
+
+def _cfg_user_set(cfg, dotted: str) -> bool:
+    """사용자 오버라이드 파일(내장 default.yaml 말고)에 이 키를 직접 적었는지. 설정이 없거나 읽기 실패면 False.
+
+    ``Config.sources`` 의 첫 항목은 내장 기본값, 나머지가 사용자 파일이다(``coach.config.load_config``).
+    기본값과 같은 값을 적어도(예 stt_model: medium) '직접 정함'으로 본다.
+    """
+    if cfg is None:
+        return False
+    try:
+        from coach.config import load_yaml
+        for src in tuple(getattr(cfg, "sources", ()) or ())[1:]:
+            cur: Any = load_yaml(src)
+            for part in dotted.split("."):
+                if not isinstance(cur, dict) or part not in cur:
+                    break
+                cur = cur[part]
+            else:
+                return True
+    except Exception:
+        return False
+    return False
 
 
 def _probe_static(cfg):
@@ -299,6 +368,81 @@ def _probe_vision(cfg, opts):
         return None, None, Feature("미니맵", False, f"{type(e).__name__}: {e}")
 
 
+def _tristate(v) -> Any:
+    """설정 값 → ``"auto"`` | True | False. None·"auto" → "auto", 문자열 true/false 계열도 받는다."""
+    if v is None or isinstance(v, bool):
+        return "auto" if v is None else v
+    s = str(v).strip().lower()
+    if s == "auto":
+        return "auto"
+    if s in ("1", "true", "yes", "on"):
+        return True
+    if s in ("0", "false", "no", "off", ""):
+        return False
+    return bool(v)
+
+
+def _overlay_decision(cfg, opts) -> tuple:
+    """오버레이를 켤지 → (켬?, 사유 한 줄). 스펙 §6.1: 기본(auto) = macOS + PyObjC(Cocoa·Quartz·WebKit) 있으면 켬.
+
+    auto 에서 배속 0 리플레이는 끈다 — 대기 없이 끝나 볼 틈이 없고, 테스트·CLI 스모크가 창을 띄우지 않게.
+    """
+    if getattr(opts, "no_overlay", False):
+        return False, "--no-overlay"
+    v = _tristate(_cfg_get(cfg, "overlay.enabled", "auto"))
+    if v is False:
+        return False, "설정 overlay.enabled=false"
+    if v == "auto" and opts.mode == "replay" and float(opts.speed or 0) <= 0:
+        return False, "리플레이 배속 0(대기 없이 끝남) — 볼 틈이 없어 띄우지 않음"
+    try:
+        from coach.overlay.host import OverlayHost
+        ok, why = OverlayHost.available()
+    except Exception as e:
+        ok, why = False, f"coach.overlay 로드 실패({type(e).__name__}: {e})"
+    return (True, "사용 가능") if ok else (False, why)
+
+
+def _overlay_opacity(cfg) -> float:
+    """설정 overlay.opacity(바탕 알파, 기본 0.8 — 시안 2차). 숫자가 아니면 0.8, 0.1~1.0 으로 자른다."""
+    try:
+        v = float(_cfg_get(cfg, "overlay.opacity", 0.8))
+    except (TypeError, ValueError):
+        return 0.8
+    return min(1.0, max(0.1, v))
+
+
+def _in_bundle(environ=None) -> bool:
+    """지금 앱 묶음 안에서 도는가(``coach.overlay.bundle.in_bundle``). 모듈을 못 읽으면 False."""
+    try:
+        from coach.overlay.bundle import in_bundle
+        return in_bundle(environ)
+    except Exception:
+        return False
+
+
+class AppHub(CoachHub):
+    """CoachHub + LLM 요약에서 음성 입력 내부 플래그를 뺀다(task-7 결정).
+
+    ``Commands`` 가 ``hub.flags`` 에 쓰는 ``pending_confirm``(되묻기 대기)·``quiet_until``("조용히" 끝 시각)은 앱
+    내부 상태라 LLM 상태 요약(``summary()["flags"]``)에 넣지 않는다. 허브의 flags 자체는 그대로 둔다.
+    [제안] 같은 필터를 ``CoachHub.summary`` 에 두는 편이 자연스럽다(tools.py 는 이 작업 소유가 아니라 여기 둠).
+    """
+
+    SUMMARY_HIDDEN_FLAGS = ("pending_confirm", "quiet_until")
+
+    def summary(self, *args, **kw) -> dict:
+        """``CoachHub.summary`` 결과에서 숨길 플래그를 뺀 사본 flags 로 바꾼다(남는 게 없으면 flags 키 삭제)."""
+        s = super().summary(*args, **kw)
+        flags = s.get("flags") if isinstance(s, dict) else None
+        if isinstance(flags, dict):
+            kept = {k: v for k, v in list(flags.items()) if k not in self.SUMMARY_HIDDEN_FLAGS}
+            if kept:
+                s["flags"] = kept
+            else:
+                s.pop("flags", None)
+        return s
+
+
 # ─────────────────────────────── 앱 ───────────────────────────────
 class CoachApp:
     """코치 앱. ``build()`` → 자기 점검 출력 → ``run()``(블로킹) → ``shutdown()``."""
@@ -333,6 +477,24 @@ class CoachApp:
         self._threat_summary = None      # (state) -> dict | None, 규칙 변수용(스로틀)
         self._threat_at = -1e9
         self._threat_vars: dict = {}
+        # ── 오버레이·음성·채팅·비용 장부(Task 7) ──
+        self.overlay_enabled = False     # build() 가 정한다. main() 이 True 면 run_with_overlay()
+        self._overlay_opacity = 0.8
+        self._host = None                # 오버레이 호스트(run_with_overlay 동안)
+        self._icon_base = ""
+        self._overlay_visible = False
+        self._visible_since = 0.0
+        self._perf_logged: dict = {}     # 패널 → 마지막 느림 로그 시각(monotonic)
+        self._show_cache = (-1e9, False)  # (monotonic, 보이기) — PTT·채팅 스레드용
+        self._last_data_at: Optional[float] = None   # 마지막 폴 성공 시각(monotonic) → game_live
+        self._replay_sleep: Optional[Callable[[float], Any]] = None   # 오버레이 모드: 종료 신호로 깨는 대기
+        self.chat = None                 # ChatReader(채팅 읽기)
+        self.ledger = None               # UsageLedger(비용 장부)
+        self._ledger_feature: Optional[Feature] = None
+        self._notice: Optional[dict] = None   # 오버레이 알림 줄에 올릴 앱 공지({"text","at"}) — 비용 상한 등
+        self._cap_noted = False
+        self._alert_n = 0
+        self._alert_lock = threading.Lock()
 
     # ── 구성 ──
     def build(self) -> list:
@@ -362,9 +524,9 @@ class CoachApp:
         self._threat_summary = threat_summ
         F.append(f)
         F.append(fv)
-        self.hub = CoachHub(timers=timers, spells=spells, rules=self.rules, reco_get=reco_get,
-                            reco_request=None, threat_fn=threat_fn, threat_get=threat_summ, vision_get=vision_get,
-                            static=self.sd, dry_run_replay=self.opts.replay_path)
+        self.hub = AppHub(timers=timers, spells=spells, rules=self.rules, reco_get=reco_get,
+                          reco_request=None, threat_fn=threat_fn, threat_get=threat_summ, vision_get=vision_get,
+                          static=self.sd, dry_run_replay=self.opts.replay_path)
         self.subscribers = [s for s in (timers, spells, self.rules) if s is not None and hasattr(s, "on_state")]
 
         tts_cfg = {"enabled": bool(_cfg_get(self.cfg, "voice.tts", True)),
@@ -380,47 +542,241 @@ class CoachApp:
         if self.opts.no_llm:
             F.append(Feature("LLM 코치", False, "--no-llm"))
         else:
-            from coach.agent.coach_agent import CoachAgent
+            from coach.agent.coach_agent import CAP_REASON, CoachAgent
             acfg = dict(_cfg_get(self.cfg, "agent", {}) or {})
+            if self.opts.llm_model:
+                acfg["model"] = str(self.opts.llm_model)
+            self.ledger = self._make_ledger(acfg)
             self.agent = CoachAgent(self.hub, self._agent_say, config=acfg, client=self.opts.agent_client,
-                                    log=lambda m: self.print(f"[agent] {m}"))
+                                    log=lambda m: self.print(f"[agent] {m}"), ledger=self.ledger)
             if self.agent.enabled:
                 F.append(Feature("LLM 코치", True,
                                  f"{self.agent.cfg['model']} effort={self.agent.cfg['effort']}, "
                                  f"게임당 {self.agent.cfg['calls_per_game']}회"))
             else:
-                F.append(Feature("LLM 코치", False, self.agent.disabled_reason or "?"))
+                reason = self.agent.disabled_reason or "?"
+                F.append(Feature("LLM 코치", False, reason))
                 self.agent = None
+                if reason == CAP_REASON:
+                    self._note_cap()
+        self._ledger_feature = Feature("비용 장부", False, "")
+        F.append(self._ledger_feature)
 
         from coach.io.commands import Commands
         self.commands = Commands(self.hub, self.agent, self.speech, on_quit=self.stop,
-                                 status_fn=self.status_lines, say=None)
+                                 status_fn=self.status_lines, say=None, ack=self._ack)
         self._build_inputs()
+        self._build_overlay_feature()
+        self._build_chat()
         self._build_source()
         return self.status_lines()
+
+    def _make_ledger(self, acfg: dict):
+        """비용 장부(스펙 §6.6): 주입값 → 그대로, 테스트 클라이언트 주입 → None(실제 파일 보호), 아니면
+        ``UsageLedger(cap_usd=agent.max_usd_total)``(기본 10달러, 파일 ``~/.lolcoach/usage.json``). 실패하면 None."""
+        if self.opts.usage_ledger is not None:
+            return self.opts.usage_ledger
+        if self.opts.agent_client is not None:
+            return None
+        try:
+            from coach.agent.usage_ledger import UsageLedger
+            cap = acfg.get("max_usd_total", 10.0)
+            return UsageLedger(cap_usd=10.0 if cap is None else float(cap))
+        except Exception as e:
+            self.print(f"[agent] 비용 장부를 만들지 못했습니다({type(e).__name__}: {e}) — 비용을 세지 않습니다")
+            return None
+
+    def _refresh_ledger_feature(self) -> None:
+        """자기 점검의 '비용 장부' 줄을 지금 누적액으로 갱신(상한 알림이 교전·TTL 로 묻혀도 /status 로 보이게)."""
+        f = self._ledger_feature
+        if f is None:
+            return
+        led = self.ledger
+        if led is None:
+            f.on, f.detail = False, ("쓰지 않음(LLM 꺼짐)" if self.opts.no_llm or self.agent is None
+                                     else "쓰지 않음(테스트 클라이언트)")
+            return
+        try:
+            total, cap = float(led.total), float(led.cap_usd)
+            where = str(led.path).replace(str(Path.home()), "~", 1)
+        except Exception as e:
+            f.on, f.detail = False, f"읽기 실패({type(e).__name__})"
+            return
+        if total >= cap:
+            f.on, f.detail = False, f"상한 도달 — 누적 ${total:.2f} ≥ ${cap:g}, LLM 꺼짐 ({where}). {RESET_USAGE_HINT}"
+        else:
+            f.on, f.detail = True, f"누적 ${total:.2f} / 상한 ${cap:g} ({where}). {RESET_USAGE_HINT}"
+
+    def _note_cap(self) -> None:
+        """비용 상한 도달을 한 번 알린다: 콘솔 + 오버레이 알림 줄(발화는 교전 억제·TTL 로 묻힐 수 있다)."""
+        if self._cap_noted:
+            return
+        self._cap_noted = True
+        cap = getattr(self.ledger, "cap_usd", None)
+        text = f"LLM 비용 상한{'' if cap is None else f' {cap:g}달러'} 도달 — 코치 답변 꺼짐"
+        self._notice = {"text": text, "at": self.hub.game_time() if self.hub is not None else 0.0}
+        for f in self.features:                 # 실행 중 상한 도달이면 /status 의 LLM 줄도 꺼짐으로
+            if f.name == "LLM 코치" and f.on:
+                from coach.agent.coach_agent import CAP_REASON
+                f.on, f.detail = False, CAP_REASON
+        self.print(f"[agent] {text}. {RESET_USAGE_HINT}")
+
+    def _build_overlay_feature(self) -> None:
+        """오버레이를 켤지 정하고 자기 점검 줄을 단다(실제 창은 ``run_with_overlay`` 가 띄운다)."""
+        on, why = _overlay_decision(self.cfg, self.opts)
+        self.overlay_enabled = on
+        self._overlay_opacity = _overlay_opacity(self.cfg)
+        if not on:
+            self.features.append(Feature("오버레이", False, why))
+            return
+        if self.opts.mode == "replay":
+            where = "리플레이 — 롤 없이 항상 표시"
+        elif _in_bundle():
+            where = "앱 묶음 실행, 게임 중·롤이 맨 앞일 때만 표시"
+        else:
+            where = "이 프로세스에서 직접(롤이 맨 앞이면 게임 모드로 감속될 수 있음), 게임 중·롤이 맨 앞일 때만 표시"
+        self.features.append(Feature("오버레이", True, f"투명도 {self._overlay_opacity:.2f}, {where}"))
+
+    def _build_chat(self) -> None:
+        """채팅 읽기(스펙 §6.9, [Experimental]): ChatReader 를 만든다(시작은 ``run()``).
+
+        auto = 실게임(--live) + macOS Vision·화면 기록 권한이 있을 때. 리플레이는 롤 화면이 없어 auto 에서 끈다
+        (true 로 켜면 리플레이에서도 바탕화면의 그 영역을 읽는다). 캡처는 ``_should_show()`` 일 때만(§6.7).
+        실게임 + macOS 면 시작 때 화면 기록 권한을 확인하고 없으면 한 번 요청한다(``request_mac_screen_recording`` —
+        캡처가 게임 중에만 돌아 대화상자가 게임 위에 뜨지 않게). 요청했으면 이번 실행은 끄고 '허용 뒤 다시 켜기'를 찍는다.
+        리플레이는 캡처가 시작 즉시 돌아 대화상자가 어차피 게임 전에 뜨므로 요청하지 않는다.
+        """
+        name = "채팅 읽기"
+        if self.opts.no_chat:
+            self.features.append(Feature(name, False, "--no-chat"))
+            return
+        v = _tristate(_cfg_get(self.cfg, "chat.enabled", "auto"))
+        if v is False:
+            self.features.append(Feature(name, False, "설정 chat.enabled=false"))
+            return
+        if v == "auto" and self.opts.mode == "replay":
+            self.features.append(Feature(name, False, "리플레이(롤 채팅 화면 없음) — 켜려면 chat.enabled: true"))
+            return
+        try:
+            from coach.vision import chat_ocr
+            granted = ""
+            if self.opts.mode == "live" and sys.platform == "darwin":
+                vok, vwhy = chat_ocr.vision_support()
+                if not vok:                     # 문자 인식이 안 되면 화면 기록 권한을 물을 이유가 없다
+                    self.features.append(Feature(name, False, vwhy))
+                    return
+                from coach.vision.capture import request_mac_screen_recording
+                sok, swhy = request_mac_screen_recording()
+                if not sok:
+                    self.features.append(Feature(name, False, swhy))
+                    return
+                granted = f"{swhy}, "
+            ok, why = chat_ocr.available()
+            if not ok:
+                self.features.append(Feature(name, False, why))
+                return
+            why = granted + why
+            region = _cfg_get(self.cfg, "chat.region", None) or chat_ocr.DEFAULT_CHAT_REGION
+            interval = float(_cfg_get(self.cfg, "chat.interval", 1.0) or 1.0)
+            self.chat = chat_ocr.ChatReader(region, self.on_chat_line, interval=interval,
+                                            enabled_fn=self._should_show)
+        except Exception as e:
+            self.chat = None
+            self.features.append(Feature(name, False, f"{type(e).__name__}: {e}"))
+            return
+        r = self.chat.region
+        self.features.append(Feature(
+            name, True, f"[Experimental] 영역 ({r[0]}, {r[1]}, {r[2]}, {r[3]}), {interval:g}초마다, 게임 중·롤이 맨 앞일 "
+                        f"때만 — [Hypothesis] 타임스탬프 켬 + 게임 시각 {CHAT_FRESH_S:g}초 이내 줄만, {why}"))
 
     def _build_inputs(self) -> None:
         """콘솔 입력 스레드 + (설정 시) 푸시투토크/승인 핫키."""
         if self.opts.no_input:
             self.features.append(Feature("입력", False, "--no-input"))
             return
-        from coach.io.input import ConsoleInput, PushToTalk
-        self._console = ConsoleInput(self._on_line, on_eof=None)
+        from coach.io.input import ConsoleInput
+        # 앱 묶음 안에서는 콘솔 EOF(터미널이 닫힘·Ctrl+D)에 멈춘다 — Dock·메뉴가 없는(LSUIElement) 코치가 오버레이·
+        # 마우스 탭·마이크를 쥔 채 남지 않게. 밖(터미널 직접 실행)은 기존대로 EOF 를 무시한다.
+        self._console = ConsoleInput(self._on_line, on_eof=self.stop if _in_bundle() else None)
         hotkey = str(_cfg_get(self.cfg, "voice.hotkey", "") or "")
         approve_key = str(_cfg_get(self.cfg, "voice.approve_hotkey", "") or "")
+        ptt = str(_cfg_get(self.cfg, "voice.ptt", "") or "").strip()
         detail = "콘솔 텍스트"
-        if hotkey or approve_key:
-            self._ptt = PushToTalk(
-                hotkey, on_text=self._on_line,
-                on_press_no_stt=(lambda: self._on_line("/shop")),
-                approve_hotkey=approve_key, on_approve=lambda: self._on_line("/approve"),
-                use_stt=bool(_cfg_get(self.cfg, "voice.stt", False)),
-                log=self.print)
-            ok, why = self._ptt.start()
+        if hotkey or approve_key or ptt:
+            ok, why = self._start_ptt(hotkey, approve_key, ptt)
             detail += f" + {why}" if ok else f" (핫키 꺼짐: {why})"
-            if not ok:
-                self._ptt = None
         self.features.append(Feature("입력", True, detail))
+
+    def _stt_wanted(self) -> bool:
+        """설정 voice.stt: auto = faster-whisper·sounddevice 가 다 있으면 켬(스펙 §6.5), true/false 는 그대로."""
+        v = _tristate(_cfg_get(self.cfg, "voice.stt", False))
+        if v != "auto":
+            return bool(v)
+        try:
+            from coach.io.input import STT
+            return bool(STT.available()[0])
+        except Exception:
+            return False
+
+    def _start_ptt(self, hotkey: str, approve_key: str, ptt: str) -> tuple:
+        """푸시투토크 시작 → (성공, 자기 점검 설명). 성공하면 ``self._ptt``.
+
+        ptt 가 마우스 버튼("mouse4")이면 macOS 에서 마우스 PTT(듣기 전용 탭, 게임 중·롤이 맨 앞일 때만 — §6.7)를
+        먼저 시도하고, macOS 가 아니거나 실패하면(입력 모니터링 권한 등) 키보드 핫키(voice.hotkey)로 물러난다
+        (스펙 §6.5 "기존 키보드 핫키 설정도 계속 지원"). ptt 가 핫키 문자열이면 그 핫키.
+        받아쓰기: voice.stt_model(기본 medium)·voice.stt_device(기본 mps, macOS 가 아니면 auto), 그 판 챔피언 이름 힌트.
+        macOS 가 아니면 mps 가 없어 medium 이 CPU 로 돈다(문장당 약 2.7초, stt_bench) — 사용자가 voice.stt_model 을
+        직접 적지 않았으면 small 로 낮춘다(스펙 §3: 다른 플랫폼은 예전 동작 = small).
+        macOS 면 시작 때 마이크를 한 번 열었다 닫는다(``mic_check`` — 권한 대화상자를 게임 전에, 결과는 '입력' 줄에).
+        다른 OS 는 예전처럼 첫 누름에 처음 연다(스펙 §3).
+        """
+        from coach.io.input import PushToTalk
+        from coach.io.ptt_mouse import mouse_button_from_spec
+        device = str(_cfg_get(self.cfg, "voice.stt_device", "auto") or "auto")
+        model = str(_cfg_get(self.cfg, "voice.stt_model", "small") or "small")
+        if sys.platform != "darwin":
+            if device == "mps":
+                device = "auto"                 # mps 는 Apple GPU 전용 — 다른 OS 에서 매번 CPU 대체 알림이 나지 않게
+            if model == "medium" and not _cfg_user_set(self.cfg, "voice.stt_model"):
+                model = "small"                 # 내장 기본 medium 은 맥(mps) 측정값 — CPU 에서는 small(0.85초)
+        common = dict(on_text=self._on_line, on_press_no_stt=(lambda: self._on_line("/shop")),
+                      approve_hotkey=approve_key, on_approve=lambda: self._on_line("/approve"),
+                      use_stt=self._stt_wanted(), log=self.print, hint_fn=self._stt_hint,
+                      model_size=model, stt_device=device, on_device_fallback=self._on_stt_fallback,
+                      mic_check=(sys.platform == "darwin"))
+        notes = []
+        stt = None
+        if mouse_button_from_spec(ptt) is not None:
+            if sys.platform == "darwin":
+                p = PushToTalk(hotkey, ptt=ptt, enabled_fn=self._should_show, **common)
+                ok, why = p.start()
+                if ok:
+                    self._ptt = p
+                    return True, f"{why}, 게임 중·롤이 맨 앞일 때만"
+                stt = getattr(p, "stt", None)
+                notes.append(f"마우스 버튼 꺼짐: {why}")
+            else:
+                notes.append("마우스 버튼 푸시투토크는 macOS 전용")
+            ptt = ""                            # 키보드 핫키로 물러남
+        if not (hotkey or approve_key or ptt):
+            return False, "; ".join(notes) or "꺼짐"
+        p = PushToTalk(hotkey, ptt=ptt, stt=stt, **common)
+        ok, why = p.start()
+        prefix = ("; ".join(notes) + " → ") if notes else ""
+        if ok:
+            self._ptt = p
+            return True, prefix + why
+        return False, prefix + why
+
+    def _stt_hint(self) -> str:
+        """받아쓰기 힌트(whisper initial_prompt): 명령 어휘 + 그 판 챔피언 이름(``voice_text.hint_prompt``)."""
+        from coach.io.voice_text import hint_prompt
+        s = self.hub.state if self.hub is not None else None
+        return hint_prompt([p.champion for p in s.players] if s is not None else ())
+
+    def _on_stt_fallback(self, why: str) -> None:
+        """STT 가 mps → CPU 로 바뀜(한 번): 짧게 말한다(로그 한 줄은 PushToTalk 가 남긴다)."""
+        self._push_alert(STT_FALLBACK_LINE, priority=1, source="voice", ttl=30.0)
 
     def _build_source(self) -> None:
         """상태 소스: ReplaySource(--replay) 또는 LiveClient(--live), 녹화기(--record)."""
@@ -449,7 +805,8 @@ class CoachApp:
                                          + (f", 녹화 → {self.opts.record_path}" if rec else "")))
 
     def status_lines(self) -> list:
-        """자기 점검 줄."""
+        """자기 점검 줄(비용 장부 줄은 부를 때마다 지금 누적액으로)."""
+        self._refresh_ledger_feature()
         return ["코치 자기 점검:"] + [f.line() for f in self.features]
 
     # ── 출력 ──
@@ -464,10 +821,212 @@ class CoachApp:
         if not self.opts.threaded_speech:
             self.speech.speak_pending()
 
+    def _push_alert(self, text: str, *, priority: int, source: str, ttl: float, key: Optional[str] = None,
+                    dedupe_window: float = 0.0) -> bool:
+        """앱이 직접 내는 짧은 문장 → Alert → 발화 큐. 받아들였으면 True(빈 문장·중복이면 False).
+
+        created_at 은 지금 게임 시간(발화 큐 TTL 규약). 동기 발화 모드(테스트)면 바로 말한다.
+        """
+        if not text or self.speech is None:
+            return False
+        from coach.live.state import Alert
+        with self._alert_lock:
+            self._alert_n += 1
+            n = self._alert_n
+        a = Alert(key=key or f"{source}:{n}", text=text, priority=priority, created_at=self.hub.game_time(),
+                  ttl=ttl, source=source, dedupe_window=dedupe_window)
+        ok = self.speech.push(a)
+        if not self.opts.threaded_speech:
+            self.speech.speak_pending()
+        return ok
+
+    def _ack(self, text: str) -> None:
+        """받기·즉답·되묻기(``Commands(ack=…)``, 주문 클릭) → Alert(priority 0, source "ack", ttl 5).
+        교전 중에도 짧게 말한다(스펙 §6.5)."""
+        self._push_alert(text, priority=0, source="ack", ttl=ACK_TTL)
+
     def _on_line(self, line: str) -> None:
         """입력 한 줄(콘솔·STT) 처리."""
         for out in self.commands.handle(line):
             self.print(out)
+
+    # ── 채팅 읽기(채팅 스레드) ──
+    def on_chat_line(self, line: str) -> None:
+        """채팅 새 줄 → 적 주문 기록 반영 + 새 소식이면 "다리우스 노플이라고 합니다"(스펙 §6.9). [Experimental]
+
+        - 줄 앞 타임스탬프(``chat_line_game_time``)가 지금 게임 시각 기준 ``CHAT_FUTURE_TOL_S``초 미래 ~
+          ``CHAT_FRESH_S``초 과거 안일 때만 반영한다(첫 폴의 옛 줄·먼 미래로 읽힌 OCR 오독·타임스탬프 없음은 버린다).
+          반영은 그 시각 기준(``apply_chat_message(now=…)``).
+        - 스펙 §6.9 "이미 기록한 것과 같으면 조용히 갱신": 그 주문이 **이미 쿨 중으로 기록돼 있고** 채팅의 복귀 시각이
+          지금 기록보다 ``CHAT_SAME_TOL_S``초 넘게 늦지 않으면 말하지 않는다(채팅의 더 정확한 시각은 그대로 반영).
+          몇 초 늦게 기록한 주문을 팀원이 찍어도(채팅이 더 이름) 다시 말하지 않기 위해서다. 말하는 건 새 소식뿐 —
+          기록 없음·이미 돌아옴·채팅이 3초 넘게 더 늦음(다시 썼다).
+        예외는 삼키고 ``[chat]`` 로그만(읽기 스레드가 죽지 않게).
+        """
+        try:
+            self._on_chat_line(line)
+        except Exception as e:
+            self.print(f"[chat] 채팅 줄 처리 오류: {type(e).__name__}: {e}")
+
+    def _on_chat_line(self, line: str) -> None:
+        """``on_chat_line`` 본체(예외를 던질 수 있다). 규칙은 ``on_chat_line`` docstring."""
+        from coach.live.spells import normalize_spell
+        from coach.vision.chat_ocr import chat_announcement, chat_line_game_time
+        hub = self.hub
+        state = hub.state if hub is not None else None
+        tr = getattr(hub, "spells", None)
+        if state is None or tr is None or not hasattr(tr, "apply_chat_message"):
+            return
+        now = float(state.game_time)
+        t = chat_line_game_time(line)
+        if t is None or not (-CHAT_FUTURE_TOL_S <= now - t <= CHAT_FRESH_S):
+            return
+        keys = {(p.riot_id, normalize_spell(k) or k) for p in state.players for k in (p.summoner_spells or ()) if k}
+        before = {pk: self._ready_at(tr, pk[0], pk[1], now) for pk in keys}
+        res = tr.apply_chat_message(line, state, now=t)
+        if res is None or not getattr(res, "ok", False) or not res.player or not res.spell:
+            return
+        prev = before.get((res.player, res.spell))
+        after = self._ready_at(tr, res.player, res.spell, now)
+        if after is None:
+            return                                  # 채팅도 '돌아옴'(0초) → 말할 소식 없음
+        if prev is not None and after - prev <= CHAT_SAME_TOL_S:
+            if abs(after - prev) > CHAT_SAME_TOL_S:     # 같은 사용인데 시각이 꽤 고쳐졌다 → 로그만(실게임 확인용)
+                self.print(f"[chat] {res.message} — 이미 쿨 중이라 조용히 고침({after - prev:+.0f}초)")
+            return                                  # 이미 쿨 중 + 채팅이 더 늦지 않음 → 조용히 갱신(§6.9)
+        self.print(f"[chat] {res.message}")
+        p = state.find_player(res.player)
+        text = chat_announcement(getattr(p, "champion", "") or "", res.spell)
+        self._push_alert(text, priority=CHAT_ANNOUNCE_PRIORITY, source="chat", ttl=ACK_TTL,
+                         key=f"chat:{res.player}:{res.spell}:{int(after if after is not None else now)}")
+
+    @staticmethod
+    def _ready_at(tr, player: str, spell: str, now: float) -> Optional[float]:
+        """그 주문이 돌아오는 게임 시각(점 추정). 기록이 없거나 이미 돌아왔으면 None. 조회 실패도 None."""
+        try:
+            st = tr.status(player, spell, now)
+        except Exception:
+            return None
+        if not st.tracked or st.ready:
+            return None
+        return now + float(st.remaining)
+
+    # ── 오버레이(메인 스레드) ──
+    def on_overlay_message(self, msg: dict) -> None:
+        """웹 → 파이썬 메시지(호스트가 메인 스레드에서 부른다). 예외는 삼키고 ``[overlay]`` 로그만.
+
+        - ``spell_click`` → ``hub.spell_click`` → 받기 문장("오케이, 케이틀린 노플") + 바로 상태 다시 넣기.
+        - ``perf`` → 보이는 동안 fps < 30 일 때만 로그(앱 묶음이 아니면 게임 모드 감속 안내).
+        - ``minimize`` → 호스트가 창 높이·위치 파일 저장을 이미 했다(여기선 할 일 없음).
+        """
+        try:
+            kind = msg.get("type") if isinstance(msg, dict) else None
+            if kind == "spell_click":
+                self._on_spell_click(msg)
+            elif kind == "perf":
+                self._on_perf(msg)
+        except Exception as e:
+            self.print(f"[overlay] 메시지 처리 오류({type(e).__name__}: {e})")
+
+    def _on_spell_click(self, msg: dict) -> None:
+        """주문 칸 클릭(스펙 §6.3 클릭 규칙) — 기록·취소는 허브가, 받기는 발화 큐로."""
+        res = self.hub.spell_click(str(msg.get("player") or ""), str(msg.get("spell") or ""))
+        label = str(res.get("label") or "") if isinstance(res, dict) else ""
+        if label:
+            from coach.io.voice_text import ack_text
+            self._ack(ack_text(label))
+            self.print(f"[overlay] 주문 클릭: {label}")
+        else:
+            self.print("[overlay] 주문 클릭 무시(대상·주문을 모르거나 게임 상태 없음)")
+        self._overlay_push()                    # 화면이 바로 맞게(다음 0.5초 틱을 기다리지 않음)
+
+    def _on_perf(self, msg: dict) -> None:
+        """웹 rAF fps 보고. 숨김 중·보인 직후(측정 창에 멈춘 구간이 섞임)는 무시, 같은 패널은 드물게만."""
+        if not self._overlay_visible or time.monotonic() - self._visible_since < PERF_GRACE_S:
+            return
+        fps = msg.get("fps")
+        if isinstance(fps, bool) or not isinstance(fps, (int, float)) or fps >= PERF_MIN_FPS:
+            return
+        page = str(msg.get("page") or msg.get("panel") or "?")
+        now = time.monotonic()
+        if now - self._perf_logged.get(page, -1e9) < PERF_LOG_EVERY_S:
+            return
+        self._perf_logged[page] = now
+        hint = "" if _in_bundle() else (" — 앱 묶음이 아니라 롤이 맨 앞이면 macOS 게임 모드로 감속됩니다"
+                                        "(터미널에서 python -m coach --live 로 실행하면 앱 묶음으로 다시 뜹니다)")
+        self.print(f"[overlay] fps={fps:g} ({page}){hint}")
+
+    def _last_alert(self):
+        """오버레이 알림 줄: 발화 큐가 마지막으로 말한 Alert, 단 앱 공지(비용 상한 등)가 더 최근이면 그 공지."""
+        spoken = None
+        try:
+            if self.speech is not None and self.speech.spoken:
+                spoken = self.speech.spoken[-1]
+        except IndexError:
+            spoken = None
+        n = self._notice
+        if n is not None and (spoken is None or float(n["at"]) >= float(getattr(spoken, "created_at", 0.0))):
+            return n
+        return spoken
+
+    def _overlay_state(self) -> dict:
+        """지금 허브 → 오버레이 상태 JSON(공유 계약 v1)."""
+        from coach.overlay.state import overlay_state
+        return overlay_state(self.hub, last_alert=self._last_alert(),
+                             mode="replay" if self.opts.mode == "replay" else "live", icon_base=self._icon_base)
+
+    def _overlay_push(self) -> None:
+        """호스트가 있으면 지금 상태를 넣는다(아무 스레드에서나 — 호스트가 메인으로 넘긴다)."""
+        host = self._host
+        if host is None:
+            return
+        try:
+            host.push(self._overlay_state())
+        except Exception as e:
+            self.print(f"[overlay] 상태 넣기 실패: {type(e).__name__}: {e}")
+
+    def _overlay_tick(self) -> None:
+        """0.5초마다(메인 스레드): 보이기 판정(게임 중 + 롤이 맨 앞, 리플레이는 항상) → 보이면 상태 넣기."""
+        host = self._host
+        if host is None:
+            return
+        try:
+            vis = self._should_show(max_age=0.0)
+            if vis and not self._overlay_visible:
+                self._visible_since = time.monotonic()
+            self._overlay_visible = vis
+            host.set_visible(vis)
+            if vis:
+                host.push(self._overlay_state())
+        except Exception as e:
+            self.print(f"[overlay] 갱신 실패: {type(e).__name__}: {e}")
+
+    def _game_live(self) -> bool:
+        """Live Client 가 게임 진행 중으로 응답하는가(마지막 폴 성공이 ``GAME_LIVE_STALE_S`` 초 안)."""
+        t = self._last_data_at
+        return (t is not None and time.monotonic() - t <= GAME_LIVE_STALE_S
+                and self.hub is not None and self.hub.state is not None)
+
+    def _should_show(self, max_age: float = SHOW_CACHE_S) -> bool:
+        """오버레이 보이기·마우스 PTT·채팅 캡처를 켤지(스펙 §6.7, ``overlay.host.should_show``).
+
+        리플레이는 항상 True. 실게임은 게임 진행 중 + 맨 앞 앱이 롤일 때만. PTT 탭·채팅 스레드에서도 부르므로
+        ``max_age`` 초 동안은 마지막 판정을 쓴다(메인 스레드 틱은 0 으로 매번 새로). 실패는 False.
+        """
+        now = time.monotonic()
+        at, val = self._show_cache
+        if now - at < max_age:
+            return val
+        try:
+            from coach.overlay.host import frontmost_app_name, should_show
+            if self.opts.mode == "replay":
+                val = should_show("replay", True, None)
+            else:
+                val = should_show("live", self._game_live(), frontmost_app_name())
+        except Exception:
+            val = False
+        self._show_cache = (now, bool(val))
+        return bool(val)
 
     # ── 상태 처리 ──
     def on_data(self, data: dict) -> None:
@@ -478,16 +1037,26 @@ class CoachApp:
         except Exception as e:
             self.print(f"[app] parse error: {type(e).__name__}: {e}")
             return
+        self._last_data_at = time.monotonic()      # 게임 진행 중 판정(오버레이·PTT·채팅 게이트, §6.7)
         if self.recorder is not None and self.opts.mode == "replay":
             self.recorder.record(data)
         self.on_state(state)
+
+    def _quiet(self, state) -> bool:
+        """"조용히"(``hub.flags["quiet_until"]``, 게임 초) 가 아직 유효한가. "말해" 가 키를 지우므로 ``.get``."""
+        q = self.hub.flags.get("quiet_until")
+        try:
+            return q is not None and float(q) > float(state.game_time)
+        except (TypeError, ValueError):
+            return False
 
     def on_state(self, state) -> None:
         """GameState 하나를 모든 구독자·생산자에 전달."""
         self.states_seen += 1
         self.hub.set_state(state)
         self._check_champion(state)
-        in_fight = self.fight.update(state) or bool(self.hub.flags.get("fight_manual"))
+        in_fight = (self.fight.update(state) or bool(self.hub.flags.get("fight_manual"))
+                    or self._quiet(state))
         if in_fight != self.speech.in_fight:
             self.speech.set_in_fight(in_fight)
         self.hub.flags["fight"] = in_fight
@@ -520,6 +1089,10 @@ class CoachApp:
                 self.agent.on_state(state)
             except Exception as e:
                 self.print(f"[app] agent.on_state error: {e}")
+            if not self._cap_noted and self.ledger is not None:
+                from coach.agent.coach_agent import CAP_REASON
+                if getattr(self.agent, "disabled_reason", None) == CAP_REASON:
+                    self._note_cap()        # 이번 실행 중 상한 도달 → 콘솔·오버레이 알림 줄에 남긴다
         if not self.opts.threaded_speech:
             self.speech.speak_pending()
 
@@ -646,6 +1219,11 @@ class CoachApp:
                     f()
                 except Exception as e:
                     self.print(f"[app] worker start error: {e}")
+        if self.chat is not None:
+            try:
+                self.chat.start()
+            except Exception as e:
+                self.print(f"[chat] 채팅 읽기 시작 실패: {type(e).__name__}: {e}")
         if self._console is not None:
             self._console.start()
         interval = float(_cfg_get(self.cfg, "live.poll_interval", 0.5) or 0.5)
@@ -653,10 +1231,96 @@ class CoachApp:
             kw = {"stop_event": self.stop_event, "max_polls": self.opts.max_polls}
             if self.opts.mode != "replay":
                 kw["max_backoff"] = float(_cfg_get(self.cfg, "live.max_backoff", 5.0) or 5.0)
+            elif self._replay_sleep is not None:
+                kw["sleep"] = self._replay_sleep     # 오버레이 모드: 스냅샷 사이 대기를 종료 신호로 깬다
             self.src.poll(interval, self.on_data, **kw)
         except KeyboardInterrupt:
             self.print("\n중단 요청 — 종료합니다.")
         return self.states_seen
+
+    def run_with_overlay(self, host_factory: Optional[Callable] = None) -> int:
+        """오버레이 모드(스펙 §6.1): 메인 스레드 = 오버레이 호스트(AppKit 런루프), 워커 스레드 = ``run()``.
+
+        Args:
+            host_factory: ``host_factory(on_message) -> host``. host 는 ``call_every(interval, fn)``·``start()``
+                (close 까지 블록)·``push(state)``·``set_visible(bool)``·``close()`` 를 가진다(선택 속성 ``interrupted``,
+                ``icons``). None 이면 실제 ``OverlayHost``(위치 저장 ``~/.lolcoach/overlay.json``, DDragon 아이콘 캐시).
+                테스트는 가짜 호스트를 넣는다.
+        Returns:
+            처리한 상태 수(``run()`` 과 같다).
+
+        흐름: 0.5초 틱(``_overlay_tick``)을 등록 → 폴링 워커 시작 → ``host.start()``(블록). 리플레이가 끝나거나
+        /quit 이면 워커가 호스트를 닫고, Ctrl+C·종료 요청으로 호스트가 닫히면 종료 신호로 워커를 멈춘다.
+        호스트를 만들거나 띄우지 못하면 ``[overlay]`` 로그를 남기고 폴링만 계속한다(음성 코치는 계속).
+        """
+        factory = host_factory or self._default_host_factory
+        try:
+            host = factory(self.on_overlay_message)
+        except Exception as e:
+            self.print(f"[overlay] 오버레이를 만들지 못해 콘솔 모드로 계속합니다: {type(e).__name__}: {e}")
+            return self.run()
+        self._host = host
+        try:
+            icons = getattr(host, "icons", None)
+            self._icon_base = icons.base_url() if icons is not None else ""
+        except Exception:
+            self._icon_base = ""
+        self._replay_sleep = self.stop_event.wait
+        result = {"n": 0}
+
+        def work() -> None:
+            """폴링 워커: run() 이 끝나면(리플레이 끝·/quit·종료 신호) 오버레이를 닫아 메인의 start() 를 풀어 준다."""
+            try:
+                result["n"] = self.run()
+            except Exception as e:  # run() 은 예외를 삼키지만 마지막 방어선(호스트가 영원히 떠 있지 않게)
+                self.print(f"[app] 폴링 스레드 오류: {type(e).__name__}: {e}")
+            finally:
+                if not self.stop_event.is_set():
+                    self._overlay_push()        # 리플레이 끝: 마지막 장면을 넣고 닫는다
+                try:
+                    host.close()
+                except Exception as e:
+                    self.print(f"[overlay] 닫기 실패: {type(e).__name__}: {e}")
+
+        host.call_every(OVERLAY_TICK_S, self._overlay_tick)
+        self._overlay_tick()                    # 첫 상태(시작 전이면 호스트가 기억했다가 로드 후 넣는다)
+        worker = threading.Thread(target=work, name="coach-poll", daemon=True)
+        worker.start()
+        try:
+            host.start()
+        except Exception as e:
+            self.print(f"[overlay] 오버레이를 띄우지 못했습니다 — 음성 코치는 계속합니다: {type(e).__name__}: {e}")
+            self._host = None
+            try:
+                while worker.is_alive():
+                    worker.join(0.5)
+            except KeyboardInterrupt:
+                self.print("\n중단 요청 — 종료합니다.")
+        if getattr(host, "interrupted", False):
+            self.print("\n중단 요청 — 종료합니다.")
+        self.stop_event.set()
+        worker.join(WORKER_JOIN_S)
+        if worker.is_alive():
+            self.print("[app] 폴링 스레드가 아직 끝나지 않았습니다 — 그대로 종료합니다")
+        self._host = None
+        return result["n"]
+
+    def _default_host_factory(self, on_message: Callable[[dict], None]):
+        """실제 오버레이 호스트: 저장된 패널 위치(화면 밖이면 기본 위치) + DDragon 아이콘 캐시 + 설정 투명도."""
+        from coach.overlay.host import OverlayHost, current_screens
+        from coach.overlay.layout import PanelLayout
+        layout = PanelLayout.load(screens=current_screens())
+        icons = None
+        try:
+            from coach.overlay.icons import IconCache
+            ver = getattr(self.sd, "version", None)
+            if not ver:
+                from coach.data.static import resolve_version
+                ver = resolve_version("latest")
+            icons = IconCache(str(ver))
+        except Exception as e:
+            self.print(f"[overlay] 아이콘 캐시 없이 띄웁니다(이름 글자로 표시): {type(e).__name__}: {e}")
+        return OverlayHost(on_message, layout, icons, opacity=self._overlay_opacity, log_fn=self.print)
 
     def stop(self) -> None:
         """루프 정지 요청(입력 스레드·시그널에서)."""
@@ -678,13 +1342,18 @@ class CoachApp:
             else:
                 self.speech.speak_pending()
             self.speech.stop()
-        for w in (self.reco_worker, self.vision_worker):
+        for w in (self.reco_worker, self.vision_worker, self.chat):
             f = getattr(w, "stop", None) if w is not None else None
             if callable(f):
                 try:
                     f()
                 except Exception:
                     pass
+        if self._host is not None:
+            try:
+                self._host.close()
+            except Exception:
+                pass
         if self._ptt is not None:
             self._ptt.stop()
         if self.recorder is not None:
@@ -692,6 +1361,244 @@ class CoachApp:
                 self.recorder.close()
             except Exception:
                 pass
+
+
+# ─────────────────────────────── 앱 묶음 재실행(스펙 §6.1, §5 함정 4) ───────────────────────────────
+_PATH_OPTIONS = ("--config", "--record")
+
+
+def _absolute_path_args(argv: list, cwd: Optional[str] = None) -> list:
+    """``--config``/``--record`` 경로를 절대 경로로(앱 묶음 실행 파일은 저장소로 cd 한다). 다른 인자는 그대로."""
+    base = cwd or os.getcwd()
+
+    def ab(p: str) -> str:
+        return os.path.abspath(os.path.join(base, os.path.expanduser(p)))
+    out, i = [], 0
+    while i < len(argv):
+        a = str(argv[i])
+        if a in _PATH_OPTIONS and i + 1 < len(argv):
+            out += [a, ab(str(argv[i + 1]))]
+            i += 2
+            continue
+        for o in _PATH_OPTIONS:
+            if a.startswith(o + "="):
+                a = f"{o}={ab(a[len(o) + 1:])}"
+                break
+        out.append(a)
+        i += 1
+    return out
+
+
+def _relaunch_in_bundle(opts: AppOptions, argv: list, *, platform: Optional[str] = None, environ=None,
+                        tty_fn: Optional[Callable[[], Optional[str]]] = None, ensure: Optional[Callable] = None,
+                        runner: Optional[Callable] = None) -> Optional[int]:
+    """live + 오버레이 켬 + macOS + 앱 묶음 밖이면 LSUIElement 앱 묶음으로 다시 띄우고 그 종료 코드를 돌려준다.
+
+    해당하지 않으면(리플레이·``--no-overlay``·다른 OS·이미 묶음 안·오버레이 불가) None — 호출자는 이 프로세스에서
+    그대로 실행한다. 터미널(tty)이 아니거나 묶음을 못 만들면 알리고 None(이 프로세스에서 띄움 — 게임 모드 감속 가능).
+    ``open`` 명령에는 API 키 값이 들어 있으므로 화면에는 ``redact_command`` 결과만 찍는다.
+
+    Args:
+        opts: 명령줄 옵션(설정 파일 경로·mode·no_overlay 를 본다). argv: 코치에 넘길 원래 인자.
+        platform / environ / tty_fn / ensure / runner: 테스트 주입(기본 ``sys.platform`` / ``os.environ`` /
+            ``bundle.current_tty`` / ``bundle.ensure_bundle`` / ``_run_bundle``).
+    """
+    if opts.mode != "live" or opts.no_overlay or (platform or sys.platform) != "darwin":
+        return None
+    env = os.environ if environ is None else environ
+    if _in_bundle(env):
+        return None
+    cfg, _f = _probe_config(opts.config_path)
+    on, _why = _overlay_decision(cfg, opts)
+    if not on:
+        return None
+    from coach.overlay import bundle
+    say = opts.print_fn
+    tty = (tty_fn or bundle.current_tty)()
+    if not tty:
+        say("[overlay] 표준 입력이 터미널(tty)이 아니라 앱 묶음으로 다시 띄우지 않고 이 프로세스에서 오버레이를 띄웁니다 "
+            "— 롤이 맨 앞이면 게임 모드로 감속될 수 있습니다(터미널에서 실행하세요).")
+        return None
+    try:
+        (ensure or bundle.ensure_bundle)(sys.executable, str(REPO_ROOT))
+    except OSError as e:
+        say(f"[overlay] 앱 묶음을 만들지 못해 이 프로세스에서 띄웁니다: {type(e).__name__}: {e}")
+        return None
+    cmd = bundle.relaunch_command(_absolute_path_args(list(argv)), tty, environ=env)
+    say(f"[overlay] 앱 묶음({bundle.BUNDLE_PATH.name})으로 다시 띄웁니다(게임 모드 감속 회피). 종료: Ctrl+C 또는 /quit")
+    say("[overlay] " + " ".join(bundle.redact_command(cmd)))
+    return (runner or _run_bundle)(cmd, say)
+
+
+def _bundle_apps() -> list:
+    """실행 중인 코치 앱 묶음 인스턴스 [(pid, NSRunningApplication)]. AppKit 이 없거나 실패하면 []."""
+    try:
+        import AppKit
+        from coach.overlay.bundle import BUNDLE_ID
+        apps = AppKit.NSRunningApplication.runningApplicationsWithBundleIdentifier_(BUNDLE_ID) or []
+        return [(int(a.processIdentifier()), a) for a in apps]
+    except Exception:
+        return []
+
+
+def _pid_alive(pid: int) -> bool:
+    """프로세스가 살아 있는가(``kill(pid, 0)``)."""
+    try:
+        os.kill(int(pid), 0)
+    except ProcessLookupError:
+        return False
+    except OSError:
+        return True
+    return True
+
+
+# 부모(터미널 쪽)가 받는 '멈춤' 신호: Ctrl+C·터미널 창 닫힘·종료 요청. 셋 다 앱 묶음에는 가지 않는다(LaunchServices 가
+# 띄운 앱은 터미널 프로세스 그룹 밖) → 부모가 받아서 앱 묶음을 끈다. 이유 문구는 콘솔 안내용.
+_STOP_SIGNALS = {"SIGINT": "중단 요청(Ctrl+C)", "SIGHUP": "터미널이 닫힘(SIGHUP)", "SIGTERM": "종료 신호(SIGTERM)"}
+
+
+def _quiet_say(say: Callable[[str], None]) -> Callable[[str], None]:
+    """출력이 실패해도(닫힌 터미널에 쓰기 — SIGHUP 뒤 EIO 등) 삼키는 say. 정리 경로가 출력 때문에 멈추지 않게."""
+    def f(s: str) -> None:
+        try:
+            say(s)
+        except Exception:
+            pass
+    return f
+
+
+def _stop_bundle_apps(targets: dict, say: Callable[[str], None], *, alive_fn: Callable[[int], bool] = _pid_alive,
+                      sleep: Callable[[float], Any] = time.sleep, exit_s: float = 8.0,
+                      hurry: Callable[[], bool] = lambda: False) -> list:
+    """앱 묶음 인스턴스들(``{pid: NSRunningApplication}``)에 종료 요청(``terminate``)을 보내고 끝날 때까지 기다린다.
+
+    앱 쪽은 종료 요청을 오버레이 닫기 → 정리(shutdown) 로 받는다(``applicationShouldTerminate_``). ``exit_s`` 안에
+    안 끝나거나 기다리는 중 ``hurry()`` 가 참이면(멈춤 신호를 또 받음) ``forceTerminate``. 강제 종료한 pid 목록을 돌려준다.
+    """
+    for app in targets.values():
+        try:
+            app.terminate()
+        except Exception:
+            pass
+    deadline = time.monotonic() + exit_s
+    try:
+        while any(alive_fn(pid) for pid in targets) and time.monotonic() < deadline and not hurry():
+            sleep(0.1)
+    except KeyboardInterrupt:
+        pass
+    left = [pid for pid in targets if alive_fn(pid)]
+    for pid in left:
+        try:
+            targets[pid].forceTerminate()
+        except Exception:
+            pass
+    if left:
+        say("[overlay] 앱 묶음 코치가 제때 끝나지 않아 강제 종료했습니다.")
+    return left
+
+
+def _terminate_new_bundle_apps(before: set, say: Callable[[str], None], *, apps_fn: Callable = _bundle_apps,
+                               alive_fn: Callable[[int], bool] = _pid_alive, sleep: Callable[[float], Any] = time.sleep,
+                               appear_s: float = 3.0, exit_s: float = 8.0,
+                               hurry: Callable[[], bool] = lambda: False) -> None:
+    """이번에 띄운 앱 묶음 인스턴스(``before`` 에 없던 pid)를 끈다(``_stop_bundle_apps``). 막 띄워 아직 안 보이면
+    ``appear_s`` 동안 찾는다."""
+    targets: dict = {}
+    deadline = time.monotonic() + appear_s
+    while True:
+        targets = {pid: app for pid, app in apps_fn() if pid not in before}
+        if targets or time.monotonic() >= deadline:
+            break
+        sleep(0.1)
+    if not targets:
+        say("[overlay] 끌 앱 묶음 코치를 찾지 못했습니다.")
+        return
+    _stop_bundle_apps(targets, say, alive_fn=alive_fn, sleep=sleep, exit_s=exit_s, hurry=hurry)
+
+
+def _run_bundle(cmd: list, say: Callable[[str], None], *, popen: Callable = subprocess.Popen,
+                apps_fn: Callable = _bundle_apps, alive_fn: Callable[[int], bool] = _pid_alive,
+                sleep: Callable[[float], Any] = time.sleep) -> int:
+    """``open -W …`` 를 실행하고 끝날 때까지 기다린다. 종료 코드(``open`` 의 것, 멈춤 신호면 128+신호 번호)를 돌려준다.
+
+    - 시작 전: 같은 번들 ID 의 옛 인스턴스(부모가 Ctrl+C 외 경로로 죽어 남은, 보이지 않는 코치)가 있으면 한 줄 알리고
+      끈다 — ``open -n`` 이 매번 새 인스턴스를 띄워 겹치지 않게(코치는 한 번에 하나).
+    - 기다리는 동안: Ctrl+C(SIGINT)·터미널 닫힘(SIGHUP)·종료(SIGTERM)는 터미널 쪽(이 프로세스·``open``)에만 가고 앱 묶음
+      에는 가지 않는다(Task 3 확인). 그래서 셋을 '기록만 하는' 처리기로 받아, 오면 이번에 띄운 앱 묶음 인스턴스를
+      ``terminate`` 한다(정리 중 또 오면 강제 종료). ``open`` 이 신호로 먼저 끝나도 같은 경로. 처리기는 끝에 원래대로
+      돌려놓는다(메인 스레드가 아니면 처리기 없이 KeyboardInterrupt 로만 받는다).
+    - 출력 실패(닫힌 터미널)는 삼킨다.
+    """
+    say = _quiet_say(say)
+    leftover = dict(apps_fn())
+    if leftover:
+        say(f"[overlay] 이전 코치(앱 묶음, pid {', '.join(str(p) for p in sorted(leftover))})가 남아 있어 끕니다.")
+        _stop_bundle_apps(leftover, say, alive_fn=alive_fn, sleep=sleep)
+    before = {pid for pid, _app in apps_fn()}        # 끄지 못한 것은 이후에도 건드리지 않는다
+    got: list = []                                    # 받은 멈춤 신호 번호(순서대로)
+    prev: dict = {}
+    for name in _STOP_SIGNALS:
+        sig = getattr(signal, name, None)
+        if sig is None:
+            continue
+        try:
+            prev[sig] = signal.signal(sig, lambda signum, frame: got.append(int(signum)))
+        except (ValueError, OSError):
+            pass
+    proc = None
+    rc: Optional[int] = None
+    try:
+        try:
+            proc = popen(cmd)
+            while not got:
+                try:
+                    rc = proc.wait(timeout=0.2)
+                    break
+                except subprocess.TimeoutExpired:
+                    continue
+            if rc is not None and rc < 0 and not got:
+                got.append(-rc)                  # open 이 신호로 먼저 끝남 — 앱은 아직 돌 수 있다
+        except KeyboardInterrupt:
+            got.append(int(signal.SIGINT))
+        if not got:
+            return int(rc or 0)
+        sig = got[0]
+        names = {int(getattr(signal, n)): why for n, why in _STOP_SIGNALS.items() if hasattr(signal, n)}
+        say(f"\n{names.get(sig, f'신호 {sig}')} — 앱 묶음 코치를 끕니다.")
+        try:
+            _terminate_new_bundle_apps(before, say, apps_fn=apps_fn, alive_fn=alive_fn, sleep=sleep,
+                                       hurry=lambda: len(got) > 1)
+        except KeyboardInterrupt:
+            pass
+        if proc is not None:
+            try:
+                proc.wait(timeout=2.0)
+            except Exception:
+                try:
+                    proc.kill()
+                except Exception:
+                    pass
+        return 128 + sig
+    finally:
+        for s, h in prev.items():
+            try:
+                signal.signal(s, h)
+            except (ValueError, OSError, TypeError):
+                pass
+
+
+def _reset_usage(say: Callable[[str], None]) -> int:
+    """LLM 비용 장부(``~/.lolcoach/usage.json``)를 0 으로. 코치를 끈 상태에서 쓴다(도는 코치는 재시작해야 LLM 이 다시 켜진다)."""
+    from coach.agent.usage_ledger import UsageLedger
+    led = UsageLedger()
+    before = led.total
+    led.reset()
+    where = str(led.path).replace(str(Path.home()), "~", 1)
+    if led.last_error:
+        say(f"비용 장부: {led.last_error}")
+        return 1
+    say(f"비용 장부를 초기화했습니다: ${before:.2f} → $0.00 ({where}). 코치가 돌고 있었다면 다시 실행하세요.")
+    return 0
 
 
 def main(argv: Optional[list] = None) -> int:
@@ -702,6 +1609,8 @@ def main(argv: Optional[list] = None) -> int:
     g = ap.add_mutually_exclusive_group(required=True)
     g.add_argument("--live", action="store_true", help="실게임 Live Client API 폴링")
     g.add_argument("--replay", metavar="JSONL", help="녹화 파일 재생(.jsonl / .jsonl.gz)")
+    g.add_argument("--reset-usage", action="store_true",
+                   help="LLM 비용 장부(~/.lolcoach/usage.json)를 0 으로 초기화하고 끝낸다(코치를 끈 상태에서)")
     ap.add_argument("--speed", type=float, default=1.0, help="재생 배속(0=대기 없이)")
     ap.add_argument("--record", metavar="OUT", help="폴 결과 녹화 파일(.jsonl[.gz])")
     ap.add_argument("--no-llm", action="store_true", help="LLM 코치 끄기")
@@ -710,10 +1619,19 @@ def main(argv: Optional[list] = None) -> int:
     ap.add_argument("--text-only", action="store_true", help="TTS 대신 콘솔 출력")
     ap.add_argument("--no-input", action="store_true", help="콘솔 입력 스레드 끄기")
     ap.add_argument("--config", metavar="YAML", help="사용자 설정 오버라이드 파일")
+    ap.add_argument("--no-overlay", action="store_true", help="게임 위 오버레이 끄기(macOS)")
+    ap.add_argument("--no-chat", action="store_true", help="채팅 읽기(화면 OCR) 끄기")
+    ap.add_argument("--llm-model", metavar="MODEL", help="LLM 모델(설정 agent.model 대신, 예 claude-haiku-5-5)")
     a = ap.parse_args(argv)
+    if a.reset_usage:
+        return _reset_usage(lambda s: print(s, flush=True))
     opts = AppOptions(mode="replay" if a.replay else "live", replay_path=a.replay, speed=a.speed,
                       record_path=a.record, no_llm=a.no_llm, no_vision=a.no_vision, text_only=a.text_only,
-                      no_input=a.no_input, no_reco=a.no_reco, config_path=a.config)
+                      no_input=a.no_input, no_reco=a.no_reco, config_path=a.config,
+                      no_overlay=a.no_overlay, no_chat=a.no_chat, llm_model=a.llm_model)
+    rc = _relaunch_in_bundle(opts, list(sys.argv[1:] if argv is None else argv))
+    if rc is not None:
+        return rc
     app = CoachApp(opts)
     try:
         for line in app.build():
@@ -723,7 +1641,7 @@ def main(argv: Optional[list] = None) -> int:
         return 2
     opts.print_fn("입력: 질문을 치거나 '적 원딜 플' 같은 명령, /help. 종료: /quit 또는 Ctrl+C")
     try:
-        n = app.run()
+        n = app.run_with_overlay() if app.overlay_enabled else app.run()
     finally:
         app.shutdown()
     opts.print_fn(f"종료(상태 {n}개 처리, 알림 {app.alerts_pushed}개).")

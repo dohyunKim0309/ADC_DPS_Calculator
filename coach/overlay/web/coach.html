@@ -1,0 +1,24 @@
+<!DOCTYPE html>
+<html lang="ko"><head><meta charset="utf-8">
+<!-- 원딜 코치 패널(지금 살 것 · 타이머 · 알림 한 줄). 호스트가 window.coach.update(state) 로 데이터를 넣는다(overlay.js).
+     coach-panel-size = 이 화면을 담을 창 크기(px). 내용은 이 크기에 딱 맞게 짰다. -->
+<meta name="coach-panel-size" content="290x256">
+<title>원딜 코치</title>
+<link rel="stylesheet" href="overlay.css"></head>
+<body data-page="coach">
+<div class="panel" id="panel">
+  <div class="hdr"><span class="logo"></span><span class="title">원딜 코치</span><span class="clk" id="clk">--:--</span><span class="min" id="min" role="button" aria-label="접기"></span></div>
+  <div class="body">
+    <div class="sec">
+      <div class="lbl">지금 구매</div>
+      <div id="buy"><div class="idle">추천 대기 중</div></div>
+    </div>
+    <div class="sec">
+      <div class="lbl">타이머</div>
+      <div id="timers"></div>
+    </div>
+    <div class="alert stale" id="alert"><span class="bell"></span><span class="txt">알림 없음</span></div>
+  </div>
+</div>
+<script src="overlay.js"></script>
+</body></html>

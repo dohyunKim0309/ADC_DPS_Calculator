@@ -51,7 +51,7 @@
                           {"key": "SummonerHeal",  "phase": "ready",    "remaining": 0.0,   "total": 0.0}]}]
 }
 ```
-- `buy`·`alert` 는 없으면 `null`. 타이머 `seconds`: `null`=모름/해당 없음, `0`=출현.
+- `buy`·`alert` 는 없으면 `null`. `buy.to_complete` = `max(0, 목표의 남은 조합 비용(보유 하위템 반영) − gold)` — "보유 골드를 다 쓰고도 더 필요한 골드"(시안 문구 "완성까지 1,760g"). `to_complete`·`mdpg` 는 null 가능. 세 번째 타이머 키는 유충이 남아 있으면 `grubs`, 이후 `herald`. 타이머 `seconds`: `null`=모름/해당 없음, `0`=출현.
 - 주문 `phase`: `"ready"` | `"cooldown"`(숫자 카운트다운: `remaining`=통찰 있다면 남은 초, `total`=그 쿨) | `"maybe"`(주황 `?`: `remaining`=통찰 없다면 남은 초, `total`=두 쿨의 차).
 - 아이콘 경로(웹이 조합): `icon_base + "champion/<Key>.png"`, `"spell/<Key>.png"`, `"item/<id>.png"`. 파일이 없으면 웹은 이름 글자를 그린다.
 - 웹 → 파이썬 메시지(`window.webkit.messageHandlers.coach.postMessage`): `{"type":"spell_click","player":<id>,"spell":<key>}`, `{"type":"minimize","panel":"coach"|"spells","value":bool}`.

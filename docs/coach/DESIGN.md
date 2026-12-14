@@ -1,6 +1,6 @@
 # LoL 실시간 원딜 코치 (`coach/`) — 설계 문서
 
-> 상태: v0.3 (2026-12-13, 구현 반영). 사용 안내는 `docs/coach/README.md`. 이 문서가 모듈 간 **인터페이스 계약의 정본**이다.
+> 상태: v0.4 (2026-12-14, 음성 입력·게임 위 오버레이·채팅 읽기 반영 — §9). 사용 안내는 `docs/coach/README.md`. 이 문서가 모듈 간 **인터페이스 계약의 정본**이다.
 > 구현 중 계약을 바꿔야 하면 이 문서를 먼저 고치고 변경 사유를 맨 아래 변경 이력에 남긴다.
 
 ## 0. 목적과 경계
@@ -19,7 +19,9 @@
 게임 메모리 읽기·패킷 분석·입력 자동화는 하지 않는다. Riot 서드파티 정책상 제재 위험은 사용자가 감수.
 
 실행 환경: **사용자 PC — Windows 또는 macOS**(게임과 같은 머신, 2026-12-13 macOS 포팅), Python ≥ 3.10.
-플랫폼별 부분은 TTS(pyttsx3 / `say`)·핫키(keyboard / pynput)·캡처(dxcam·mss / Quartz+mss)뿐이다. 개발/테스트는 Linux 컨테이너에서
+플랫폼별 부분은 TTS(pyttsx3 / `say`)·핫키(keyboard / pynput)·캡처(dxcam·mss / Quartz+mss)와, **macOS 전용 기능**
+(게임 위 오버레이·마우스 옆 버튼 PTT·채팅 OCR — §9)이다. macOS 전용 기능은 import 를 함수 안에서 하고, 없으면
+`(False, 사유)` 로 그 기능만 끈다(다른 플랫폼에서는 예전 동작 그대로). 개발/테스트는 Linux 컨테이너에서
 픽스처(녹화된 API 응답·합성 미니맵)로 한다 → **모든 모듈은 게임 없이 테스트 가능해야 한다.**
 
 ## 1. 디렉터리
@@ -56,6 +58,20 @@ coach/
   reco/types.py · targets.py · worker.py · variables.py  ← Recommendation 계약, 대표 타깃, 백그라운드 워커,
                          추천 → 규칙 변수
   threat/api.py · my_burst.py · enemy_burst.py · spell_table.json  ← 킬각(§8)
+  overlay/             ← 2026-12-14 게임 위 오버레이(§9, macOS)
+    state.py           overlay_state(hub) → 상태 JSON(§9.2, 순수 함수 — 플랫폼 무관)
+    web/               coach.html · spells.html · overlay.css · overlay.js(화면 전부) + preview.html · preview_state.js
+    host.py            OverlayHost: NSPanel + WKWebView 두 개, 끌기·접기·클릭 게이트, should_show(§6.7)
+    layout.py          PanelLayout: 패널 위치·접힘 저장(~/.lolcoach/overlay.json), 화면 밖이면 기본 위치
+    icons.py           IconCache: DDragon 챔피언·주문·아이템 아이콘 → ~/.lolcoach/icons/<버전>/
+    bundle.py          LoLCoach.app 앱 묶음(LSUIElement) 만들기·서명·open 명령(§9.4)
+    preview.py         python -m coach.overlay.preview — 게임 없이 예시 상태로 두 패널 띄우기
+  io/ptt_mouse.py      MouseButtonPTT: 마우스 옆 버튼 듣기 전용 CGEventTap(§9.5)
+  io/voice_text.py     받아쓰기 보정(말투 "케틀 노플" → 명령), whisper 힌트, 받기 문장
+  io/stt_bench.py      python -m coach.io.stt_bench — 받아쓰기 모델·장치별 지연·정확도 측정
+  config/aliases.yaml  챔피언 줄임말·"노+주문"·명령 어휘(데이터)
+  agent/usage_ledger.py 실행 간 누적 LLM 비용 장부(§9.7)
+  vision/chat_ocr.py   채팅 영역 캡처 + macOS Vision 문자 인식 → 적 주문 줄(§9.6)
 tests/coach/           각 모듈 테스트(픽스처: tests/coach/fixtures/)
 docs/coach/            설계·조사 문서
 ```
@@ -217,7 +233,9 @@ LLM 은 `propose_rule_change` 도구로 diff 를 제안 → 사용자 승인 시
 - 제한: 도구 루프 3회, max_tokens ~400, 최근 6턴 유지, 게임당 호출 예산. `tool_choice: auto` + `strict: true`,
   `stop_reason == "refusal"` 처리. 스트리밍 + 첫 문장부터 TTS. 지연 목표: 질문 ≤2초, 브리핑 ≤5초.
 - LLM 금지: 숫자 직접 계산, rules.yaml 직접 쓰기, 우선순위 0 알림, 교전 중 발화.
-- 입력: v1 은 푸시투토크 핫키 + 텍스트. 한국어 STT 는 선택 기능(게임 소리와 섞이면 정확도가 낮다).
+- 입력: 콘솔 텍스트 + 푸시투토크. 2026-12-14 부터 macOS 는 마우스 옆 버튼 + 한국어 받아쓰기가 기본이고(§9.5),
+  즉답 명령("지금 뭐 사?", "용 언제?")은 LLM 을 거치지 않는다. 받아쓰기는 게임 소리와 섞이면 정확도가 낮을 수 있다.
+- 자격 증명·비용: `agent.credentials`(auto|env|pi), 실행 간 누적 비용 장부와 상한(§9.7).
 - 원칙: 숫자는 도구 결과만 인용(환각 금지), 답은 짧게(음성 1~2문장), 게임 중엔 결정을 대신 내리기보다 근거와 함께 권고.
 
 ## 7. 미니맵 (vision/)
@@ -252,6 +270,139 @@ vision(`enemy_jungle_last_seen_zone`, `enemy_jungle_seen_ago`, `enemies_near_bot
 - 스킬 계수: CDragon bin + DDragon 툴팁에서 추출한 `threat/spell_table.json`(피해 스킬 522/563 파싱),
   재생성 `python -m coach.threat.build_spell_table`. 판정: 콤보/내 체력 ≥100% 위험, ≥60% 주의.
 
+## 9. 음성 입력 + 게임 위 오버레이 + 채팅 읽기 (2026-12-14, macOS)
+
+설계 근거·결정은 스펙 `docs/superpowers/specs/2026-12-14-coach-voice-overlay-design.md`, 작업 분할은 계획
+`docs/superpowers/plans/2026-12-14-coach-voice-overlay.md`. 이 절은 그 결과로 생긴 **모듈 계약**만 적는다.
+
+### 9.1 오버레이 모듈 (`coach/overlay/`)
+
+| 모듈 | 계약 |
+|---|---|
+| `state.py` | `overlay_state(hub, *, last_alert=None, mode="live", icon_base="") -> dict` — §9.2 JSON. 순수 함수(읽기만), 칸(buy/timers/alert/enemies)별 예외를 삼키고 그 칸만 비운다. 게임 없음 → `buy/alert` None, 목록 빈 값. NaN/inf 없음 |
+| `web/` | `coach.html`(코치 패널 290×256) · `spells.html`(적 주문 패널 140×272) — 크기는 `<meta name="coach-panel-size">`. 공용 `overlay.css`·`overlay.js`. 모양은 전부 웹이 맡고 파이썬은 데이터만 넣는다. 200ms 자체 틱으로 남은 시간을 줄이고, DOM 은 구조가 바뀔 때만 다시 만든다. 클릭은 예상 모양을 먼저 보인다(호스트 확인 또는 1.5초까지). 같은 주문 칸을 300ms 안에 다시 누르면 무시. 저축 추천(`buy.now` 빈 목록)은 "골드 모으기" |
+| `host.py` | `OverlayHost(on_message, layout, icons, opacity=0.8)`: `.call_every(interval, fn)`(start 전에 등록) · `.start()`(메인 스레드, close 까지 블록) · `.push(state)` · `.set_visible(bool)` · `.close()`(push/set_visible/close 는 아무 스레드에서). `should_show(mode, game_live, frontmost)`(리플레이 = 항상, 실게임 = 진행 중 + 맨 앞 앱 이름에 "league of legends"). `OverlayHost.available()` = (bool, 사유) |
+| `layout.py` | `PanelLayout.load(path=~/.lolcoach/overlay.json, screens=…)` · `.get/.set/.save/.fit`. 좌표 = 전역 좌상단 원점 포인트. 머리줄 잡는 점이 어느 화면에도 없으면 그 패널만 기본 위치(36,16)/(36,282) |
+| `icons.py` | `IconCache(version, root=~/.lolcoach/icons)`: `.base_url()`, `.ensure(kind, key) -> Path|None`, `.ensure_for_state(state)`(뒤 스레드). PNG 확인·키 화이트리스트·실패 키 재시도 간격 |
+| `bundle.py` | `ensure_bundle(python, repo)`(바뀔 때만 다시 쓰고 ad-hoc 서명), `relaunch_command(argv, tty)` = `open -W -n -g [--env …] --stdin/--stdout/--stderr <tty> <BUNDLE> --args …`, `redact_command`, `in_bundle()`. 번들 ID `local.lolcoach.coach`, Info.plist `LSUIElement` + `NSMicrophoneUsageDescription` |
+| `preview.py` | `python -m coach.overlay.preview [--seconds N] [--state P] [--opacity F]` — 픽스처 상태로 두 패널, 클릭 규칙 흉내 |
+
+창 설정(스펙 §5 실측): `NSPanel`(Borderless|NonactivatingPanel), `canBecomeKeyWindow/MainWindow=False`, 뷰
+`acceptsFirstMouse_=True`, `setHidesOnDeactivate_(False)`, 컬렉션 동작 `CanJoinAllSpaces|FullScreenAuxiliary|Stationary|IgnoresCycle`,
+**레벨 `CGShieldingWindowLevel()+1` 을 맨 마지막에**(`setFloatingPanel_` 이 레벨을 3 으로 덮어쓴다). 롤 창 레벨은 전체 화면 =
+`CGShieldingWindowLevel()`, 테두리 없음 = 1000 이라 shield+1 이면 **두 모드 모두** 위에 뜬다. 레벨은 비동기로 반영되므로
+0.6초 뒤 한 번 확인한다. 띄우기 직전 맨 앞 앱을 기억했다가 우리가 활성이 되면 그 앱을 다시 활성화한다(포커스 보호).
+코치 패널은 30Hz 로 커서를 보고 머리줄(위 26px) 위일 때만 클릭을 받는다(본문은 클릭 통과). 끌기는 머리줄(오른쪽 22px
+접기 버튼 제외) 위 투명 뷰의 `performWindowDragWithEvent_`. 주문 패널 높이는 적 행 수에 맞춘다(빈 영역이 게임 클릭을 막지 않게).
+웹 파일은 `~/.lolcoach/overlay-web/` 로 복사하고 WKWebView 읽기 허용은 `~/.lolcoach` 하나로 좁힌다(홈·`~/.pi` 를 열지 않음).
+
+### 9.2 상태 JSON 계약 (파이썬 ↔ 웹, v1)
+
+```json
+{
+  "v": 1,
+  "mode": "live",
+  "game_time": 872.5,
+  "icon_base": "file:///Users/<u>/.lolcoach/icons/16.24.1/",
+  "buy": {"target": {"id": 6672, "name": "크라켄 학살자"},
+          "now": [{"id": 1043}, {"id": 1042}], "cost": 950, "gold": 1240,
+          "affordable": true, "to_complete": 1760, "mdpg": 78.2},
+  "timers": [{"key": "cannon", "label": "대포 웨이브", "seconds": 42.0},
+             {"key": "dragon", "label": "드래곤 · 화염", "seconds": 95.0},
+             {"key": "grubs",  "label": "공허 유충", "seconds": null},
+             {"key": "baron",  "label": "내셔 남작", "seconds": 328.0}],
+  "alert": {"text": "대포 웨이브 20초 전", "at": 860.0},
+  "enemies": [{"id": "riot#id", "champion": "Caitlyn", "name": "케이틀린", "position": "원딜",
+               "spells": [{"key": "SummonerFlash", "phase": "cooldown", "remaining": 128.0, "total": 254.2},
+                          {"key": "SummonerHeal",  "phase": "ready",    "remaining": 0.0,   "total": 0.0}]}]
+}
+```
+- `buy`·`alert` 는 없으면 `null`. `buy.now` 가 빈 목록이면 저축 추천(`cost` 0). `buy.to_complete` = `max(0, 목표의 남은 조합 비용
+  (보유 하위템 반영) − gold)` — "보유 골드를 다 쓰고도 더 필요한 골드"("완성까지 1,760g"). `to_complete`·`mdpg` 는 null 가능.
+  세 번째 타이머 키는 유충이 남아 있으면 `grubs`, 이후 `herald`. 타이머 `seconds`: `null` = 모름/해당 없음, `0` = 출현.
+  드래곤 속성은 알 때만 라벨에 붙는다(`GameState.map_terrain` = `gameData.mapTerrain`, "Default"/없음이면 "드래곤"만).
+- 주문 `phase`: `"ready"` | `"cooldown"`(숫자 카운트다운: `remaining` = 통찰 있다면 남은 초, `total` = 그 쿨) | `"maybe"`(주황 `?`:
+  `remaining` = 통찰 없다면 남은 초, `total` = 두 쿨의 차). 계산은 `SummonerSpellTracker.phase(player, spell, now)`.
+- 아이콘 경로(웹이 조합): `icon_base + "champion/<Key>.png"`, `"spell/<Key>.png"`, `"item/<id>.png"`. 파일이 없으면 이름 글자.
+- 웹 → 파이썬(`window.webkit.messageHandlers.coach.postMessage`): `{"type":"spell_click","player":<id>,"spell":<key>}`,
+  `{"type":"minimize","panel":"coach"|"spells","value":bool}`, `{"type":"perf","page":…,"fps":…}`(5초마다). 호스트가 `panel` 을 붙여 넘긴다.
+- 파이썬 → 웹: `window.coach.update(<state JSON>)`, `window.coach.setMinimized(<bool>)`(메시지를 되돌려 보내지 않음).
+  머리줄 높이 26px 고정(호스트가 끌기 영역으로 쓴다).
+- 예시: `tests/coach/fixtures/overlay/state_example.json`(실제 `overlay_state()` 출력). 웹 렌더 테스트는 헤드리스 크롬이 있을 때만 돈다.
+- 주문 클릭 규칙(`SummonerSpellTracker.click` → `CoachHub.spell_click(player, spell) -> {"status","label"}`): ready → 사용 기록,
+  cooldown → 취소(undo), maybe → `report_observed_ready` 로 통찰 추론 후 새 사용("reused"). 음성 "케틀 플"이 maybe 구간에 와도 같다.
+
+### 9.3 스레드 모델 (오버레이 모드)
+
+| 스레드 | 하는 일 |
+|---|---|
+| **메인** = AppKit 런루프 | `OverlayHost.start()`. 0.5초 타이머 `_overlay_tick`: `should_show` → `set_visible`, 보이면 `push(overlay_state(…))`. 웹 메시지(`on_overlay_message`): 주문 클릭 → 허브 → 받기 문장 + 바로 push. 예외는 삼키고 `[overlay]` 로그 |
+| `coach-poll` | 기존 `run()`: 폴 → `hub.set_state` → 동기 구독자(timers·spells·rules) → 발화 큐. 리플레이 끝·`/quit` 이면 `host.close()`. 호스트가 닫히면(Ctrl+C·종료 Apple Event) `stop_event` → 최대 5초 join |
+| `coach-mouse-ptt` | 옆 버튼 듣기 전용 탭(전용 CFRunLoop). 누름 → 녹음 시작(sounddevice 콜백 스레드), 뗌 → 받아쓰기 스레드 → `Commands.handle`(RLock 으로 콘솔·음성·오버레이 직렬화). `enabled_fn = _should_show`(0.5초 캐시) |
+| `chat-ocr` | 1초마다(보일 때만) 캡처 → Vision → 새 줄 → `on_chat_line` |
+| `coach-speech` | 발화 큐(우선순위·TTL·교전 억제). 받기·채팅 소식은 priority 0 이라 교전 중에도 말한다 |
+| 그 밖 | `coach-console-input`, `coach-agent`(LLM), `coach-stt-warmup`(모델 미리 올리기), `coach-mic-probe`(시작 때 마이크 확인), 추천 워커(별도 프로세스) |
+
+오버레이가 꺼지면(비 macOS, `--no-overlay`, 리플레이 배속 0, 테스트) `run()` 이 지금처럼 메인 스레드에서 돈다.
+주문 추적기는 메인(클릭, 허브 락)·폴·입력·채팅 스레드가 함께 고친다 — 공통 락 하나는 없고 `on_state` 가 목록 사본을 돌아
+위험은 낮다고 본다. PTT·채팅 스레드의 맨 앞 앱 조회는 캐시(0.5초)로 줄였다 [Hypothesis: 비메인 스레드 조회 안전].
+
+### 9.4 게임 모드 함정과 앱 묶음
+
+- **발견**(2026-12-14 시험 창): 롤이 맨 앞이면 macOS 게임 모드(`gamepolicyd`)가 터미널에서 띄운 python
+  (`anon<python3.10>`)을 백그라운드로 취급해 **파이썬 타이머 60 → 8~14Hz, WKWebView 60 → 2.5fps**. `NSProcessInfo` 활동
+  선언으로는 풀리지 않았다.
+- **해결**: LSUIElement `.app` 묶음을 `open`(LaunchServices)으로 실행하면 `app<…>` 로 분류되어 같은 조건에서 60Hz/60fps.
+  `python -m coach --live`(오버레이 켬, macOS, tty 있음)는 `~/.lolcoach/LoLCoach.app` 으로 자기 자신을 다시 띄운다
+  (`_relaunch_in_bundle`). 실행 파일은 sh 스크립트(`LOLCOACH_IN_BUNDLE=1`, 저장소로 cd, `.venv` python `-m coach`).
+- 터미널 입출력은 `open -W --stdin/--stdout/--stderr <tty>` 로 잇는다(바탕화면에서 확인). `-g` 로 앞으로 가져오지 않는다.
+  앱은 터미널 환경을 물려받지 않아 `LOLCOACH_*`·`ANTHROPIC_*` 만 `--env` 로 넘긴다(값은 `ps` 에 보임, 출력은 `redact_command`).
+- 종료(`_run_bundle`): 부모가 SIGINT·SIGHUP·SIGTERM 을 받거나 `open` 이 신호로 죽으면 새로 띄운 묶음 인스턴스에
+  `terminate()`(8초 뒤 `forceTerminate`, 두 번째 신호면 바로). 시작 전 남아 있는 인스턴스도 끈다. 묶음 안에서는 콘솔 EOF 에 멈춘다.
+- [Hypothesis] 묶음이 게임 중에도 `app<…>` 로 분류된다 / 경로·서명이 같으면 TCC 권한이 유지된다 — 실게임 확인 전.
+
+### 9.5 음성 입력 (`io/ptt_mouse.py`, `io/input.py`, `io/voice_text.py`, `io/commands.py`)
+
+- `MouseButtonPTT(button=4, on_press, on_release, enabled_fn)` — `kCGEventTapOptionListenOnly`(클릭을 가로채지 않음),
+  OtherMouseDown/Up 만. 켜져 있을 때 누른 버튼의 뗌은 꺼진 뒤라도 전달한다. 탭을 못 만들면 앱이 키보드 핫키로 물러난다.
+- `PushToTalk(..., ptt, hint_fn, enabled_fn, model_size, stt_device, on_device_fallback, mic_check)` — `mic_check=True`(앱)면
+  STT 녹음 경로가 켜질 때 `probe_microphone()` 으로 마이크를 한 번 열었다 닫는다(macOS 권한 대화상자를 게임 전에 — 앱은 macOS 에서만
+  켠다, 다른 OS 는 예전처럼 첫 누름에 처음 연다). 결과
+  `ok|denied|no_device|error` 를 자기 점검 '입력' 줄에. [Hypothesis] macOS 는 권한이 없거나 대화상자 대기 중이면 오류 없이 0 만 준다.
+- `STT(model_size, device)` — faster-whisper, `device="mps"` 가 로드·받아쓰기 중 실패하면 같은 모델을 CPU int8 로 다시 올리고
+  한 번 알린다. 기본 `medium` + `mps`(macOS), 다른 OS 는 `auto` + (직접 정하지 않았으면) `small`. 첫 누름 전에 미리 올린다.
+- 측정(2026-12-14, M4 Max, 게임 없이, 합성 음성 10문장, `python -m coach.io.stt_bench`): medium+mps+힌트 0.40초/문장 명령 10/10,
+  medium CPU 2.68초, small CPU 0.85초 7/10, 힌트 없으면 1~3/10.
+- 보정: `voice_text.hint_prompt(그 판 챔피언)` → whisper `initial_prompt`. `normalize_utterance`/`interpret_utterance` 가
+  "노+주문"·줄임말·유사 이름을 `parse_spell_command` 가 읽는 문장으로 바꾸고, 확신 없는 부분은 되묻는다. 데이터는 `config/aliases.yaml`.
+- `Commands(..., ack=…)` 라우팅 종류: 주문 기록·돌아옴·조회, `cosmic`("통찰 있어/없어/몰라" → `set_cosmic`), `quick`(즉답: 구매·
+  용·바론·대포·유충·전령·아타칸 — LLM 없이), `detail`(LLM), `quiet`(`hub.flags["quiet_until"]` = 지금+60초) / `speak`(삭제),
+  `undo`, 승인/거절(받은 뒤 적용), `unclear`(되묻기). 40자 넘는 말은 바로 LLM. 받기 = Alert(priority 0, source `ack`, ttl 5).
+  (선언된 동작 변경: "지금 뭐 사?"가 LLM 대신 즉답.)
+
+### 9.6 채팅 읽기 (`vision/chat_ocr.py`) [Experimental]
+
+- `ChatReader(region, on_line, *, grab, ocr, interval=1.0, enabled_fn)` — 캡처(`capture.grab_screen`) → `vision_ocr_lines`
+  (Vision `VNRecognizeTextRequest`, ko-KR·en-US, 정확 모드) → `clean_ocr_line` → `LineDeduper`(타임스탬프+본문) → `on_line`.
+  예외는 삼키고 같은 오류는 한 번만 로그. 화면 원본은 저장하지 않는다. `available()` = Vision + 화면 기록 권한(묻지 않고 확인만).
+- 권한 요청: 캡처는 게임 중에만 돌므로, 앱이 `--live` + macOS 로 시작할 때 `capture.request_mac_screen_recording()` 으로
+  `CGPreflightScreenCaptureAccess()` 를 보고 False 면 `CGRequestScreenCaptureAccess()` 를 한 번 불러 대화상자를 게임 전에 띄운다.
+  요청했으면 이번 실행은 채팅 읽기를 끄고 자기 점검에 '허용 뒤 다시 켜기'를 찍는다(macOS 는 다시 켜야 적용). 리플레이는 요청하지 않는다.
+- 앱(`CoachApp.on_chat_line`): 줄 앞 타임스탬프(`chat_line_game_time`)가 지금 게임 시각 기준 −2초(미래 허용) ~ +30초 과거일 때만
+  `apply_chat_message(now=그 줄의 시각)`. [Hypothesis] 채팅 타임스탬프 = 게임 시계.
+- 알림 규칙(스펙 §6.9 "이미 기록한 것과 같으면 조용히"): 그 주문이 **이미 쿨 중으로 기록돼 있고** 채팅의 복귀 시각이 지금
+  기록보다 3초 넘게 늦지 않으면 시각만 고치고 말하지 않는다. 기록 없음·이미 돌아옴·채팅이 3초 넘게 늦음(다시 썼다)일 때만
+  "다리우스 노플이라고 합니다"(priority 0, ttl 5). 한국어 문구·채팅창 위치(`chat.region`)는 실게임 보정 전 [Hypothesis].
+- 진단: `python -m coach.vision.chat_ocr --region L T W H [--upscale k]`(읽은 줄·시간 출력, 다른 플레이어 이름이 보일 수 있음).
+
+### 9.7 LLM 자격 증명·비용 장부
+
+- `make_client(credentials="auto"|"env"|"pi")`: auto = 환경 변수·`ant auth login` 먼저, 없으면 pi 키(`~/.pi/agent/auth.json` 의
+  `anthropic.key` → `anthropic.Anthropic(api_key=…)`). 키는 메모리에만 두고 사유 문구에도 넣지 않는다.
+- `UsageLedger(path=~/.lolcoach/usage.json, cap_usd=agent.max_usd_total)`: 응답 `usage` 로 달러를 계산(응답 `model` 기준 단가,
+  모르는 모델은 가장 비싼 단가)해 실행 간 누적한다. 깨진 파일은 `.bak` 로 보존하고 0 에서 시작. 상한에 닿으면 에이전트가 꺼지고
+  자기 점검·오버레이 알림 줄에 표시. 초기화 `python -m coach --reset-usage`. `--llm-model` 이 설정 모델을 덮는다.
+
 ## 변경 이력
 - 2026-12-13 v0.1 초안.
 - 2026-12-13 v0.2 설계 검토 반영: λ 블렌드 → γ 단일 손잡이 score, Recommendation 계약, Alert 필드,
@@ -259,3 +410,8 @@ vision(`enemy_jungle_last_seen_zone`, `enemy_jungle_seen_ago`, `enemies_near_bot
 - 2026-12-13 v0.3 구현 반영: score 식을 score_combo 그대로 명시, 지금 살 것 = 골드 안 ΔDPS 최대 + 상점가,
   7번째(퀘스트 신발) 칸, 규칙 변수 제공자(§5.1), 자동 브리핑 트리거(§6.1), threat API(§8), 진입점 `python -m coach`,
   적 아이템은 마지막 관측값일 수 있음.
+- 2026-12-14 v0.4 음성 입력 + 게임 위 오버레이 + 채팅 읽기(§9, 스펙 `docs/superpowers/specs/2026-12-14-coach-voice-overlay-design.md`):
+  `coach/overlay/` 패키지와 상태 JSON 계약(§9.2), 오버레이 모드 스레드 구조(메인 = AppKit, 폴링 = 워커, §9.3), 게임 모드 감속을
+  피하는 LoLCoach 앱 묶음 재실행(§9.4), 마우스 옆 버튼 PTT·받아쓰기 보정·즉답 명령·시작 때 마이크 확인(§9.5), 채팅 OCR 과
+  "이미 쿨 중이면 조용히" 규칙(§9.6), pi 자격 증명·실행 간 비용 장부(§9.7). 선언된 동작 변경 2건: 통찰 범위 표시·발화(§9.2 phase),
+  "지금 뭐 사?" 즉답(§9.5). 새 의존성은 macOS 표시가 붙은 선택 설치(`requirements-coach.txt`).

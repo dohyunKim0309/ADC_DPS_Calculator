@@ -1,0 +1,149 @@
+/* 코치 오버레이 공용 스타일 — coach.html(원딜 코치) · spells.html(적 주문) 공용.
+ *
+ * 모양 기준: 세션 시안 2차(mock/style.css, 사용자 승인 "살짝 더 투명하게") + 스펙 §7.1.
+ * 애니메이션은 transform/opacity 위주(합성 단계에서 끝나 게임 프레임에 부담이 적다).
+ *
+ * 호스트가 바꾸는 손잡이:
+ *   --panel-alpha  바탕 알파(기본 .80, 아래쪽 그라데이션은 그 0.9배 = .72).
+ *                  document.documentElement.style.setProperty("--panel-alpha", "0.7")
+ *
+ * 머리줄 규약: 창 위 끝부터 26px(패널 위 테두리 1px + .hdr 25px)이 머리줄이다(호스트 끌기 영역).
+ * 최소화 버튼은 머리줄 오른쪽 끝 22px(오른쪽 테두리 1px 안쪽)을 차지한다.
+ */
+:root{
+  --panel-alpha:.80;
+  --gold:#c8aa6e; --gold-dim:rgba(200,170,110,.45); --gold-faint:rgba(200,170,110,.16);
+  --teal:#0ac8b9; --ink:#f0e6d2; --mute:#a09b8c; --red:#e84057; --orange:#f0a040;
+}
+*{box-sizing:border-box;margin:0;padding:0}
+html,body{background:transparent;overflow:hidden;height:100%;
+  font-family:-apple-system,"Apple SD Gothic Neo",sans-serif;color:var(--ink);
+  -webkit-user-select:none;user-select:none;cursor:default;-webkit-font-smoothing:antialiased}
+img{-webkit-user-drag:none}
+
+/* ── 패널 바탕 ── */
+.panel{position:absolute;inset:0;border-radius:6px;overflow:hidden;
+  background:linear-gradient(180deg,rgba(1,10,19,var(--panel-alpha)),rgba(9,20,40,calc(var(--panel-alpha) * .9)));
+  border:1px solid var(--gold-dim);
+  box-shadow:inset 0 0 0 1px rgba(1,10,19,.9),inset 0 1px 0 rgba(255,255,255,.04)}
+.panel::before{content:"";position:absolute;left:14px;right:14px;top:0;height:1px;
+  background:linear-gradient(90deg,transparent,var(--gold),transparent)}
+/* 접힘: 머리줄만. 호스트가 창을 26px 로 줄이기 전에도 같은 모양이 되게 높이를 직접 준다. */
+.panel.folded{bottom:auto;height:26px}
+.panel.folded .hdr{height:24px;border-bottom:0}
+.panel.folded .body{display:none}
+
+/* ── 머리줄 ── */
+.hdr{display:flex;align-items:center;gap:7px;height:25px;padding-left:10px;
+  font-size:10.5px;font-weight:600;letter-spacing:.08em;color:var(--gold);white-space:nowrap;
+  border-bottom:1px solid var(--gold-faint);background:rgba(1,10,19,.35)}
+.hdr .logo{flex:none;width:9px;height:9px;transform:rotate(45deg);border:1.5px solid var(--gold);
+  background:linear-gradient(135deg,rgba(200,170,110,.6),transparent)}
+.hdr .clk{margin-left:auto;color:var(--mute);font-weight:500;letter-spacing:.02em;
+  font-variant-numeric:tabular-nums}
+.hdr .min{flex:none;position:relative;width:22px;align-self:stretch;opacity:.7;
+  transition:opacity .12s,transform .08s}
+.hdr .min:hover{opacity:1}
+.hdr .min.pressed{transform:scale(.85)}
+/* 펼침 = 가로 막대(접기), 접힘 = 작은 네모(펼치기) */
+.hdr .min::before{content:"";position:absolute;left:50%;top:50%;width:9px;height:0;box-sizing:border-box;
+  border-top:1.5px solid var(--gold);transform:translate(-50%,-50%)}
+.panel.folded .hdr .min::before{width:9px;height:7px;border:1.5px solid var(--gold);border-radius:1px}
+
+/* ── 아이콘 공통: 이름 글자를 깔고 그림이 덮는다(그림이 없거나 실패하면 글자가 보인다) ── */
+.fb{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;
+  font-size:10px;font-weight:700;letter-spacing:-.02em;color:var(--ink);
+  background:linear-gradient(135deg,rgba(60,70,90,.9),rgba(20,28,44,.9))}
+.ico{position:absolute;inset:0;width:100%;height:100%;display:block}
+.ico.bad{display:none}
+
+/* ── 적 주문 패널 ── */
+.rows{padding:7px 0 8px;display:flex;flex-direction:column;align-items:center;gap:6px}
+.row{display:flex;align-items:center;gap:6px}
+.champ{position:relative;width:38px;height:38px;border-radius:3px;overflow:hidden;
+  border:1px solid rgba(200,170,110,.55)}
+.champ .ico{transform:scale(1.1)}
+.champ .fb{font-size:11px}
+.champ .role{position:absolute;left:0;right:0;bottom:0;height:12px;line-height:12px;
+  font-size:8.5px;text-align:center;color:var(--ink);background:rgba(1,10,19,.78)}
+.champ .role:empty{display:none}
+.sp{position:relative;width:34px;height:34px;transition:transform .09s ease-out}
+.sp .box{position:absolute;inset:0;border-radius:3px;overflow:hidden;
+  border:1px solid rgba(160,155,140,.35);transition:border-color .2s}
+.sp .ico{transition:filter .25s}
+.sp .sweep{position:absolute;inset:0;pointer-events:none;display:none;
+  background:conic-gradient(transparent var(--q,0deg),rgba(1,10,19,.80) 0)}
+.sp .t{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;
+  font-size:11.5px;font-weight:700;color:#fff;font-variant-numeric:tabular-nums;pointer-events:none;
+  text-shadow:0 1px 2px #000,0 0 3px #000}
+/* 쿨 중: 어둡게 + 시계 방향으로 걷히는 덮개 + 남은 시간 */
+.sp.cd .box{border-color:rgba(232,64,87,.75)}
+.sp.cd .ico,.sp.cd .fb{filter:grayscale(.85) brightness(.7)}
+.sp.cd .sweep{display:block}
+.sp.soon .box{border-color:var(--teal)}
+.sp.soon .t{color:var(--teal)}
+/* 통찰 모름(돌아왔을 수 있음): 주황 ? + 주황 테두리 */
+.sp.maybe .box{border-color:var(--orange)}
+.sp.maybe .ico,.sp.maybe .fb{filter:grayscale(.55) brightness(.6)}
+.sp.maybe .t{color:var(--orange);font-size:17px;font-weight:800}
+/* 아이콘 없이 글자로 그릴 때: 숫자·? 와 겹치지 않게 글자를 왼쪽 위 작은 표시로 옮긴다(어느 주문인지는 남김) */
+.sp.cd .fb,.sp.maybe .fb{align-items:flex-start;justify-content:flex-start;padding:2px 0 0 3px;
+  font-size:8px;font-weight:600;color:var(--mute)}
+/* 누름 */
+.sp.pressed{transform:scale(.93)}
+/* 준비 순간 한 번 반짝: 청록 고리가 퍼지며 사라진다(transform/opacity 만) */
+.sp::after{content:"";position:absolute;inset:-1px;border-radius:4px;pointer-events:none;
+  border:2px solid var(--teal);box-shadow:0 0 6px var(--teal);opacity:0}
+.sp.flash::after{animation:ready .9s ease-out}
+@keyframes ready{0%{opacity:.95;transform:scale(1)}100%{opacity:0;transform:scale(1.32)}}
+.foot{height:16px;line-height:16px;font-size:9px;
+  text-align:center;color:var(--mute);background:rgba(1,10,19,.4);border-top:1px solid var(--gold-faint)}
+.empty{padding:14px 0;font-size:10.5px;color:var(--mute);text-align:center}
+
+/* ── 원딜 코치 패널 ── */
+.sec{padding:7px 10px 5px}
+.sec + .sec{border-top:1px solid var(--gold-faint)}
+.lbl{font-size:9.5px;line-height:12px;font-weight:600;letter-spacing:.08em;color:var(--mute);margin-bottom:5px}
+.buy{display:flex;gap:9px;align-items:center}
+.target{position:relative;flex:none;width:46px;height:46px;border:1px solid var(--gold);border-radius:3px;overflow:hidden;
+  box-shadow:0 0 8px rgba(200,170,110,.25)}
+.target .fb{font-size:12px}
+.target .tag{position:absolute;left:0;right:0;bottom:0;height:12px;line-height:12px;font-size:8.5px;
+  text-align:center;background:rgba(1,10,19,.8);color:var(--gold)}
+.binfo{flex:1;min-width:0}
+.binfo .name{font-size:13px;line-height:16px;font-weight:600;color:var(--ink);
+  white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.now{display:flex;align-items:center;gap:4px;margin-top:3px;height:22px}
+.now .it{position:relative;flex:none;width:22px;height:22px;border-radius:2px;overflow:hidden;
+  border:1px solid rgba(160,155,140,.45)}
+.now .it .fb{font-size:8px}
+.now .plus{color:var(--mute);font-size:11px}
+.now .save{font-size:11.5px;font-weight:600;color:var(--gold)}   /* 저축 추천: 아이콘·동전 대신 */
+.coin{display:inline-block;flex:none;width:8px;height:8px;border-radius:50%;margin:0 0 0 2px;
+  background:radial-gradient(circle at 35% 35%,#f6dfa0,#b8892c)}
+.gold{font-size:12px;font-weight:600;color:#f0d58c;font-variant-numeric:tabular-nums}
+.meta{margin-top:4px;font-size:10px;line-height:13px;color:var(--mute);font-variant-numeric:tabular-nums;
+  white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.meta .ok{color:var(--teal)}
+.idle{height:46px;line-height:46px;font-size:11px;color:var(--mute)}
+.tm{display:grid;grid-template-columns:12px 1fr auto;align-items:center;column-gap:7px;height:20px;font-size:11.5px}
+.tm .ic{width:9px;height:9px;border-radius:50%;justify-self:center;background:var(--mute)}
+.tm .nm{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.tm b{font-weight:600;font-variant-numeric:tabular-nums;color:var(--ink)}
+.tm.soon b{color:var(--teal)}
+.tm.up b{color:var(--gold)}
+.tm.unknown b{color:var(--mute);font-weight:500}
+.tm .bar{grid-column:2 / 4;height:2px;margin-top:-3px;background:rgba(160,155,140,.18);border-radius:1px;overflow:hidden}
+.tm .bar u{display:block;height:100%;background:var(--teal);text-decoration:none;
+  transform-origin:0 50%;transform:scaleX(0);transition:transform .25s linear}
+.tm.up .bar u{background:var(--gold)}
+.ic.cannon{background:#9aa4b1}.ic.dragon{background:#ff7a3d}.ic.grubs,.ic.herald{background:#b07cff}.ic.baron{background:#8e4dff}
+.alert{display:flex;align-items:center;gap:7px;height:27px;padding:0 10px;font-size:11.5px;
+  border-top:1px solid var(--gold-faint);background:linear-gradient(90deg,rgba(10,200,185,.14),transparent 70%)}
+.alert .bell{flex:none;width:6px;height:6px;border-radius:50%;background:var(--teal);box-shadow:0 0 6px var(--teal)}
+.alert .txt{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;animation:slide .35s ease-out}
+@keyframes slide{from{opacity:0;transform:translateX(-6px)}to{opacity:1;transform:none}}
+/* 오래된 알림(30초 넘음)·알림 없음: 흐리게 */
+.alert.stale{background:none}
+.alert.stale .bell{background:var(--mute);box-shadow:none}
+.alert.stale .txt{color:var(--mute)}

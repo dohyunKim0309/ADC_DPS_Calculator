@@ -210,7 +210,12 @@ CHAT_SPELL_EXTRA_ALIASES = {
     "SummonerHaste": ["fantôme", "fantome"],
     "SummonerSmite": ["châtiment", "chatiment"],
 }
-_CHAT_TS = re.compile(r"^\s*\[?\d{1,2}:\d{2}\]?\s+")
+# 줄 앞 타임스탬프: "m:ss" / "mm:ss" / 1시간 넘은 게임의 "h:mm:ss"(대괄호 선택).
+_CHAT_TS = re.compile(r"^\s*\[?(?:\d{1,2}:)?\d{1,2}:\d{2}\]?\s+")
+# 줄 앞 보낸 사람 "이름 (챔피언)" + 선택적 ':' — OCR 이 ': ' 를 빼먹어도(공백·콜론 누락) 잘라 낸다.
+# 괄호 안이 이 게임의 챔피언 이름일 때만 자른다(본문이 "징크스 점멸 (245초)" 같은 모양이어도 안전하게).
+# [Hypothesis] 한국어 클라이언트 줄도 "이름 (챔피언): 본문" 모양이다(문구 미확인, research.md §5.4).
+_CHAT_SENDER = re.compile(r"^\s*[^()\n]{1,40}?\s*\(([^()\n]{1,30})\)\s*:?\s*")
 _CHAT_SECS = re.compile(r"(\d+(?:[.,]\d+)?)\s*(?:초|secs?\b\.?|seconds?\b|s\b)", re.IGNORECASE)
 _CHAT_MMSS = re.compile(r"(?<!\d)(\d{1,2}):(\d{2})(?!\d)")
 
@@ -227,13 +232,19 @@ class ChatSpellTimer:
 def parse_chat_spell_timer(text: str, champion_names=()) -> Optional[ChatSpellTimer]:
     """게임이 쓴 '적 주문 남은 시간' 채팅 줄 파싱 → ChatSpellTimer(주문을 못 찾으면 None).
 
-    처리: 앞의 "mm:ss " 타임스탬프 제거 → 첫 ': ' 앞(보낸 사람 "이름 (챔피언)")을 버림 → 본문에서
-    챔피언 이름(champion_names 중), 주문 별칭(한/영/불), "N 초|sec|s" 또는 "m:ss" 를 찾는다.
+    처리: 앞의 "mm:ss "/"h:mm:ss " 타임스탬프 제거 → 보낸 사람 "이름 (챔피언)"(괄호 안이 champion_names 중
+    하나면 ':' 있든 없든)을 버림 — 아니면 첫 ': ' 앞을 버림 → 본문에서 챔피언 이름(champion_names 중),
+    주문 별칭(한/영/불), "N 초|sec|s" 또는 "m:ss" 를 찾는다. 보낸 사람을 먼저 잘라야 보낸 사람의 챔피언을
+    대상으로 고르지 않는다.
     """
     if not text:
         return None
     body = _CHAT_TS.sub("", text)
-    if ": " in body:
+    sender = _CHAT_SENDER.match(body)
+    known = {str(n).strip().lower() for n in champion_names if n}
+    if sender and sender.group(1).strip().lower() in known:
+        body = body[sender.end():]
+    elif ": " in body:
         body = body.split(": ", 1)[1]
     low = body.lower()
     spell = None
@@ -347,6 +358,8 @@ class SummonerSpellTracker:
         self._levels: dict = {}          # player -> level
         self._cosmic_src: dict = {}      # player -> "user"|"runes"|"observed"
         self._last_time = 0.0
+        # (player, spell) -> (재사용으로 만든 기록, (직전 기록, 직전 통찰, 직전 통찰 출처)) — click 취소 시 복원용
+        self._reuse_undo: dict = {}
 
     # ── 설정·상태 ──
     def update_state(self, state) -> None:
@@ -382,6 +395,7 @@ class SummonerSpellTracker:
         self._history.clear()
         self._cosmic.clear()
         self._cosmic_src.clear()
+        self._reuse_undo.clear()
 
     def base_cooldown(self, spell: str, at_time: Optional[float] = None, level: Optional[int] = None) -> float:
         """기본 쿨다운. 우선순위: cooldown_lookup → static_data(ignore_static_for 제외) → timings.yaml → 300.
@@ -460,10 +474,28 @@ class SummonerSpellTracker:
         return self.status(player, key, at_game_time)
 
     def undo(self, player: str, spell: str) -> bool:
-        """마지막 사용 기록 취소(직전 기록이 있으면 복원). 취소했으면 True."""
+        """마지막 사용 기록 취소(직전 기록이 있으면 복원). 취소했으면 True.
+
+        취소할 기록이 ``record_use`` 의 ? 구간 재사용이 만든 것이면 재사용 전 상태 — 직전 기록과 통찰 추론
+        이전 값 — 까지 되돌린다. 클릭 취소·음성 "취소"·/undo·LLM undo 가 모두 이 경로라 똑같이 동작한다.
+        """
         k = (player, normalize_spell(spell) or spell)
         if k not in self._uses:
             return False
+        stash = self._reuse_undo.get(k)
+        if stash is not None and stash[0] is self._uses[k]:
+            del self._reuse_undo[k]
+            prev_use, prev_cos, prev_src = stash[1]
+            if prev_use is None:
+                del self._uses[k]
+            else:
+                self._uses[k] = prev_use
+            for store, val in ((self._cosmic, prev_cos), (self._cosmic_src, prev_src)):
+                if val is None:
+                    store.pop(player, None)
+                else:
+                    store[player] = val
+            return True
         del self._uses[k]
         hist = self._history.get(k)
         if hist:
@@ -568,6 +600,71 @@ class SummonerSpellTracker:
         return SpellStatus(player, key, rem <= 0.0, rem, max(0.0, cd_min - el), max(0.0, cd_max - el),
                            use.used_at, use.source, cos, use.item_haste, True)
 
+    def phase(self, player: str, spell: str, now: float) -> tuple:
+        """오버레이·음성 답용 3상태(스펙 §6.3) → ``(phase, remaining, total)``.
+
+        - ``"ready"``: 늦게 잡아도(통찰 없다면 쿨) 돌아왔다, 또는 기록 없음 → ``(ready, 0.0, 0.0)``.
+        - ``"cooldown"``: 통찰 있다면 쿨도 아직 안 끝났다 → remaining = 통찰 있다면 남은 초, total = 그 쿨.
+          통찰 여부를 알거나 채팅으로 복귀 시각이 확정됐으면 범위가 없으므로 그 쿨 하나.
+        - ``"maybe"``: 통찰 있다면 쿨은 지났고 통찰 없다면 쿨은 남았다(주황 ``?``)
+          → remaining = 통찰 없다면 남은 초, total = 두 쿨의 차.
+        ``status()`` 의 점 추정(cosmic_default_guess)과 달리 범위 양 끝을 쓴다.
+        """
+        key = normalize_spell(spell) or spell
+        use = self._uses.get((player, key))
+        if use is None:
+            return "ready", 0.0, 0.0
+        if use.ready_at is not None:
+            rem = use.ready_at - now
+            if rem <= 0.0:
+                return "ready", 0.0, 0.0
+            return "cooldown", rem, max(0.0, use.ready_at - use.used_at)
+        base = use.base or self.base_cooldown(key)
+        _, cd_min, cd_max = self._cd_range(base, use.item_haste, self.cosmic(player))
+        el = now - use.used_at
+        if cd_max - el <= 0.0:
+            return "ready", 0.0, 0.0
+        if cd_min - el > 0.0:
+            return "cooldown", cd_min - el, cd_min
+        return "maybe", cd_max - el, cd_max - cd_min
+
+    def record_use(self, player: str, spell: str, now: float, source: str = "user") -> str:
+        """사용 기록(음성·클릭 공용) → ``"used"`` | ``"reused"``.
+
+        ``maybe`` 구간(통찰 있다면 이미 돌아왔을 시각)에 다시 썼다는 것은 직전 사용이 그때 돌아와 있었다는
+        관찰이다 → ``report_observed_ready(now)`` 로 통찰을 추론한 뒤 새 사용을 ``mark_used`` 한다("reused").
+        그 밖에는 기존 ``mark_used`` 그대로("used").
+        [Hypothesis] 다시 쓴 시각 ≈ 돌아온 시각(돌아오자마자 썼다). 늦게 쓴 경우는 추론 허용치(5초) 밖이라
+        통찰 상태가 바뀌지 않는다(report_observed_ready 규약).
+        """
+        key = normalize_spell(spell) or spell
+        k = (player, key)
+        if self.phase(player, key, now)[0] == "maybe":
+            before = (self._uses.get(k), self._cosmic.get(player), self._cosmic_src.get(player))
+            # [Hypothesis] ? 구간 끝(통찰 없다면 쿨 근처)에서 다시 쓰면 report_observed_ready 가 "통찰 없음"으로
+            # 추론한다. 통찰 있음 쪽 추론(구간 시작 근처)은 확실하다 — 통찰이 없으면 아직 돌아왔을 수 없으니까.
+            # 반면 끝 근처 재사용은 "통찰이 있었는데 적이 주문을 아껴 두다 늦게 썼다"와 구별되지 않는다.
+            # 규칙을 대칭으로 두는 대가로 이 오추론을 받아들인다(늦게 쓰는 경우가 드물다는 가정; 잘못 추론되면
+            # "케틀 통찰 있어"로 고치거나 취소하면 재사용 전 상태로 돌아간다). 리뷰 minor 2 — 규칙은 바꾸지 않았다.
+            self.report_observed_ready(player, key, now)
+            self.mark_used(player, key, now, source=source)
+            self._reuse_undo[k] = (self._uses.get(k), before)
+            return "reused"
+        self.mark_used(player, key, now, source=source)
+        return "used"
+
+    def click(self, player: str, spell: str, now: float) -> str:
+        """오버레이 주문 칸 클릭(스펙 §6.3 클릭 규칙) → ``"used"`` | ``"reused"`` | ``"cancelled"``.
+
+        숫자 카운트다운 중(``cooldown``)이면 잘못 누른 것으로 보고 ``undo`` 로 취소한다(재사용이 만든 기록이면
+        그 전 상태·통찰 추론까지 되돌림 — ``undo`` 참조). 그 밖(ready·maybe)은 ``record_use``.
+        """
+        key = normalize_spell(spell) or spell
+        if self.phase(player, key, now)[0] != "cooldown":
+            return self.record_use(player, key, now, source="click")
+        self.undo(player, key)
+        return "cancelled"
+
     def all_status(self, now: float) -> list:
         """추적 중인 모든 (플레이어, 주문) 상태."""
         return [self.status(p, s, now) for (p, s) in list(self._uses)]
@@ -630,9 +727,16 @@ class SummonerSpellTracker:
         if pl is not None and pl.summoner_spells and any(pl.summoner_spells) and cmd.spell not in pl.summoner_spells:
             return CommandResult(False, f"{who}에게는 {sp_ko}이(가) 없습니다.", pid, cmd.spell, cmd.action)
         if cmd.action == "used":
-            st = self.mark_used(pid, cmd.spell, now, source="user")
-            return CommandResult(True, f"{who} {sp_ko} 기록. 약 {_mmss(st.remaining)} 뒤 돌아옵니다.",
-                                 pid, cmd.spell, "used", st)
+            # 스펙 §6.3: ? 구간에서 다시 썼다고 하면 재사용으로 보고 통찰을 추론한다(record_use).
+            how = self.record_use(pid, cmd.spell, now, source="user")
+            st = self.status(pid, cmd.spell, now)
+            if how == "reused":
+                extra = {"assumed_yes": "(우주적 통찰력 보유로 추정)",
+                         "assumed_no": "(우주적 통찰력 없음으로 추정)"}.get(self.cosmic(pid), "")
+                msg = f"{who} {sp_ko} 다시 사용 기록{extra}. 약 {_mmss(st.remaining)} 뒤 돌아옵니다."
+            else:
+                msg = f"{who} {sp_ko} 기록. 약 {_mmss(st.remaining)} 뒤 돌아옵니다."
+            return CommandResult(True, msg, pid, cmd.spell, "used", st)
         if cmd.action == "ready":
             inferred = self.report_observed_ready(pid, cmd.spell, now)
             st = self.status(pid, cmd.spell, now)
@@ -640,13 +744,18 @@ class SummonerSpellTracker:
                      "assumed_no": " (우주적 통찰력 없음으로 추정)"}.get(inferred, "")
             return CommandResult(True, f"{who} {sp_ko} 돌아온 것으로 처리했습니다.{extra}",
                                  pid, cmd.spell, "ready", st)
+        # 조회 답은 phase 기준(스펙 §6.3, 선언된 동작 변경): 통찰 있다면 기준 숫자 + 통찰 모를 때만 "늦으면 n초 더".
         st = self.status(pid, cmd.spell, now)
-        if st.ready:
+        ph, rem, _total = self.phase(pid, cmd.spell, now)
+        if ph == "ready":
             msg = f"{who} {sp_ko}은(는) 있는 것으로 봅니다." if st.tracked else f"{who} {sp_ko} 기록이 없습니다."
-        elif st.remaining_min < st.remaining_max:
-            msg = f"{who} {sp_ko} {_mmss(st.remaining_min)}~{_mmss(st.remaining_max)} 남았습니다."
+        elif ph == "maybe":
+            msg = f"{who} {sp_ko} 이미 돌아왔을 수 있음, 늦어도 {_mmss(rem)}"
         else:
-            msg = f"{who} {sp_ko} {_mmss(st.remaining)} 남았습니다."
+            msg = f"{who} {sp_ko} {_mmss(rem)} 남음"
+            spread = st.remaining_max - st.remaining_min
+            if self.cosmic(pid) == "unknown" and spread >= 0.5:
+                msg += f"(통찰이 없으면 {_mmss(spread)} 더)"
         return CommandResult(True, msg, pid, cmd.spell, "query", st)
 
     # ── 이벤트 버스 ──

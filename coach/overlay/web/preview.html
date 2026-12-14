@@ -1,0 +1,116 @@
+<!DOCTYPE html>
+<html lang="ko"><head><meta charset="utf-8">
+<title>코치 오버레이 미리보기</title>
+<!-- 브라우저 확인용(호스트 없이). 두 패널(coach.html · spells.html)을 iframe 으로 나란히 띄우고,
+     preview_state.js 의 예시 상태를 가짜 호스트가 0.5초마다 넣는다(남은 시간·게임 시계 진행, 클릭 규칙 흉내).
+     창 크기 520×700 기준: 1줄 = 기본, 2줄 = 접힌 모양, 3줄 = 빈칸·이상한 값(아이콘 없음).
+     실제 맥 패널로 보려면 python -m coach.overlay.preview(작업 3). -->
+<style>
+  html,body{margin:0;height:100%;overflow:hidden;font-family:-apple-system,"Apple SD Gothic Neo",sans-serif}
+  /* 게임 화면 대신 깔아 두는 배경(투명도 확인용): 협곡 풀숲 느낌 + 밝은 얼룩 */
+  body{background:
+      radial-gradient(circle at 70% 18%,rgba(240,220,160,.55),transparent 18%),
+      radial-gradient(circle at 22% 62%,rgba(120,170,90,.55),transparent 30%),
+      repeating-linear-gradient(35deg,rgba(255,255,255,.05) 0 6px,transparent 6px 14px),
+      linear-gradient(160deg,#3d5a34,#2a3d2c 45%,#43402c)}
+  iframe{position:absolute;border:0;background:transparent;color-scheme:normal}
+  .cap{position:absolute;left:16px;font-size:10px;color:rgba(255,255,255,.75);text-shadow:0 1px 2px #000}
+  #log{position:absolute;left:16px;right:16px;bottom:8px;height:54px;overflow:hidden;margin:0;
+    font:10px/13px ui-monospace,Menlo,monospace;color:#dfe;text-shadow:0 1px 2px #000;white-space:pre}
+</style></head>
+<body>
+<div class="cap" style="top:4px">기본 · 클릭해 보기(가짜 호스트: 준비→사용, 숫자→취소, ?→다시 씀)</div>
+<iframe id="f-coach" src="coach.html" style="left:16px;top:20px;width:290px;height:256px"></iframe>
+<iframe id="f-spells" src="spells.html" style="left:318px;top:20px;width:140px;height:272px"></iframe>
+<div class="cap" style="top:296px">접힌 모양</div>
+<iframe id="f-coach-min" src="coach.html" style="left:16px;top:312px;width:290px;height:26px"></iframe>
+<iframe id="f-spells-min" src="spells.html" style="left:318px;top:312px;width:140px;height:26px"></iframe>
+<div class="cap" style="top:344px">빈칸·이상한 값 · 아이콘 없음(이름 글자)</div>
+<iframe id="f-coach-sparse" src="coach.html" style="left:16px;top:360px;width:290px;height:256px"></iframe>
+<iframe id="f-spells-sparse" src="spells.html" style="left:318px;top:360px;width:140px;height:272px"></iframe>
+<pre id="log"></pre>
+<script src="preview_state.js"></script>
+<script>
+(function () {
+  "use strict";
+  // 가짜 호스트용 쿨(초) — 미리보기 흉내일 뿐 실제 계산은 파이썬(SummonerSpellTracker)이 한다.
+  var CD = {SummonerFlash: 300, SummonerTeleport: 330, SummonerHeal: 240, SummonerDot: 180,
+            SummonerExhaust: 240, SummonerBarrier: 180, SummonerSmite: 15};
+  function cdOf(key) { for (var k in CD) if (key.indexOf(k) >= 0) return CD[k]; return 300; }
+  function clone(o) { return JSON.parse(JSON.stringify(o)); }
+
+  var feeds = [
+    {frames: ["f-coach", "f-spells"], state: clone(window.PREVIEW_STATE), folded: false},
+    {frames: ["f-coach-min", "f-spells-min"], state: clone(window.PREVIEW_STATE), folded: true},
+    {frames: ["f-coach-sparse", "f-spells-sparse"], state: clone(window.PREVIEW_STATE_SPARSE), folded: false}
+  ];
+  var byWindow = [];   // [contentWindow, feed]
+  var lines = [];
+  function log(s) { lines.push(s); if (lines.length > 4) lines.shift(); document.getElementById("log").textContent = lines.join("\n"); }
+
+  function send(feed, msg) {
+    feed.frames.forEach(function (id) {
+      var w = document.getElementById(id).contentWindow;
+      if (w) w.postMessage({coachPreview: msg}, "*");
+    });
+  }
+  function push(feed) { send(feed, {update: feed.state}); }
+
+  /** 0.5초 흐른 만큼 상태를 진행(게임 시계·남은 시간·타이머). 0 이 되면 준비/출현. */
+  function advance(feed, dt) {
+    var st = feed.state;
+    st.game_time += dt;
+    st.timers.forEach(function (t) {
+      if (t.seconds === null) return;
+      t.seconds = Math.max(0, t.seconds - dt);
+      if (t.key === "cannon" && t.seconds === 0) t.seconds = 90;   // 대포 웨이브는 순환
+    });
+    st.enemies.forEach(function (e) {
+      e.spells.forEach(function (s) {
+        if (s.phase === "ready") return;
+        s.remaining = Math.max(0, s.remaining - dt);
+        if (s.remaining === 0) { s.phase = "ready"; s.total = 0; }
+      });
+    });
+  }
+
+  var last = performance.now();
+  setInterval(function () {
+    var t = performance.now(), dt = (t - last) / 1000;
+    last = t;
+    feeds.forEach(function (f) { advance(f, dt); push(f); });
+  }, 500);
+
+  feeds.forEach(function (f) {
+    f.frames.forEach(function (id) {
+      var fr = document.getElementById(id);
+      byWindow.push([fr.contentWindow, f]);
+      fr.addEventListener("load", function () {
+        if (f.folded) fr.contentWindow.postMessage({coachPreview: {setMinimized: true}}, "*");
+        fr.contentWindow.postMessage({coachPreview: {update: f.state}}, "*");
+      });
+    });
+  });
+
+  // 패널 → 호스트 메시지: 기록하고, 주문 클릭은 계약의 클릭 규칙대로 흉내 낸 뒤 바로 다시 넣는다.
+  window.addEventListener("message", function (ev) {
+    var m = ev.data && ev.data.coachMessage;
+    if (!m) return;
+    var feed = null;
+    byWindow.forEach(function (p) { if (p[0] === ev.source) feed = p[1]; });
+    if (m.type === "perf") { log("perf " + m.page + " " + m.fps + "fps"); return; }
+    log(JSON.stringify(m));
+    if (!feed || m.type !== "spell_click") return;
+    feed.state.enemies.forEach(function (e) {
+      if (e.id !== m.player) return;
+      e.spells.forEach(function (s) {
+        if (s.key !== m.spell) return;
+        if (s.phase === "cooldown") { s.phase = "ready"; s.remaining = 0; s.total = 0; }        // 취소
+        else { s.phase = "cooldown"; s.total = cdOf(s.key); s.remaining = s.total; }          // 사용 · 다시 씀
+      });
+    });
+    push(feed);
+  });
+})();
+</script>
+</body></html>

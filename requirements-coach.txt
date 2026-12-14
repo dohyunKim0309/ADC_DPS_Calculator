@@ -16,12 +16,22 @@ numpy>=1.24          # 엔진·미니맵
 anthropic>=2.20      # LLM 코치(Claude API). 자격 증명: `ant auth login` 또는 ANTHROPIC_API_KEY. 없으면 LLM 만 꺼짐
 opencv-python>=4.8   # 미니맵 인식(coach.vision). vision.enabled=false 면 쓰이지 않지만 import 경로 보장용
 
+# ── macOS: 게임 위 오버레이·마우스 옆 버튼 PTT·채팅 읽기·음성 받아쓰기(스펙 §3) ──
+# 플랫폼 표시가 붙어 macOS 에서만 설치된다. 없으면 그 기능만 꺼지고 자기 점검에 이유가 찍힌다(--no-overlay 등으로도 끔).
+pyobjc-framework-Cocoa>=10.0; sys_platform == "darwin"    # 오버레이 창(NSPanel)·맨 앞 앱 확인·앱 묶음 종료
+pyobjc-framework-Quartz>=10.0; sys_platform == "darwin"   # 오버레이 레벨·마우스 버튼 탭(CGEventTap)·게임 창 찾기·화면 기록 권한 확인
+pyobjc-framework-WebKit>=10.0; sys_platform == "darwin"   # 오버레이 화면(WKWebView)
+pyobjc-framework-Vision>=10.0; sys_platform == "darwin"   # 채팅 읽기(한국어 문자 인식, macOS 13+)
+mss>=9.0; sys_platform == "darwin"                        # 화면 캡처(채팅 읽기·미니맵 — macOS 필수)
+faster-whisper>=1.0; sys_platform == "darwin"             # 한국어 받아쓰기. 첫 실행 시 모델(medium ≈ 1.5GB) 다운로드
+ctranslate2>=4.9; sys_platform == "darwin"                # faster-whisper 백엔드 — mps(Apple GPU, 실험) 받아쓰기는 4.9.3 에서 확인
+sounddevice>=0.4; sys_platform == "darwin"                # 받아쓰기용 마이크 녹음(마이크 권한 필요)
+
 # ── 선택(필요한 것만 주석 해제) ──
 # dxcam>=0.0.5; sys_platform == "win32"     # 미니맵 화면 캡처(Windows, DirectX Desktop Duplication — 가장 빠름)
-# mss>=9.0                                   # 미니맵 화면 캡처(macOS 필수, Windows 는 dxcam 이 안 될 때 대안)
-# pyobjc-framework-Quartz>=10.0; sys_platform == "darwin"  # macOS 게임 창 찾기·Retina 배율·화면 기록 권한 확인
+# mss>=9.0                                   # 미니맵 화면 캡처(Windows 는 dxcam 이 안 될 때 대안. macOS 는 위에서 설치)
 # pyttsx3>=2.90; sys_platform == "win32"    # 음성 출력(Windows SAPI5). 한국어 음성 "Microsoft Heami" 는 Windows 설정 > 시간 및 언어 > 음성에서 추가
 # keyboard>=0.13; sys_platform == "win32"   # 전역 푸시투토크/승인 핫키(Windows). 게임 위에서도 잡으려면 관리자 권한으로 실행해야 할 수 있음
 # pynput>=1.7; sys_platform == "darwin"     # 전역 핫키(macOS — keyboard 는 root 필요). 손쉬운 사용·입력 모니터링 권한 필요
-# faster-whisper>=1.0  # 한국어 STT(푸시투토크 음성 질문). 첫 실행 시 모델(small ≈ 0.5GB) 다운로드. CPU 면 int8 권장
-# sounddevice>=0.4   # STT 용 마이크 녹음(faster-whisper 와 함께 필요). macOS 는 마이크 권한 필요
+# faster-whisper>=1.0  # 한국어 STT(Windows — macOS 는 위에서 설치). 첫 실행 시 모델 다운로드. CPU 면 int8, small 권장
+# sounddevice>=0.4   # STT 용 마이크 녹음(Windows — faster-whisper 와 함께 필요)

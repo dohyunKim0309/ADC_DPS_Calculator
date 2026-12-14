@@ -41,17 +41,48 @@ agent:
   summary_tokens: 600         # 상태 요약 토큰 상한
   timeout: 20                 # API 요청 타임아웃(초)
   briefings: {death: true, objective: true, shop: true}
+  # 자격 증명(스펙 §6.6): auto = 환경 변수·`ant auth login` 프로필을 먼저 보고, 없으면 pi 키(~/.pi/agent/auth.json 의
+  # anthropic.key) | env | pi. 키는 메모리에서만 쓰고 출력·로그·파일에 남기지 않는다.
+  credentials: "auto"
+  # 실행 간 누적 LLM 비용 상한(달러). 장부 ~/.lolcoach/usage.json(응답 usage 로 계산, 추정치). 넘으면 LLM 을 끄고 알린다.
+  # 초기화: 코치를 끈 뒤 `python -m coach --reset-usage`(도는 중에 초기화해도 재시작 전까지는 꺼진 채).
+  max_usd_total: 10
 
 voice:
   tts: true
   tts_engine: "auto"          # auto(macOS=say, Windows=pyttsx3) | say | pyttsx3 | console
   tts_voice: null             # macOS say 목소리(null = "Yuna", 없으면 첫 한국어 목소리). Windows 는 pyttsx3 부분 일치 힌트(null = "ko")
   tts_rate: null              # 말 속도(분당 단어 수). null = 엔진 기본(pyttsx3 190, say 시스템 기본)
-  stt: false                  # 한국어 음성 질문(faster-whisper + sounddevice). macOS 는 마이크 권한 필요
-  # 푸시투토크(STT 없으면 상점 브리핑 요청). "auto" = Windows ctrl+alt+space, macOS ctrl+shift+space
+  # 한국어 받아쓰기(faster-whisper + sounddevice). auto = 둘 다 설치돼 있으면 켬 | true | false. macOS 는 마이크 권한 필요
+  stt: "auto"
+  # 받아쓰기 모델·장치. 측정(2026-12-14, M4 Max, coach.io.stt_bench, 게임 없이): medium int8 mps 0.40초/문장(힌트 포함 10/10),
+  # CPU medium 2.68초, small CPU 0.85초(7/10). mps = Apple GPU(CTranslate2 4.9 실험 백엔드) — 실패하면 CPU 로 바꾸고 한 번 알린다.
+  # [Hypothesis] 게임 중 GPU 경합이 받아쓰기 지연·게임 프레임에 주는 영향은 미측정 — 문제면 small + cpu 로.
+  stt_model: "medium"
+  stt_device: "mps"           # auto(CTranslate2 기본, 맥은 CPU) | cpu | mps. macOS 가 아니면 mps 대신 auto
+  # 푸시투토크(스펙 §6.5): "mouse4" = 마우스 위쪽 옆 버튼(macOS 듣기 전용 탭, 입력 모니터링 권한, 게임 중·롤이 맨 앞일
+  # 때만) | 핫키 문자열(예 "ctrl+alt+space") | "" = 아래 hotkey. 마우스가 안 되면(다른 OS·권한 없음) hotkey 로 물러난다.
+  ptt: "mouse4"
+  # 키보드 푸시투토크(STT 없으면 상점 브리핑 요청). "auto" = Windows ctrl+alt+space, macOS ctrl+shift+space
   # (macOS 는 ⌃Space·⌃⌥Space 가 입력 소스(한/영) 전환 기본 단축키라 피했다). 빈 문자열/null = 끔
   hotkey: "auto"
   approve_hotkey: null        # 규칙 변경 승인 핫키(예 "ctrl+alt+y"). null = 콘솔에서 "승인"
+
+overlay:
+  # 게임 위 오버레이(코치 패널 + 적 주문 패널, 스펙 §6.1~6.4). auto = macOS + PyObjC(Cocoa·Quartz·WebKit) 있으면 켬
+  # | true | false. CLI --no-overlay. --live 는 앱 묶음(~/.lolcoach/LoLCoach.app)으로 다시 떠서 게임 모드 감속을 피한다.
+  enabled: "auto"
+  opacity: 0.8                # 패널 바탕 알파(0.1~1.0). 0.8 = 시안 2차("살짝 더 투명하게")
+
+chat:
+  # 롤 채팅에 찍힌 적 소환사 주문 줄 읽기(화면 캡처 + macOS Vision 문자 인식, 스펙 §6.9) [Experimental].
+  # auto = 실게임(--live) + Vision·화면 기록 권한이 있으면 켬(리플레이는 끔) | true | false. CLI --no-chat.
+  # 채팅 타임스탬프를 켜 둬야 한다 — 게임 시각 30초 이내 줄만 반영한다([Hypothesis] 타임스탬프 = 게임 시계).
+  enabled: "auto"
+  # [Hypothesis] (left, top, w, h) 캡처 프레임 픽셀(맥은 Retina 배율 반영). 1920×1080·HUD 기본 배율의 왼쪽 아래 채팅창
+  # 추정치(coach.vision.chat_ocr.DEFAULT_CHAT_REGION) — 첫 실게임 화면으로 보정. 확인: python -m coach.vision.chat_ocr
+  region: [0, 640, 580, 400]
+  interval: 1.0               # 읽기 간격(초)
 
 vision:
   enabled: false
