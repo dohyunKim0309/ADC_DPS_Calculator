@@ -231,23 +231,35 @@ class Recommendation:            # coach/reco/types.py
 
 **전환과 읽기(app.py)**
 - `CoachApp._feed_reco` 가 `input_from_state` 에서 `UnsupportedChampion` 을 받으면 엔진 추천을 끄고(`_reco_disabled`)
-  `_start_stats` 로 **한 번** 바꾼다. 판정 `stats_fallback.is_sr_mode(game_mode, map_number)` = 맵 11 이고 gameMode 가
+  `_start_stats` 로 **판마다 한 번** 바꾼다. 판정 `stats_fallback.is_sr_mode(game_mode, map_number)` = 맵 11 이고 gameMode 가
   `CLASSIC`·`SWIFTPLAY`·`PRACTICETOOL`(대소문자 무시) [Hypothesis: 신속 대전의 gameMode 표기 = `SWIFTPLAY`, 실게임 미확인].
   그 밖(칼바람 맵 12, URF 등)이면 아이템 추천이 꺼진 채로 남는다 — 자기 점검 '챔피언' 줄 "엔진 미지원 — 이 모드는 통계 추천
-  없음", 터미널 `[app] 아이템 추천 끔: …`. 이때 추천 목록이 비어 오버레이 `buy` 는 null(웹 "추천 대기 중")이다.
-  추천이 꺼져 있으면(`--no-reco`, 정적 데이터 없음) 통계 추천도 없다.
+  없음", 터미널 `[app] 아이템 추천 끔: … (gameMode, 맵 N)`. 추천은 빈 목록이 아니라 `[미지원]` 한 줄
+  "이 모드는 통계 추천을 하지 않아요 (gameMode)"(`stats_fallback.mode_off_reason`)라 오버레이 `buy.source` "none" + 그 문장,
+  즉답도 그 문장이다. `StatsReco` 를 시작하지 못하면(예외) '챔피언' 줄이 "통계 추천 시작 실패(예외 이름)"로 바뀌고 추천은
+  "통계 추천을 시작하지 못했어요" 한 줄이다. 추천이 꺼져 있으면(`--no-reco`, 정적 데이터 없음) 통계 추천도 없다.
+- **새 게임**(최종 리뷰 C1, 2026-12-15): `CoachApp._maybe_new_game` 이 `on_state` 맨 앞에서 내 챔피언 키가 바뀌었거나 게임
+  시간이 30초(`NEW_GAME_REWIND_S`, `CoachAgent.on_state` 와 같은 규칙) 넘게 되감기면 엔진 추천 끔·통계 모드·`stats_reco`
+  (다음 판은 새 객체)·`[미지원]` 이유 줄·챔피언 확인·구매 시각·자기 점검 '챔피언' 줄을 되돌린다. 한 실행에서 판을 여러 번 해도
+  앞 판 챔피언의 OP.GG 빌드가 남지 않는다.
 - **추천 접근자는 `CoachApp.recommendations()` 하나**다(허브 `reco_get` → 오버레이·LLM 요약·`recommend_items`·"지금 뭐 사?",
   그리고 규칙 변수). 통계 모드면 `stats_reco.recommendations(내 보유 아이템 id 멀티셋, 지금 골드)`, 아니면 엔진 워커
   `latest()`(오류·없음이면 []). 블로킹 없음 — 폴링·오버레이·명령·LLM 스레드가 함께 부른다.
 - `AppOptions.stats_reco` 는 **테스트용 주입**(`ensure`/`recommendations` 를 가진 가짜, 네트워크 없이)이다. None(기본)이면
-  앱이 `StatsReco(sd)` 를 만든다. 켜고 끄는 설정 키가 아니다 — 통계 추천만 끄는 설정은 없다.
+  앱이 판마다 새 `StatsReco(sd)` 를 만든다(주입값은 판이 바뀌어도 같은 객체). 켜고 끄는 설정 키가 아니다 — 통계 추천만 끄는
+  설정은 없다.
 
-**`StatsReco(sd, *, client=None, cache_root=None, loader=opgg.load_build)`**
+**`StatsReco(sd, *, client=None, cache_root=None, loader=opgg.load_build, clock=time.monotonic)`** — 챔피언 한 명(한 판)용
 - `.ensure(champion_key, live_position, game_mode, map_number) -> bool`: 협곡이면 처음 한 번 데몬 스레드
   `coach-stats-reco` 에서 로더를 부른다(시작했으면 True). 포지션은 Live Client 값 그대로 — 빈 값(연습 모드)이면 로더가 고른다.
-- `.recommendations(owned_ids, gold) -> list[Recommendation]`(최대 한 줄): 로드 전 [], 로드 실패 = `[미지원]` 한 줄
-  `NO_DATA_REASON`("이 챔피언은 추천 데이터가 없어요"), 순서의 항목을 다 가졌으면 [].
-- `.status`(사람이 읽는 한 줄), `.wait(timeout)`(테스트·진단용, 게임 루프에서는 부르지 않는다).
+  이미 시작했으면 `.retry_if_due()` 와 같다(다른 챔피언 인자는 무시).
+- `.retry_if_due() -> bool`: 로드가 실패했고(None·예외) 마지막 실패에서 `RETRY_DELAY_S`(60초, `clock` 기준) 지났고 다시 받은
+  횟수가 `RETRY_MAX`(3) 미만이면 다시 받기를 뒤 스레드로 시작한다(True). 앱은 통계 모드에서 `on_state` 마다 부른다
+  (`_retry_stats`, 이 메서드가 없는 대역은 건너뜀).
+- `.recommendations(owned_ids, gold) -> list[Recommendation]`(최대 한 줄): 로드 전 [], 로드 실패(다시 받는 중 포함) = `[미지원]`
+  한 줄 `NO_DATA_REASON`("이 챔피언은 추천 데이터가 없어요"), 순서의 항목을 다 가졌으면 `[미지원]` 한 줄 `BUILD_DONE_REASON`
+  ("통계 빌드를 다 갖췄어요"). 빈 목록은 "아직 받는 중"일 때뿐이다.
+- `.status`(사람이 읽는 한 줄, 챔피언 키 포함), `.wait(timeout)`(테스트·진단용, 게임 루프에서는 부르지 않는다).
 
 **데이터 `opgg.load_build(champion_key, live_position, sd, *, client, cache_root, now) -> BuildStats | None`** — 예외를 내지 않는다.
 - OP.GG 공식 MCP(`https://mcp-api.op.gg/mcp`, 키 없음, Streamable HTTP, 표준 라이브러리 urllib). `OpggClient` 는
@@ -280,7 +292,8 @@ class Recommendation:            # coach/reco/types.py
   트리에서 보유로 채워지지 않은 노드(보유 배정은 `recipe_purchase` 와 같은 위에서부터·멀티셋 규칙) 중 지금 골드로 살 수 있는
   가장 비싼 것(같으면 트리에서 먼저 나온 것). 없으면 저축(빈 튜플, 0).
 - 필드: `mdpg_now`·`score` = NaN(계산 안 함, 기존 `[미지원]` 과 같은 표기), `dps_*` = 0, `per_target` = {}, `tags` = `("[통계]",)`
-  (`TAG_STATS`), `reason` = "엔진 미지원 — 통계 추천(OP.GG 16.24, adc, 표본 180,746판, 승률 50%)"(낡은 캐시면 뒤에
+  (`TAG_STATS`), `reason` = "미스 포츈: 엔진 미지원 — 통계 추천(OP.GG 16.24, adc, 표본 180,746판, 승률 50%)"(챔피언 이름은
+  스냅샷 한국어 이름, 없으면 키. 낡은 캐시면 뒤에
   " (지난 패치 자료)"), `stale` = 낡은 캐시 여부, `buy_now_names` = 스냅샷 이름.
 - **NaN 은 밖으로 내보내지 않는다**: `coach.agent.summary._reco` 가 NaN·inf 인 mdpg·score 키를 빼고(LLM 요약·`recommend_items`
   결과), 오버레이는 `mdpg: null`(§9.2). 프롬프트 태그 범례에 `[통계]`(DPS 계산 아님, "통계로는"이라고 밝힘). "지금 뭐 사?" 즉답은
@@ -568,3 +581,7 @@ vision(`enemy_jungle_last_seen_zone`, `enemy_jungle_seen_ago`, `enemies_near_bot
   (§9.2). 선언된 동작 변경 4건: LLM 요약·`recommend_items` 에서 NaN mdpg·score 키를 뺌(예전 `[미지원]` 줄도 NaN 이 샜다),
   `[미지원]` 1위의 즉답이 "골드를 모으세요" 대신 이유 문장, 같은 경우 오버레이가 빈 목표 + "골드 모으기" 대신 이유 한 줄,
   음성 질문 답 길이가 교전 중에만 한 문장·평소 2~3문장(§9.5, 시스템 프롬프트도 같은 규칙).
+- 2026-12-15 v0.5 최종 리뷰 반영(§4.1): 새 게임이면 추천 상태를 되돌린다(`_maybe_new_game` — 예전에는 통계 모드가 실행 끝까지
+  남아 다음 판에 앞 챔피언의 OP.GG 빌드가 나왔다). OP.GG 로드 실패 뒤 60초 간격 3번 다시 받기(`retry_if_due`).
+  빈 추천 목록이던 두 길(통계 추천을 안 하는 모드, 통계 빌드를 다 갖춤)과 통계 추천기 시작 실패는 `[미지원]` 이유 한 줄
+  (오버레이 `buy.source` "none"). 통계 `reason`·`status` 에 챔피언 이름. 자기 점검 '챔피언' 줄이 시작 실패를 반영.
