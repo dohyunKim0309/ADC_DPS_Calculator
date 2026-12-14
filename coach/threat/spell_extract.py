@@ -17,8 +17,16 @@ bin 공식 구조(CDragon, 2026-12 관찰):
                            | GameCalculationModified{mModifiedGameCalculation, mMultiplier}
                            | GameCalculationConditional{mDefaultGameCalculation…}
   part 타입은 아래 `_eval_part` 참고. mStat 열거값은 실측 대조로 추정한 것이다([Hypothesis]):
-  0(생략)=AP, 1=방어력, 2=AD, 4=공속, 6=마저, 9=치명타확률, 12=최대체력, 29=물리 관통력.
+  0(생략)=AP, 1=방어력, 2=AD, 4=공속, 6=마저, 7=이동 속도, 8=치명타 확률, 9=치명타 피해 배수,
+  12=최대체력, 29=물리 관통력.
   mStatFormula: 생략=총량, 1=기본, 2=추가.
+  8/9 근거(CDragon 16.24 bin, 2026-12-15 대조 — 예전 주석의 '9=치명타확률'은 틀렸다):
+    · 8 = 확률: 진 패시브 TotalADPercent 의 mStat 8 × 0.35(위키 '치명타 확률 1%당 +0.35%'),
+      트리스타나 E `CritChanceModifier`·신 짜오 W `CritChanceAmp` 가 mStat 8.
+    · 9 = 배수: 야스오 Q `TotalDamageCrit` = AD × (mStat 9 × ADRatio), 코르키 `CriticalStrikeTOOLTIP`
+      = 평타 × mStat 9, 그리고 시비르 Q·케이틀린 R·자야 E 등 8개 스킬 주 피해의 승수 `1 + 8 × k × (9 − 1)`.
+    · 9 는 STAT_KEYS 에 넣지 않는다: 쓰이는 곳이 전부 확률×배수·AD×배수 같은 곱이라 선형식이 안 되고,
+      enemy_burst 의 crit_damage 규약(2.0 + 증가분)과 bin 값의 척도가 같은지 확인하지 않았다.
 """
 from __future__ import annotations
 
@@ -35,7 +43,7 @@ STAT_KEYS = {
     (6, None): "mr", (6, 0): "mr", (6, 2): "bonus_mr",
     (12, None): "hp", (12, 0): "hp", (12, 2): "bonus_hp",
     (29, None): "lethality",
-    (9, None): "crit",
+    (8, None): "crit",  # 8 = 치명타 확률(9 는 치명타 피해 배수라 미지원 — 모듈 docstring 근거)
 }
 
 

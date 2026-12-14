@@ -59,9 +59,42 @@ def test_jinx_r_takes_max_and_missing_health_pct():
 def test_caitlyn_r_crit_scaling_is_unsupported_with_reason():
     r = _slot(_load("caitlyn"), "R")
     assert r["status"] == "unsupported"
-    assert "stat 8" in r["reason"]  # 치명타 피해 배수 스탯 — 선형 환원 불가
+    # bin 승수 = 1 + mStat 8(치명타 확률) × 0.3 × (mStat 9(치명타 피해 배수) − 1).
+    # 9 는 매핑하지 않으므로 거기서 멈춘다(매핑해도 확률×배수 곱이라 선형 환원 불가).
+    assert "stat 9" in r["reason"]
     q = _slot(_load("caitlyn"), "Q")
     assert q["ratios"]["ad"] == pytest.approx([1.25, 1.45, 1.65, 1.85, 2.05])
+
+
+# mStat 열거값 대조 — CDragon 16.24 bin(latest = 16.24.8469498) 발췌를 그대로 옮겼다(2026-12-15 확인).
+#  · 코르키 MissileBarrage `AttackRefund` = (1 + mStat 8 × 2.0) × CDReductionOnHit(2.0).
+#    8 = 치명타 확률: 같은 값을 트리스타나 E `CritChanceModifier`·신 짜오 W `CritChanceAmp` 가 쓰고,
+#    진 패시브 TotalADPercent 의 mStat 8 × 0.35 는 위키 '치명타 확률 1%당 +0.35%'(jhin-research §2-2)와 맞는다.
+#  · 야스오 패시브 `CurrentCritDamage` = mStat 9 × 1.0, 야스오 Q `TotalDamageCrit` = AD × (mStat 9 × ADRatio),
+#    코르키 `CriticalStrikeTOOLTIP` = 평타 × mStat 9 → 9 = 치명타 피해 배수(확률 아님).
+_CORKI_ATTACK_REFUND = {
+    "DataValues": [{"name": "CDReductionOnHit", "values": [2.0] * 7}],
+    "mSpellCalculations": {"AttackRefund": {
+        "__type": "GameCalculation",
+        "mMultiplier": {"mDataValue": "CDReductionOnHit", "__type": "NamedDataValueCalculationPart"},
+        "mFormulaParts": [
+            {"mNumber": 1.0, "__type": "NumberCalculationPart"},
+            {"mStat": 8, "mCoefficient": 2.0, "__type": "StatByCoefficientCalculationPart"}]}}}
+_YASUO_CURRENT_CRIT_DAMAGE = {
+    "mSpellCalculations": {"CurrentCritDamage": {
+        "__type": "GameCalculation", "mDisplayAsPercent": True,
+        "mFormulaParts": [{"mStat": 9, "mCoefficient": 1.0, "__type": "StatByCoefficientCalculationPart"}]}}}
+
+
+def test_mstat8_is_crit_chance():
+    lin = eval_calc(SpellContext(_CORKI_ATTACK_REFUND), "AttackRefund", 1)
+    assert lin.const == pytest.approx(2.0)
+    assert lin.coefs == {"crit": pytest.approx(4.0)}
+
+
+def test_mstat9_crit_damage_is_not_read_as_crit_chance():
+    with pytest.raises(Unsupported, match="stat 9"):
+        eval_calc(SpellContext(_YASUO_CURRENT_CRIT_DAMAGE), "CurrentCritDamage", 1)
 
 
 def test_garen_r_true_damage_with_missing_hp():
