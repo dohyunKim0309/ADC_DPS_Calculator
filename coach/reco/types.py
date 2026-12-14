@@ -53,6 +53,7 @@ class Recommendation:
     buy_now_names: tuple[str, ...] = ()        # buy_now 를 사람이 읽는 이름(카탈로그명/ITEMS 키)
     sell_ids: tuple[int, ...] = ()             # 같이 팔 아이템(도란) DDragon id
     step_mdpg: float = 0.0                     # buy_now 한 스텝의 마지널 DPG
+    stale: bool = False                        # 통계 추천([통계])이 지난 패치 캐시 자료로 만든 것(오버레이 buy.stale)
 
 
 @dataclass(frozen=True)

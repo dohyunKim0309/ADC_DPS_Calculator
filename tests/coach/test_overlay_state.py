@@ -27,7 +27,7 @@ CONTRACT = json.loads("""
   "icon_base": "file:///Users/<u>/.lolcoach/icons/16.24.1/",
   "buy": {"target": {"id": 6672, "name": "크라켄 학살자"},
           "now": [{"id": 1043}, {"id": 1042}], "cost": 950, "gold": 1240,
-          "affordable": true, "to_complete": 1760, "mdpg": 78.2, "source": "engine"},
+          "affordable": true, "to_complete": 1760, "mdpg": 78.2, "source": "engine", "stale": false, "reason": ""},
   "timers": [{"key": "cannon", "label": "대포 웨이브", "seconds": 42.0},
              {"key": "dragon", "label": "드래곤 · 화염", "seconds": 95.0},
              {"key": "grubs",  "label": "공허 유충", "seconds": null},
@@ -59,9 +59,14 @@ def check_contract(s: dict) -> None:
         assert isinstance(b["cost"], int) and isinstance(b["gold"], int) and isinstance(b["affordable"], bool)
         assert b["to_complete"] is None or isinstance(b["to_complete"], int)
         assert b["mdpg"] is None or _num(b["mdpg"])
-        assert b["source"] in ("engine", "stats")                      # 2026-12-15 추가: 추천 출처
-        if b["source"] == "stats":
-            assert b["mdpg"] is None                                    # 통계 추천은 mDPG 가 없다
+        assert b["source"] in ("engine", "stats", "none")              # 2026-12-15 추가: 추천 출처
+        assert isinstance(b["stale"], bool) and isinstance(b["reason"], str)
+        if b["source"] != "engine":
+            assert b["mdpg"] is None                                    # 통계 추천·데이터 없음은 mDPG 가 없다
+        if b["source"] == "none":                                       # 데이터 없음 = 살 것 없음 + 이유 문장
+            assert b["now"] == [] and b["affordable"] is False and b["reason"]
+        if b["stale"]:
+            assert b["source"] == "stats"
     assert isinstance(s["timers"], list)
     for t in s["timers"]:
         assert set(t) == set(CONTRACT["timers"][0])
@@ -154,7 +159,8 @@ def test_state_matches_contract():
     assert s["enemies"][1]["spells"][1]["key"] == "SummonerSmite"           # S5_SummonerSmitePlayerGanker 접기
     # to_complete = max(0, 구인수 남은 조합 비용 3000(하위템 없음) − 보유 1180) = 1820
     assert s["buy"] == {"target": {"id": 3124, "name": "구인수의 격노검"}, "now": [{"id": 1043}], "cost": 700,
-                        "gold": 1180, "affordable": True, "to_complete": 1820, "mdpg": 78.2, "source": "engine"}
+                        "gold": 1180, "affordable": True, "to_complete": 1820, "mdpg": 78.2, "source": "engine",
+                        "stale": False, "reason": ""}
     assert [t["key"] for t in s["timers"]] == ["cannon", "dragon", "herald", "baron"]   # 유충 3마리 처치됨(HordeKill ×3)
     assert s["timers"][1]["label"] == "드래곤 · 화염"
     assert s["timers"][2]["seconds"] == pytest.approx(900 - 872.5)
@@ -369,3 +375,36 @@ def test_overlay_buy_stats_source_has_null_mdpg():
     assert b["target"] == {"id": 6697, "name": "오만"} and b["now"] == [{"id": 1036}] and b["cost"] == 350
     json.dumps(s, allow_nan=False)
     assert example_state()["buy"]["source"] == "engine"                 # 엔진 추천은 그대로
+
+
+def test_overlay_buy_no_data_is_source_none():
+    """추천 데이터 없음([미지원] — OP.GG 도 캐시도 없음) → buy.source "none" + 이유 문장, 살 것·목표 id 없음.
+
+    빈 목표에 "골드 모으기"를 지어내지 않게 웹이 구분할 수 있어야 한다(검토 지적 2026-12-15).
+    """
+    from coach.reco.stats_fallback import NO_DATA_REASON, no_data_recommendation
+
+    hub = CoachHub(reco_get=lambda: [no_data_recommendation()])
+    hub.set_state(parse_allgamedata(_raw()))
+    s = overlay_state(hub)
+    check_contract(s)
+    assert s["buy"] == {"target": {"id": -1, "name": ""}, "now": [], "cost": 0, "gold": 1180, "affordable": False,
+                        "to_complete": None, "mdpg": None, "source": "none", "stale": False,
+                        "reason": NO_DATA_REASON}
+    json.dumps(s, allow_nan=False)
+
+
+def test_overlay_buy_stale_stats():
+    """지난 패치 캐시로 만든 통계 추천 → buy.stale true(오버레이 메타에 '지난 패치' 표시, 스펙 §3 실패 시)."""
+    from coach.reco.types import TAG_STATS
+
+    rec = Recommendation(
+        target_item_id=6697, target_name="오만", buy_now_ids=(), buy_now_cost=0, gold_after=0,
+        mdpg_now=float("nan"), score=float("nan"), dps_now=0.0, dps_after=0.0, per_target={}, defense=None,
+        tags=(TAG_STATS,), reason="엔진 미지원 — 통계 추천(OP.GG 16.23, adc, 표본 1,000판, 승률 50%) (지난 패치 자료)",
+        stale=True)
+    hub = CoachHub(reco_get=lambda: [rec])
+    hub.set_state(parse_allgamedata(_raw()))
+    s = overlay_state(hub)
+    check_contract(s)
+    assert s["buy"]["source"] == "stats" and s["buy"]["stale"] is True and s["buy"]["mdpg"] is None

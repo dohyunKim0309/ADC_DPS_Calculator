@@ -320,12 +320,21 @@
   function coachBuy(st) {
     var b = st.buy;
     var base = st.icon_base || "";
-    var ok = !!(b && b.target);
-    var sig = ok ? JSON.stringify([base, b.target.id, b.target.name, (b.now || []).map(function (it) { return [it.id, it.name]; })]) : "";
+    // source "none" = 추천 데이터 없음(계약) → 아이템 칸·"골드 모으기" 대신 이유 문장 한 줄(긴 문장은 말줄임).
+    var none = !!(b && b.source === "none");
+    var ok = !!(b && b.target) && !none;
+    var sig = none ? JSON.stringify(["none", b.reason || ""])
+            : ok ? JSON.stringify([base, b.target.id, b.target.name, (b.now || []).map(function (it) { return [it.id, it.name]; })]) : "";
     if (sig !== buySig) {
       buySig = sig;
       buyEl.textContent = "";
       buyParts = null;
+      if (none) {
+        var why = el("div", "idle", b.reason || "추천 데이터가 없어요");
+        why.style.whiteSpace = "nowrap"; why.style.overflow = "hidden"; why.style.textOverflow = "ellipsis";
+        buyEl.appendChild(why);
+        return;
+      }
       if (!ok) { buyEl.appendChild(el("div", "idle", "추천 대기 중")); return; }
       var saving = !(b.now && b.now.length);   // now 는 구조 서명에 들어 있으므로 저축↔구매가 바뀌면 다시 만든다
       var wrap = el("div", "buy");
@@ -355,7 +364,7 @@
     var hasCost = !buyParts.saving && isNum(b.cost);
     buyParts.coin.style.display = hasCost ? "" : "none";
     buyParts.cost.textContent = hasCost ? comma(b.cost) : "";
-    var metaSig = [b.gold, b.affordable, b.to_complete, b.mdpg, b.source].join("|");
+    var metaSig = [b.gold, b.affordable, b.to_complete, b.mdpg, b.source, b.stale].join("|");
     if (metaSig === buyParts.metaSig) return;
     buyParts.metaSig = metaSig;
     var meta = buyParts.meta;
@@ -367,8 +376,9 @@
       parts.push(b.to_complete > 0 ? document.createTextNode("완성까지 " + comma(b.to_complete) + "g")
                                    : el("span", "ok", "완성 가능"));
     }
-    // source "stats" = 엔진 미지원 챔피언의 OP.GG 통계 추천(mdpg 없음) → mDPG 자리에 출처. 없거나 "engine" 이면 mDPG.
-    if (b.source === "stats") parts.push(document.createTextNode("통계 · OP.GG"));
+    // source "stats" = 엔진 미지원 챔피언의 OP.GG 통계 추천(mdpg 없음) → mDPG 자리에 출처(지난 패치 캐시면 표시).
+    // 없거나 "engine" 이면 mDPG.
+    if (b.source === "stats") parts.push(document.createTextNode("통계 · OP.GG" + (b.stale ? " (지난 패치)" : "")));
     else if (isNum(b.mdpg)) parts.push(document.createTextNode("mDPG " + b.mdpg.toFixed(1)));
     parts.forEach(function (p, i) {
       if (i) meta.appendChild(document.createTextNode(" · "));

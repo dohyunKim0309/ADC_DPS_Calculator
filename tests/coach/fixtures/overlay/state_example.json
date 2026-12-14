@@ -18,7 +18,9 @@
     "affordable": true,
     "to_complete": 1820,
     "mdpg": 78.2,
-    "source": "engine"
+    "source": "engine",
+    "stale": false,
+    "reason": ""
   },
   "timers": [
     {

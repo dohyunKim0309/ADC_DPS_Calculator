@@ -5,6 +5,8 @@
 """
 from pathlib import Path
 
+import pytest
+
 from coach.agent.coach_agent import FakeClient, FakeResponse
 from coach.app import AppOptions, CoachApp, FightDetector, main
 
@@ -192,4 +194,38 @@ def test_supported_champion_keeps_engine_reco():
     app.on_state(_mid_state_as("카이사", "Kaisa"))
     assert fake.ensured == [] and fake.asked == []
     assert any("엔진 지원" in f.detail for f in app.features)
+    app.shutdown()
+
+
+def _stats_build(stale):
+    """작은 통계 빌드(코어 오만·유령 무희·무한의 대검, 신발 신속의 장화)."""
+    from coach.reco.opgg import BuildStats
+    return BuildStats(champion_key="MissFortune", position="adc", version="16.23" if stale else "16.24",
+                      core=(6697, 3046, 3031), boots=(3009,), starter=(), later=(), sample=1000, win_rate=0.5,
+                      fetched_at=0.0, stale=stale)
+
+
+@pytest.mark.parametrize("result,source,stale", [(None, "none", False), ("stale", "stats", True),
+                                                  ("fresh", "stats", False)])
+def test_stats_outcome_reaches_overlay(result, source, stale):
+    """실제 StatsReco(로더만 대역) → 앱 접근자 → 오버레이 buy. 데이터 없음은 source "none" + 이유 문장(즉답도 같은 문장),
+    지난 패치 캐시는 stale true."""
+    from coach.overlay.state import overlay_state
+    from coach.reco.stats_fallback import NO_DATA_REASON, StatsReco
+
+    build = None if result is None else _stats_build(result == "stale")
+    lines = []
+    app = CoachApp(_opts(lines, no_llm=True))
+    app.build()
+    sr = StatsReco(app.sd, loader=lambda champion_key, live_position, sd, **kw: build)
+    app.opts.stats_reco = sr
+    app.on_state(_mid_state_as("미스 포츈", "MissFortune"))
+    assert sr.wait(2.0)
+    b = overlay_state(app.hub)["buy"]
+    assert b["source"] == source and b["stale"] is stale and b["mdpg"] is None
+    if source == "none":
+        assert b["reason"] == NO_DATA_REASON and b["now"] == []
+        assert app.commands.handle("지금 뭐 사?") == [NO_DATA_REASON + "."]
+    else:
+        assert b["target"]["id"] == 6697 and b["reason"] == ""
     app.shutdown()

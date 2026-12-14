@@ -400,3 +400,21 @@ def test_render_buy_stats_source(tmp_path):
     eng["buy"] = dict(eng["buy"], source="engine")
     p = _render(tmp_path, "coach", eng)
     assert "mDPG 78.2" in p["text"] and "OP.GG" not in p["text"]
+    stale = _no_icons(_preview_states()["PREVIEW_STATE"])
+    stale["buy"] = dict(stale["buy"], mdpg=None, source="stats", stale=True)    # 지난 패치 캐시(스펙 §3 실패 시)
+    p = _render(tmp_path, "coach", stale)
+    assert "통계 · OP.GG (지난 패치)" in p["text"]
+
+
+def test_render_buy_no_data(tmp_path):
+    """추천 데이터 없음(buy.source "none") → 아이템 칸 대신 이유 문장 한 줄. '골드 모으기'·'목표'·빈 아이콘을 그리지 않는다.
+    긴 이유도 한 줄(말줄임)이라 창 안에 들어간다."""
+    st = _no_icons(_preview_states()["PREVIEW_STATE"])
+    for reason in ("이 챔피언은 추천 데이터가 없어요", "MissFortune: adc_sim 미지원 챔피언 — 추천 없음 " * 3):
+        st["buy"] = {"target": {"id": -1, "name": ""}, "now": [], "cost": 0, "gold": 1240, "affordable": False,
+                     "to_complete": None, "mdpg": None, "source": "none", "stale": False, "reason": reason}
+        p = _render(tmp_path, "coach", st)
+        _common_layout(p)
+        assert "골드 모으기" not in p["text"] and "목표" not in p["text"] and "추천 대기 중" not in p["text"]
+        assert p["now_text"] is None and p["coin_shown"] is None          # 아이템 줄 자체가 없다
+        assert reason.split()[0] in p["text"]

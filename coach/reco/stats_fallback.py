@@ -126,7 +126,8 @@ def recommend_from_build(build: BuildStats, owned_ids: Sequence[int], gold: floa
     """OP.GG 빌드 통계 + 지금 보유 아이템·골드 → 통계 추천 한 줄. 순서의 모든 항목을 가졌으면 None.
 
     owned_ids: 지금 가진 아이템 id(멀티셋 — 롱소드 2개면 두 번). gold: 지금 골드. sd: StaticData.
-    반환 Recommendation: mdpg_now·score = NaN(계산 안 함), dps_* = 0, tags = (TAG_STATS,), reason = `stats_reason`.
+    반환 Recommendation: mdpg_now·score = NaN(계산 안 함), dps_* = 0, tags = (TAG_STATS,), reason = `stats_reason`,
+    stale = build.stale(지난 패치 캐시 — 오버레이 buy.stale 로 표시).
     """
     owned = [int(i) for i in owned_ids]
     owned_set = set(owned)
@@ -147,7 +148,7 @@ def recommend_from_build(build: BuildStats, owned_ids: Sequence[int], gold: floa
         target_item_id=int(target), target_name=sd.item(target).name, buy_now_ids=now_ids, buy_now_cost=int(cost),
         gold_after=int(g - cost), mdpg_now=math.nan, score=math.nan, dps_now=0.0, dps_after=0.0, per_target={},
         defense=None, tags=(TAG_STATS,), reason=stats_reason(build),
-        buy_now_names=tuple(sd.item(i).name for i in now_ids))
+        buy_now_names=tuple(sd.item(i).name for i in now_ids), stale=bool(build.stale))
 
 
 def no_data_recommendation() -> Recommendation:

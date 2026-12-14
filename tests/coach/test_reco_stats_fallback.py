@@ -138,8 +138,10 @@ def test_stats_rec_fields(build, sd):
     assert math.isnan(r.mdpg_now) and math.isnan(r.score)
     assert r.dps_now == 0 and r.dps_after == 0
     assert r.target_name == sd.item(6697).name and r.buy_now_names == (sd.item(1036).name,)
+    assert r.stale is False
     stale = recommend_from_build(dataclasses.replace(build, stale=True), [], 900, sd)
     assert stale.reason.endswith("(지난 패치 자료)") and "OP.GG" in stale.reason
+    assert stale.stale is True                                          # 오버레이 buy.stale 로 간다
 
 
 # ── 모드 ──────────────────────────────────────────────────────────────────

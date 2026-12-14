@@ -18,7 +18,7 @@ from typing import Any, Callable, Optional
 
 from coach.agent.summary import _reco
 from coach.live.spells import POSITION_KO, normalize_spell
-from coach.reco.types import TAG_STATS
+from coach.reco.types import TAG_STATS, TAG_UNSUPPORTED
 
 log = logging.getLogger(__name__)
 
@@ -108,7 +108,11 @@ def _buy(hub, state) -> Optional[dict]:
     이름·비용·mDPG 는 LLM 요약과 같은 ``coach.agent.summary._reco`` 로, id 는 추천 객체에서 직접 꺼낸다.
     gold = 지금 보유 골드(나 없음=관전이면 0), affordable = 지금 살 것이 있고 비용 ≤ 보유 골드
     (추천은 백그라운드 계산이라 그 사이 골드가 바뀌었을 수 있다), to_complete = ``_to_complete`` 참조.
-    source = "stats"(태그 [통계] — 엔진 미지원 챔피언의 OP.GG 통계 추천, mdpg 는 항상 null) | "engine"(2026-12-15 추가).
+    source(2026-12-15 추가) = "engine" | "stats"(태그 [통계] — 엔진 미지원 챔피언의 OP.GG 통계 추천, mdpg 는 항상 null)
+    | "none"(추천 데이터 없음 — 태그 [미지원], 또는 목표 id·이름이 다 없음. 살 것을 지어내지 않는다: now [],
+    cost 0, affordable false, to_complete·mdpg null, 웹은 아이템 칸 대신 ``reason`` 을 보인다).
+    stale = 통계 추천이 지난 패치 캐시 자료(웹 메타 "통계 · OP.GG (지난 패치)"). reason = source "none" 일 때 보일
+    문장(추천기 근거), 그 밖에는 "".
     """
     if state is None:
         return None
@@ -123,7 +127,12 @@ def _buy(hub, state) -> Optional[dict]:
     cost = _int(d.get("cost"), 0) or 0
     me = getattr(state, "me", None)
     gold = _int(getattr(me, "current_gold", None), 0) or 0
-    stats = TAG_STATS in (d.get("tags") or ())
+    tags = d.get("tags") or ()
+    if TAG_UNSUPPORTED in tags or (target_id <= 0 and not d.get("target")):
+        return {"target": {"id": -1, "name": ""}, "now": [], "cost": 0, "gold": gold, "affordable": False,
+                "to_complete": None, "mdpg": None, "source": "none", "stale": False,
+                "reason": str(d.get("why") or "")}
+    stats = TAG_STATS in tags
     return {
         "target": {"id": target_id, "name": str(d.get("target") or "")},
         "now": [{"id": i} for i in now_ids],
@@ -133,6 +142,8 @@ def _buy(hub, state) -> Optional[dict]:
         "to_complete": _safe(lambda: _to_complete(hub, state, target_id, gold), None, "to_complete"),
         "mdpg": None if stats else _num(d.get("mdpg"), 1),
         "source": "stats" if stats else "engine",
+        "stale": bool(stats and g("stale", False)),
+        "reason": "",
     }
 
 
