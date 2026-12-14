@@ -9,6 +9,7 @@ DESIGN §2 의 ``Alert`` 를 받아 말할 순서를 정한다.
   · **중복 억제**: 같은 ``key`` 가 ``dedupe_window`` 초 안에 다시 들어오면 버린다(받아들인 시각 기준).
   · **교전 중 억제**: ``in_fight`` 가 켜져 있으면 priority 0 만 말한다. 나머지는 큐에 남아 있다가
     교전이 끝난 뒤 TTL 안이면 말한다. 에이전트(LLM) 발화도 이 규칙으로 막힌다(DESIGN §6 "교전 중 발화 금지").
+    예외: ``push(..., through_fight=True)`` — 사용자가 말로 물은 질문의 답(2026-12-14 사용자 결정).
   · **LLM 은 priority 0 을 낼 수 없다**: ``source == "agent"`` 이면 priority 를 1 이상으로 올린다.
   · **끼어들기**: priority 0 이 들어왔는데 지금 말하는 항목이 ``interruptible`` 이고 우선순위가 더 낮으면
     싱크의 ``stop()`` 을 부른다(TTS 엔진이 지원할 때만 실제로 끊긴다).
@@ -364,6 +365,7 @@ class SpeechQueue:
         self._fight_since: Optional[float] = None
         self._speak_total = 0.0          # 지금까지 말하는 데 쓴 벽시계 초(누적)
         self._waits: dict = {}           # id(코치 답 Alert) → (넣은 시각, 그때 교전 누적, 그때 발화 누적)
+        self._thru_fight: set = set()    # 교전 억제를 통과하는 항목의 순번(push(through_fight=True))
         self._heap: list = []
         self._seq = itertools.count()
         self._last_accept: dict[str, float] = {}
@@ -421,10 +423,12 @@ class SpeechQueue:
                       f"교전 억제 {self._fight_secs() - w[1]:.1f}초): {alert.text[:30]}")
 
     # ── 넣기 ──
-    def push(self, alert) -> bool:
+    def push(self, alert, *, through_fight: bool = False) -> bool:
         """알림 하나를 넣는다. 받아들였으면 True(중복이면 False).
 
         에이전트 출처는 priority 를 1 이상으로 올린다(LLM 은 0 을 낼 수 없다, DESIGN §2).
+        through_fight : 교전 억제를 받지 않고 바로 말한다(우선순위는 그대로 — 0 처럼 끼어들지는 않는다). 사용자가 **말로 물은
+            질문의 답**에만 쓴다(2026-12-14 사용자 결정). 자동 브리핑·규칙 알림은 예전 교전 규칙 그대로.
         """
         if alert is None or not getattr(alert, "text", ""):
             return False
@@ -437,7 +441,10 @@ class SpeechQueue:
                 self._drop("dedupe", alert)
                 return False
             self._last_accept[alert.key] = alert.created_at
-            heapq.heappush(self._heap, (alert.priority, next(self._seq), alert))
+            seq = next(self._seq)
+            heapq.heappush(self._heap, (alert.priority, seq, alert))
+            if through_fight:
+                self._thru_fight.add(seq)
             if getattr(alert, "source", "") == AGENT_SOURCE:
                 self._waits[id(alert)] = (self._clock(), self._fight_secs(), self._speak_total)
             if len(self._heap) > self.max_pending:
@@ -445,6 +452,7 @@ class SpeechQueue:
                 worst = max(self._heap, key=lambda e: (e[0], e[1]))
                 self._heap.remove(worst)
                 heapq.heapify(self._heap)
+                self._thru_fight.discard(worst[1])
                 self._drop("overflow", worst[2])
             cur = self._speaking
             if alert.priority == 0 and cur is not None and cur.interruptible and cur.priority > 0:
@@ -471,11 +479,13 @@ class SpeechQueue:
         while self._heap:
             pri, seq, a = heapq.heappop(self._heap)
             if now > a.created_at + a.ttl:
+                self._thru_fight.discard(seq)
                 self._drop("ttl", a)
                 continue
-            if self._in_fight and pri > 0:
+            if self._in_fight and pri > 0 and seq not in self._thru_fight:
                 keep.append((pri, seq, a))
                 continue
+            self._thru_fight.discard(seq)
             chosen = a
             break
         for e in keep:

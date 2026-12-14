@@ -499,3 +499,50 @@ def test_voice_every_utterance_gets_exactly_one_reply():
     c._do_spell = boom                                 # 처리 중 예외도 한 번 말한다
     out = c.handle_voice("적 원딜 플")
     assert acks[n:] == [VOICE_ERROR_REPLY] and "오류" in out[0]
+
+
+# ─────────── 리뷰 Fix C 1차: 평범한 말은 보정하지 않고, 주문 말이 든 질문·혼잣말은 LLM 으로 ───────────
+class _VoiceAgent(FakeAgent):
+    def __init__(self):
+        super().__init__()
+        self.voiced = []
+
+    def ask_voice(self, text):
+        self.voiced.append(text)
+        return True, "ok"
+
+
+@pytest.mark.parametrize("text", ["지금 점멸 써도 돼?", "텔 타도 돼?", "점멸 없이 싸워도 돼?", "정말 점멸 아깝다.",
+                                  "원딜 정말 못한다.", "우린 점멸 다 있어.", "이제 플 있어.", "점멸 쓸까?",
+                                  "힐 지금 쓸까?", "탑 가야 돼?"])
+def test_voice_spell_word_chat_goes_to_llm_not_absent_or_record(text):
+    """주문 말이 들어 있어도 진짜 대상(이 판 챔피언·포지션)이 없으면 명령이 아니다 → LLM. "<말>은 이 판에 없어요"는
+    그 말이 진짜 챔피언 이름·줄임말일 때만(컨트롤러 판정 2026-12-14)."""
+    hub = _karthus_hub()
+    ag = _VoiceAgent()
+    acks = []
+    c = Commands(hub, agent=ag, ack=acks.append)
+    assert c.handle_voice(text) == [] and ag.voiced == [text] and acks == []
+    assert all(_ready(hub, p.riot_id, sp) for p in hub.state.players for sp in p.summoner_spells)
+
+
+def test_absent_target_only_for_real_champion_words():
+    hub = _named_hub(names=MIRROR_NAMES)                    # 케이틀린·카이사 없음
+    ag = _VoiceAgent()
+    acks = []
+    c = Commands(hub, agent=ag, ack=acks.append)
+    c.handle_voice("케틀 노플")
+    c.handle_voice("카이사 노텔")
+    assert acks == ["케틀은 이 판에 없어요.", "카이사는 이 판에 없어요."] and ag.voiced == []
+    c.handle_voice("지금 점멸 써도 돼?")
+    assert ag.voiced == ["지금 점멸 써도 돼?"] and len(acks) == 2
+
+
+def test_medium_correction_of_a_query_asks_back_too():
+    """중간 확신 추정은 조회에도 조용히 적용하지 않는다: "가오스 플 언제?" → "카서스 플 언제요?" → "응" 이면 답."""
+    hub = _karthus_hub()
+    acks = []
+    c = Commands(hub, ack=acks.append)
+    assert c.handle_voice("가오스 플 언제?") == ["카서스 플 언제요?"]
+    c.handle_voice("응")
+    assert "카서스" in acks[-1] and "pending_confirm" not in hub.flags

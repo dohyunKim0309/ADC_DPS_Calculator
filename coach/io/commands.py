@@ -390,8 +390,9 @@ class Commands:
             cmd = Command("ask", raw)                # LLM 에는 사용자가 한 말 그대로
         if it.guesses and cmd.kind != "ask":
             # 2026-12-14 사용자 결정: 높은 확신 보정은 조용히 적용, 중간 확신은 상태를 바꾸기 전에 고친 뜻으로 되묻는다
+            # 중간 확신은 조회에도 조용히 적용하지 않는다(리뷰 Fix C 1차) — 주문·통찰 명령이면 고친 뜻으로 되묻는다
             from coach.io.voice_text import FUZZY_HIGH
-            if it.confidence < FUZZY_HIGH and self._changes_state(cmd, names):
+            if it.confidence < FUZZY_HIGH and (cmd.kind in ("spell", "cosmic") or self._changes_state(cmd, names)):
                 return self._ask_confirm(cmd, it)
             self._corrected = True
         return self._run(cmd, it.heard)
@@ -553,9 +554,12 @@ class Commands:
     def _absent_target(self, it, names) -> Optional[str]:
         """주문 말("노플", "플 언제")은 있는데 대상으로 한 말이 이 판 챔피언·포지션으로 안 읽히면 그 말. 아니면 None.
 
-        대상 말 = 주문·동작·포지션·팀 어휘를 지우고도 글자가 남는 첫 토큰. 조사를 뗀 형태가 줄임말 표에 있으면
-        뗀다("케틀이" → "케틀"). 그 밖에는 들은 그대로 부른다("베이가"의 "가"를 조사로 오인하지 않게).
+        대상 말 = 주문·동작·포지션·팀 어휘를 지우고도 글자가 남는 토큰 중 **진짜 챔피언 이름·줄임말**인 첫 말
+        (``voice_text.is_champion_word`` — 컨트롤러 판정 2026-12-14: "지금 점멸 써도 돼?" 의 '지금' 은 대상이 아니다 →
+        None 이면 명령이 아닌 말로 LLM 에 간다). 조사를 뗀 형태가 챔피언 말이면 뗀다("케틀이" → "케틀"). 그 밖에는 들은
+        그대로 부른다("베이가"의 "가"를 조사로 오인하지 않게).
         """
+        from coach.io.voice_text import is_champion_word
         from coach.live.spells import (ACTION_ALIASES, POSITION_ALIASES, SPELL_ALIASES, SPELL_KO, TEAM_ALIASES,
                                        parse_spell_command)
         text = it.text
@@ -565,7 +569,7 @@ class Commands:
                  for vs in table.values() for w in vs}
         words |= {_compact(v) for v in SPELL_KO.values()}
         vocab = sorted((w for w in words if w), key=len, reverse=True)
-        shorts = _vw().al.get("champions") or {}
+        al = _vw().al or None
         for tok in text.split():
             rest = _compact(tok)
             for w in vocab:
@@ -574,9 +578,10 @@ class Commands:
                 continue
             core = tok.rstrip("?.!,~")
             for p in ("이요", "이", "가", "은", "는", "을", "를", "도", "요"):
-                if core.endswith(p) and core[:-len(p)] in shorts:
+                if core.endswith(p) and len(core) > len(p) and is_champion_word(core[:-len(p)], al):
                     return core[:-len(p)]
-            return core
+            if is_champion_word(core, al):
+                return core
         return None
 
     def _answer_pending(self, raw: str, names) -> Optional[list]:

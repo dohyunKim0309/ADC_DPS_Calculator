@@ -33,6 +33,9 @@ ALIASES_PATH = Path(__file__).resolve().parents[1] / "config" / "aliases.yaml"
 # "설진"→탈진(0.75)은 중간, "라인"↔"라이즈"(0.67) 같은 일반어는 명령 자리가 비어 있을 때만 후보가 된다(``_fill_slots``).
 FUZZY_HIGH = 0.85
 FUZZY_MEDIUM = 0.6
+# 한글 두 음절 이하의 말은 이 값 이상이어야 빈 자리를 채운다(리뷰 Fix C 1차: 쓸까→쓰렛·이제→이렐·우린→아리·다들→바드 가
+# 0.60, 정말→정글 0.67 로 채워졌다). [Hypothesis] 0.75 — 실게임 "설진"→탈진(0.75)은 유지된다.
+FUZZY_SHORT_MIN = 0.75
 FUZZY_MIN = FUZZY_HIGH          # 예전 이름(이름 유사도로 바로 고치는 문턱) — 지금은 높은 확신과 같다
 # 1·2위 유사도 차가 이보다 작으면 하나로 고르지 않고 되묻는다(이름) 또는 고치지 않는다(빈 자리 채우기).
 FUZZY_MARGIN = 0.08
@@ -232,6 +235,9 @@ def _vocab(al: dict) -> frozenset:
         words.update(compact(w) for w in vs)
     words.update({"사용", "언제", "지금", "뭐", "뭘", "다음", "몇", "초", "몰라", "모름", "있어", "없어",
                   "승인", "거절", "좀", "더", "알려줘", "말해줘"})
+    # 챔피언·주문으로 고치면 안 되는 흔한 말(의문사·대명사·부사). 리뷰 Fix C 1차: 누구→누누(0.75)·정말→정글·이제→이렐.
+    words.update({"누구", "누가", "누군가", "어디", "어디서", "왜", "어떻게", "다들", "우린", "이제", "정말", "진짜",
+                  "방금", "아까", "벌써", "아직", "다시", "계속", "자꾸", "그냥", "같이", "먼저", "다", "또", "잘"})
     fs = frozenset(w for w in words if w)
     with _cache_lock:
         _cache[key] = fs
@@ -455,10 +461,25 @@ def _hangul_len(s: str) -> int:
 
 
 def _recognized(core: str, names: list, al: dict, vocab: frozenset) -> bool:
-    """이미 아는 말인가(고치지 않을 말): 명령 어휘·군말, 이 판 챔피언 이름, 별칭표의 줄임말·이름, 진짜 챔피언 이름,
-    한글이 두 음절 미만인 말(너무 짧아 유사도가 뜻이 없다)."""
-    if _hangul_len(core) < 2:
-        return True
+    """고치지 않을 말인가: ``_known_word`` 이거나 한글이 두 음절 미만인 말(너무 짧아 유사도가 뜻이 없다)."""
+    return _hangul_len(core) < 2 or _known_word(core, names, al, vocab)
+
+
+def is_champion_word(word: str, aliases: Optional[dict] = None) -> bool:
+    """진짜 챔피언 이름(스냅샷의 모든 챔피언, 띄어쓰기 무시)이거나 별칭표의 줄임말·이름인가.
+
+    "케틀은 이 판에 없어요" 는 이런 말에만 한다(컨트롤러 판정 2026-12-14: "지금 점멸 써도 돼?" 의 '지금' 은 대상이 아니다).
+    """
+    al = aliases if aliases is not None else load_aliases()
+    w = (word or "").replace(" ", "")
+    if not w:
+        return False
+    table = al.get("champions") or {}
+    return w in known_champion_names() or w in table or w in {v.replace(" ", "") for v in table.values()}
+
+
+def _known_word(core: str, names: list, al: dict, vocab: frozenset) -> bool:
+    """아는 말인가(조사 뗀 형태 포함): 명령 어휘·군말·흔한 말, 이 판 챔피언 이름, 별칭표의 줄임말·이름, 진짜 챔피언 이름."""
     table = al.get("champions") or {}
     known = known_champion_names()
     game = {n.replace(" ", "") for n in names}
@@ -533,13 +554,15 @@ def _fill_slots(norm: str, names: list, al: dict, vocab: frozenset):
             need["spell"] = FUZZY_MEDIUM
         if not need:
             return None
-    out, fixes, scores = list(toks), [], []
+    out, fixes, scores, fixed = list(toks), [], [], set()
     for i, tok in enumerate(toks):
         core, tail = _split_trailing(tok)
         if not need or _recognized(core, names, al, vocab):
             continue
         pick = None
+        short = _hangul_len(core) <= 2
         for slot, floor in need.items():
+            floor = max(floor, FUZZY_SHORT_MIN) if short else floor
             m = _best_slot_match(core, cands[slot])
             if m is not None and m[0] >= floor and (pick is None or m[0] > pick[1][0]):
                 pick = (slot, m)
@@ -549,12 +572,18 @@ def _fill_slots(norm: str, names: list, al: dict, vocab: frozenset):
         out[i] = norm_word + tail
         fixes.append((core, surface))
         scores.append(score)
+        fixed.add(i)
         del need[slot]
     if not fixes:
         return None
     text = " ".join(out)
     if parse_spell_command(text, names) is None:
         return None
+    # 고친 문장에 모르는 말이 남으면 받지 않는다(리뷰 Fix C 1차: "정말 점멸 아깝다" 의 '아깝다' — 명령이 아니라 말이다).
+    for i, tok in enumerate(toks):
+        core = _split_trailing(tok)[0]
+        if i not in fixed and core and not _known_word(core, names, al, vocab):
+            return None
     return text, fixes, scores
 
 

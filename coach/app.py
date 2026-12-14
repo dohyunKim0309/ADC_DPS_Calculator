@@ -873,7 +873,8 @@ class CoachApp:
         """에이전트 문장 → Alert(source="agent") → 발화 큐.
 
         우선순위: 음성 질문의 답 1(말로 물었으니 규칙 알림·콘솔 답보다 먼저 — 두 번째 실게임 시험 2026-12-14) ·
-        콘솔 질문 2 · 자동 브리핑 3. LLM 은 0 을 낼 수 없고 교전 억제는 그대로 받는다(발화 큐 규칙).
+        콘솔 질문 2 · 자동 브리핑 3. LLM 은 0 을 낼 수 없다. 음성 질문의 답은 교전 중에도 바로 말한다(``through_fight``,
+        2026-12-14 사용자 결정 — 짧게 답하도록 요청에 덧붙인다); 콘솔 답·자동 브리핑은 교전 억제를 그대로 받는다.
         """
         from coach.live.state import Alert
         self._agent_n += 1
@@ -881,7 +882,7 @@ class CoachApp:
         pri = 3 if trigger.auto else (1 if trigger.kind == "voice" else 2)
         a = Alert(key=f"agent:{self._agent_n}", text=sentence, priority=pri,
                   created_at=self.hub.game_time(), ttl=ttl, source="agent", dedupe_window=0.0)
-        self.speech.push(a)
+        self.speech.push(a, through_fight=(trigger.kind == "voice"))
         if not self.opts.threaded_speech:
             self.speech.speak_pending()
 

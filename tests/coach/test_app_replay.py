@@ -100,3 +100,17 @@ def test_voice_answers_get_priority_1_and_speech_wait_log_goes_to_session_log():
     app.speech.log("테스트 진단")
     assert any(l == "[speech] 테스트 진단" for l in lines)
     app.shutdown()
+
+
+def test_voice_answer_spoken_in_fight_auto_briefing_held():
+    from coach.agent.coach_agent import Trigger
+    lines = []
+    app = CoachApp(_opts(lines, agent_client=FakeClient([FakeResponse(text="네.")])))
+    app.build()
+    app.run()
+    app.speech.set_in_fight(True)
+    app._agent_say("교전 중 음성 답.", Trigger("voice", "여보세요?"))
+    app._agent_say("교전 중 브리핑.", Trigger("death", "[부활 대기] x"))
+    said = [a.text for a in app.speech.spoken]
+    assert "교전 중 음성 답." in said and "교전 중 브리핑." not in said
+    app.shutdown()

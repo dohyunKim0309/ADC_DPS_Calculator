@@ -150,3 +150,20 @@ def test_agent_answer_wait_is_logged_with_reason():
     q.set_in_fight(False)
     q.speak_pending()
     assert any("버림" in m and "TTL" in m for m in logs)
+
+
+def test_voice_answer_is_spoken_during_fight_but_briefing_is_held():
+    """2026-12-14 사용자 결정: 내가 말로 물은 질문의 답은 교전 중에도 바로 말한다(교전 억제 통과 표시).
+    자동 브리핑·규칙 알림은 예전 교전 규칙 그대로. LLM 이 priority 0 이 되는 것은 아니다."""
+    q, sink, _ = mk()
+    q.set_in_fight(True)
+    assert q.push(A("브리핑", 3, ttl=30, src="agent", dw=0))
+    assert q.push(A("규칙", 2, ttl=30, dw=0))
+    assert q.push(A("음성 답", 1, ttl=30, src="agent", dw=0), through_fight=True)
+    q.speak_pending()
+    assert sink.said == ["음성 답"] and q.pending() == 2
+    q.push(A("음성 답 0", 0, ttl=30, src="agent", dw=0), through_fight=True)
+    assert q.pop_next().priority == 1                       # 0 으로 올라가지 않는다
+    q.set_in_fight(False)
+    q.speak_pending()
+    assert sink.said == ["음성 답", "규칙", "브리핑"]

@@ -345,7 +345,7 @@ vision(`enemy_jungle_last_seen_zone`, `enemy_jungle_seen_ago`, `enemies_near_bot
 | `coach-poll` | 기존 `run()`: 폴 → `hub.set_state` → 동기 구독자(timers·spells·rules) → 발화 큐. 리플레이 끝·`/quit` 이면 `host.close()`. 호스트가 닫히면(Ctrl+C·종료 Apple Event) `stop_event` → 최대 5초 join |
 | `coach-mouse-ptt` | 옆 버튼 듣기 전용 탭(전용 CFRunLoop). 누름 → 녹음 시작(sounddevice 콜백 스레드), 뗌 → 받아쓰기 스레드 → `Commands.handle_voice`(RLock 으로 콘솔·음성·오버레이 직렬화). `enabled_fn = _should_show`(0.5초 캐시) |
 | `chat-ocr` | 1초마다(보일 때만) 캡처 → Vision → 새 줄 → `on_chat_line` |
-| `coach-speech` | 발화 큐(우선순위·TTL·교전 억제). 받기·채팅 소식은 priority 0 이라 교전 중에도 말한다 |
+| `coach-speech` | 발화 큐(우선순위·TTL·교전 억제). 받기·채팅 소식은 priority 0 이라 교전 중에도 말한다. 음성 질문의 답은 priority 1 + 교전 억제 통과(`through_fight`) |
 | 그 밖 | `coach-console-input`, `coach-agent`(LLM), `coach-stt-warmup`(모델 미리 올리기), `coach-mic-probe`(시작 때 마이크 확인), 추천 워커(별도 프로세스) |
 
 오버레이가 꺼지면(비 macOS, `--no-overlay`, 리플레이 배속 0, 테스트) `run()` 이 지금처럼 메인 스레드에서 돈다.
@@ -414,15 +414,21 @@ vision(`enemy_jungle_last_seen_zone`, `enemy_jungle_seen_ago`, `enemies_near_bot
     (`say -v` 인자 하나로, 공백·괄호 그대로). 압축 목소리뿐이면 자기 점검 '출력' 줄에 내려받기 안내.
   · 받아쓰기 보정(`voice_text.jamo_similarity` = 자모 가중 편집 거리, 비슷한 소리 반값): 명령의 빈 자리(대상·주문)만
     그 판 어휘(챔피언·그 판 줄임말·포지션·주문·"노+주문", 팀 말은 높은 확신만)로 채우고 바꾼 문장이 명령으로 읽힐 때만 받는다
-    (`_fill_slots`). `Interpretation.confidence` ≥ `FUZZY_HIGH`(0.85) 면 조용히 적용, 그 아래(≥ `FUZZY_MEDIUM` 0.6)면
-    상태를 바꾸기 전에 고친 뜻으로 되묻는다("카서스 탈진이요?"). 대상·주문을 둘 다 추정했으면 중간 확신으로 낮춘다. [Hypothesis] 문턱값.
+    (`_fill_slots`). `Interpretation.confidence` ≥ `FUZZY_HIGH`(0.85) 면 조용히 적용, 그 아래(≥ `FUZZY_MEDIUM` 0.6,
+    한글 두 음절 이하 말은 ≥ `FUZZY_SHORT_MIN` 0.75)면 주문·통찰 명령(조회 포함)을 고친 뜻으로 되묻는다("카서스 탈진이요?").
+    고친 문장에 모르는 말이 남으면 받지 않는다("정말 점멸 아깝다"). 의문사·흔한 부사(누구·이제·정말…)는 아는 말.
+    대상·주문을 둘 다 추정했으면 중간 확신으로 낮춘다. [Hypothesis] 문턱값.
+  · "<말>은 이 판에 없어요" 는 그 말이 진짜 챔피언 이름·줄임말(`voice_text.is_champion_word` — 스냅샷 전 챔피언 + 별칭표)일
+    때만. 그 밖에 주문 말이 든 말("지금 점멸 써도 돼?")은 명령이 아니다 → LLM.
   · 받기: 이름·줄임말로 지목 + 보정 없음 → 들은 말 그대로, 포지션·보정 → "<챔피언> 노<짧은 주문>"/"<챔피언> <주문> 있음"
     (우리 팀은 "우리 "). `Commands._ack_spell`.
   · 명령이 아닌 짧은 말은 LLM 으로(예전 `VOICE_SHORT_LEN` 되묻기 규칙은 쓰지 않음). 군말·잡음·빈 소리만 `unclear`.
   · 음성 질문 빠른 길: `Commands` 가 `agent.ask_voice` → `Trigger("voice")`(사용자 질문, 자동 브리핑 예산 밖) → 별도 워커
     `coach-agent-voice`·큐. `voice_needs_tools`(규칙·킬각 단어 [Hypothesis])가 아니면 호출 1번(tool_choice none, 도구·시스템은
     그대로 보내 캐시 접두부 유지), Haiku 면 `thinking: disabled`, 요청 타임아웃 `voice_timeout`(8초)·재시도 없음, 턴 마감
-    `voice_deadline`(15초, SSE 핑만 오는 스트림 대비). 답 Alert priority 1(콘솔 답 2, 자동 3). 교전 억제는 그대로.
+    `voice_deadline`(15초, 감시 타이머가 스트림을 닫는다 — SSE 핑만 오는 스트림 대비), 요청 끝에 "한 문장으로 짧게"
+    (`VOICE_HINT`), 사고 끄기는 Haiku + effort low~high 일 때만. 답 Alert priority 1(콘솔 답 2, 자동 3), **교전 억제 통과**
+    (`SpeechQueue.push(through_fight=True)`, 사용자 결정 — 우선순위 0 은 아님). 자동 브리핑·규칙 알림·콘솔 답은 예전 교전 규칙.
   · 진단: `CoachAgent(timing_log=…)` → `[agent] 응답 시간(음성|질문|자동 …): 대기 · 첫 문장 · 끝 · 호출 · 도구`,
     `SpeechQueue(log=…)` → `[speech] 코치 답변이 n초 기다린 뒤 말함(교전 억제 · 앞 발화 · 그 밖)`, TTL 로 버린 답, 15초 넘게 걸린 발화.
   · `stt_bench --record`(내 목소리 20문장 → `~/.lolcoach/voice_clips/` WAV + labels.jsonl) / `--clips DIR`(medium vs

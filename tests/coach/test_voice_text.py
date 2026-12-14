@@ -154,3 +154,28 @@ def test_alias_targets_are_real_champions():
 def test_filler_only_is_left_alone(text):
     # 군말만 있으면 지우지 않는다 — 빈 문장(무시)과 구별해 명령 라우터가 되묻게 한다
     assert normalize_utterance(text, NAMES) == text
+
+
+# 리뷰(Fix C 1차, 실제 로스터로 측정): 주문·포지션 말 하나에 흔한 2음절 말이 0.6 이상 비슷하기만 해도 채워졌다.
+OTHER_GAME = ["누누와 윌럼프", "바드", "소나", "가렌", "아리", "카이사", "다리우스", "녹턴", "징크스", "럭스"]
+
+
+@pytest.mark.parametrize("text,names", [
+    ("정말 점멸 아깝다.", KARTHUS_GAME), ("원딜 정말 못한다.", KARTHUS_GAME), ("우린 점멸 다 있어.", KARTHUS_GAME),
+    ("이제 플 있어.", KARTHUS_GAME), ("점멸 쓸까?", KARTHUS_GAME), ("힐 지금 쓸까?", KARTHUS_GAME),
+    ("탑 가야 돼?", KARTHUS_GAME), ("정말 플 없어?", KARTHUS_GAME), ("지금 점멸 써도 돼?", KARTHUS_GAME),
+    ("텔 타도 돼?", KARTHUS_GAME), ("점멸 없이 싸워도 돼?", KARTHUS_GAME),
+    ("누구 점멸 있어?", OTHER_GAME), ("다들 점멸 있어?", OTHER_GAME), ("점멸 썼나?", OTHER_GAME),
+])
+def test_ordinary_words_are_not_corrected(text, names):
+    it = interpret_utterance(text, names)
+    assert not it.guesses, (text, it)
+
+
+def test_two_syllable_floor_and_leftover_rule_keep_real_cases():
+    """2음절 말은 0.75 이상만(설진→탈진 0.75 유지), 3음절은 0.6(가오스→카서스 0.667 유지), 고친 문장에 모르는 말이
+    남으면 받지 않는다."""
+    it = interpret_utterance("가오스 설진 없어.", KARTHUS_GAME)
+    assert dict(it.guesses) == {"가오스": "카서스", "설진": "탈진"}
+    assert not interpret_utterance("가오스 설진 없어 아깝다.", KARTHUS_GAME).guesses     # '아깝다' 가 남는다
+    assert dict(interpret_utterance("카서스 설진 없어.", KARTHUS_GAME).guesses) == {"설진": "탈진"}

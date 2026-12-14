@@ -358,3 +358,16 @@ def test_voice_deadline_closes_a_stream_that_stops_sending_text():
     assert _t.monotonic() - t0 < 2.0
     assert res.error and "deadline" in res.error
     assert out == [("지금은 코치 답변을 가져오지 못했어요.", "voice")]
+
+
+def test_thinking_off_only_at_effort_low_medium_high():
+    agent, client, _, _ = make([FakeResponse(text="네.")], model="claude-haiku-5-5", effort="max")
+    agent.run_turn(Trigger("voice", "안녕", 600.0))
+    assert "thinking" not in client.calls[0]
+
+
+def test_voice_request_asks_for_a_short_answer():
+    agent, client, _, _ = make([FakeResponse(text="네.")], model="claude-haiku-5-5")
+    agent.run_turn(Trigger("voice", "여보세요?", 600.0))
+    blocks = client.calls[0]["messages"][-1]["content"]
+    assert blocks[1]["text"] == "<request>여보세요?</request>" and "짧게" in blocks[-1]["text"]

@@ -91,10 +91,15 @@ def voice_needs_tools(text: str) -> bool:
     return any(w.replace(" ", "") in c for w in VOICE_TOOL_WORDS)
 
 
-def _thinking_off_ok(model: str) -> bool:
-    """``thinking: {type: disabled}`` 를 받는 모델인가. Claude Haiku 5.5 는 effort low~high 에서 받는다;
-    Opus 5.5·Sonnet 5.5 는 400 이라 보내지 않는다(그 모델은 effort low 만으로 짧게)."""
-    return "haiku" in str(model or "").lower()
+def _thinking_off_ok(model: str, effort: Optional[str] = None) -> bool:
+    """``thinking: {type: disabled}`` 를 보내도 되는가. Claude Haiku 5.5 는 effort low·medium·high(또는 생략 = medium)
+    에서만 받는다(xhigh·max 는 400). Opus 5.5·Sonnet 5.5 는 400 이라 보내지 않는다(그 모델은 effort low 만으로 짧게)."""
+    eff = str(effort or "medium").strip().lower()
+    return "haiku" in str(model or "").lower() and eff in ("low", "medium", "high")
+
+
+# 음성 질문 턴에 덧붙이는 한 줄(캐시 접두부 뒤, 대화 기록에는 넣지 않는다). 교전 중에도 바로 읽히므로 짧게.
+VOICE_HINT = "(음성 질문입니다. 교전 중일 수 있으니 한 문장으로 짧게 답하세요.)"
 
 
 class _VoiceDeadline(Exception):
@@ -552,10 +557,13 @@ class CoachAgent:
             summ = self.hub.summary(max_tokens=int(self.cfg["summary_tokens"]))
         except Exception as e:
             summ = {"error": f"summary failed: {type(e).__name__}"}
-        return [
+        content = [
             {"type": "text", "text": f"<game_state>{_summary.dumps(summ)}</game_state>"},
             {"type": "text", "text": f"<request>{trigger.text}</request>"},
         ]
+        if trigger.kind == "voice":
+            content.append({"type": "text", "text": VOICE_HINT})
+        return content
 
     def _history_messages(self) -> list:
         """최근 N 턴(요청 텍스트·최종 답 텍스트만 — 사고/도구 블록은 재생하지 않음)."""
@@ -581,7 +589,7 @@ class CoachAgent:
         }
         if self.cfg.get("effort"):
             p["output_config"] = {"effort": self.cfg["effort"]}
-        if voice and _thinking_off_ok(self.cfg["model"]):
+        if voice and _thinking_off_ok(self.cfg["model"], self.cfg.get("effort")):
             p["thinking"] = {"type": "disabled"}
         return p
 
