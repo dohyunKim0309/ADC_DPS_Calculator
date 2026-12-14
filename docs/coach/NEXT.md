@@ -3,7 +3,7 @@
 > 작성 2026-12-13. 클라우드 세션에서 `coach/`를 만든 뒤, 실제 게임·마이크·화면이 있는 맥북의 Claude Code로 넘기기 위한
 > 문서입니다. 로컬 Claude Code는 그 대화를 볼 수 없으므로 필요한 맥락을 전부 여기에 적었습니다.
 > 시작할 때 "docs/coach/NEXT.md 대로 진행해 줘"라고 요청하면 됩니다. 함께 읽을 문서는 `docs/coach/README.md`(사용 안내, §9 확인 목록),
-> `docs/coach/DESIGN.md`(모듈 계약), CLAUDE.md §실시간 코치입니다.
+> `docs/coach/DESIGN.md`(모듈 계약), `coach/CLAUDE.md` 입니다.
 >
 > **갱신 2026-12-14**: §2(음성 입력)·§3(오버레이)과 §6의 채팅 OCR은 맥북에서 구현했습니다. 설계는
 > `docs/superpowers/specs/2026-12-14-coach-voice-overlay-design.md`, 작업 분할은 `docs/superpowers/plans/2026-12-14-coach-voice-overlay.md`.
