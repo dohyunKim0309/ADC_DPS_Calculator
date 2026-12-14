@@ -1,6 +1,9 @@
 # -*- coding: utf-8 -*-
 """탐색기 JSON 불변식 — 고정 전개(PINNED_BY_SLOT)가 모든 노드에서 지켜지는지.
 
+유나라는 2026-12-14 에 리포트 v2(전체 상태표 — 전개 제한 없음)로 옮겨 이 검사 대상에서 빠졌다.
+유나라 쪽 불변식은 `tests/test_yunara_table.py` 가 본다.
+
 사용자 지정(2026-09-28): **1코어 C44, 3코어부터 루난·경계·도미닉은 순위와 무관하게
 항상 전개**한다. 전개 규칙(`_main_items`)을 건드리거나 데이터를 다시 뽑을 때 이 규칙이
 조용히 깨지지 않게 배포 JSON 자체를 검사한다.
@@ -14,11 +17,9 @@ from pathlib import Path
 import pytest
 
 from tools import kaisa_explorer_data as K
-from tools import yunara_explorer_data as Y
 
 REPORTS = Path(__file__).resolve().parent.parent / "docs" / "reports"
 CASES = [
-    ("yunara", REPORTS / "yunara_explorer.json", Y.PINNED_BY_SLOT),
     ("kaisa", REPORTS / "kaisa_explorer.json", K.PINNED_BY_SLOT),
 ]
 

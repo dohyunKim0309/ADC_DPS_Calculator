@@ -23,8 +23,8 @@
      그 안 `build()` 의 `copy` 블록에 챔피언별 문구를 넣는다.
   2) 아래 REPORTS 에 한 줄 추가한다. 템플릿은 건드릴 일이 없다.
 
-데이터를 다시 뽑으려면 `python -m tools.yunara_report_data`(곡선),
-`python -m tools.yunara_explorer_data` / `python -m tools.kaisa_explorer_data`(탐색기).
+데이터를 다시 뽑으려면 `python -m tools.yunara_state_table`(유나라 v2),
+`python -m tools.kaisa_explorer_data`(카이사 탐색기).
 
 배포: 산출된 HTML 을 Artifact 도구로 기존 URL 에 publish 한다(새로 만들지 말 것).
 """

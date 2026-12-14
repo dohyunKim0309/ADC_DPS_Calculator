@@ -60,7 +60,7 @@ python -m tools.build_explorer_report yunara     # 템플릿 + 계산부 + 데�
 |---|---|---|
 | `explorer.template.html` | 챔피언 중립 템플릿. 자리표시자 `__TITLE__`·`__CURVES_JSON__`·`__EXPLORER_JSON__` | 추적 |
 | `<champ>_explorer.json` | 탐색기 노드(상위 후보만 전개) + 챔피언 문구 | 제외(생성물) |
-| `<champ>_curves.json` | 고정 비교 트리의 구간별 DPS/DPG — 선택 사항 | 추적 |
+| `<champ>_curves.json` | 고정 비교 트리의 구간별 DPS/DPG — 선택 사항(지금 쓰는 챔피언 없음) | 추적 |
 
 지표는 세 축(mDPG · score · m생존)이고, 순위는 정렬 스위치가 고른 지표 1차·0.5% 동률이면 다음 지표다.
 전개는 세 지표 각 상위 3의 합집합 ∪ 고정 항목.
@@ -70,8 +70,8 @@ python -m tools.kaisa_explorer_data docs/reports/kaisa_explorer.json
 python -m tools.kaisa_explorer_data --verify
 python -m tools.build_explorer_report kaisa
 ```
-옛 유나라 도구(`tools/yunara_explorer_data.py`, `tools/yunara_report_data.py`)와 `yunara_curves.json` 은
-이 템플릿용이다. 유나라 빌드는 더 이상 쓰지 않지만 아직 지우지 않았다.
+옛 유나라 도구(`yunara_explorer_data.py`, `yunara_report_data.py`)와 `yunara_curves.json` 은 이 템플릿용이었고,
+유나라가 v2 로 옮겨 가면서 `_to_delete/` 로 보냈다(2026-12-14).
 
 ## 챔피언 추가
 v2 로 붙인다.

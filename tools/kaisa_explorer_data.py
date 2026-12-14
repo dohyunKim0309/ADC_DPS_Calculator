@@ -3,7 +3,7 @@
 
 실행: `python -m tools.kaisa_explorer_data [출력경로]`  (repo 루트에서, 수 분)
 
-`tools/yunara_explorer_data.py` 의 미러다. 카이사에도 하프 코어 receding-horizon
+옛 유나라 탐색기 도구(`_to_delete/yunara_explorer_data.py`)의 미러다. 카이사에도 하프 코어 receding-horizon
 (`solve_greedy_half_kaisa` / `_score_combo_half` / `kaisa_sim_half`)이 이미 있어서
 점수식은 그대로 쓰고, 순열 전수 대신 **집합 단위 DP** 로 같은 값을 구한다:
 

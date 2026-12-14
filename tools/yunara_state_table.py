@@ -5,7 +5,7 @@
     python -m tools.yunara_state_table [출력경로]      # 24상황 표 생성(수 분)
     python -m tools.yunara_state_table --verify        # 점수식이 원본 엔진과 같은지 검사
 
-옛 도구(`tools/yunara_explorer_data.py`)는 "상위 몇 개만 전개한 노드 표"를 냈다. 이 도구는
+옛 도구(`_to_delete/yunara_explorer_data.py`)는 "상위 몇 개만 전개한 노드 표"를 냈다. 이 도구는
 **합법 구매 순서로 도달 가능한 상태 전부**(상황당 약 7,500개)의 DPS·골드·생존성과, 전이마다
 하프(하위템 구간) 값을 통째로 낸다. score·추천 경로·기준선·곡선은 전부 이 표에서 계산된다 —
 리포트 페이지(`docs/reports/explorer_core.js`)가 같은 식을 브라우저에서 돌리므로 독자가 γ 를

@@ -69,9 +69,9 @@ tools/ ─ 리포트·데이터 생성 도구(`python -m tools.<모듈>`, repo �
   yunara_state_table.py ─ **유나라 리포트 v2 데이터**: 합법 상태 전부(상황당 7,496개)의 DPS·골드·생존성 +
       전이별 하프 값 → docs/reports/yunara_table.json(생성물, 14MB). 상황 = 패키지 2(B·E) × 타깃 3 × 적 수 4.
       `solve`·`baseline` 이 점수식의 **파이썬 정본**이고 `check` 블록에 검산값을 싣는다. `--verify` 로 원본 엔진과 대조.
-  yunara_report_data.py ─ (옛 유나라 리포트용, 현재 빌드에 안 쓰임) 곡선 데이터 → docs/reports/yunara_curves.json
-  yunara_explorer_data.py · kaisa_explorer_data.py ─ 탐색기 노드 JSON(+챔피언 문구 `COPY`). **카이사가 쓴다**
-      (유나라 쪽은 v2 로 대체됐고 아직 지우지 않았다).
+  kaisa_explorer_data.py ─ 탐색기 노드 JSON(+챔피언 문구 `COPY`) — **기존 템플릿용, 카이사가 쓴다**.
+      (옛 유나라 도구 `yunara_explorer_data.py`·`yunara_report_data.py`·`yunara_curves.json` 은 v2 로 대체돼
+      2026-12-14 `_to_delete/` 로 옮겼다.)
       **지표 3종 = mDPG · score · m생존**(생존성 = (물리 EHP + 마법 EHP + 체력)/3, 피흡은
       축별 (100+저항)/100 로 환산해 가산 — `simulations/ehp.py`, 사용자 확정 2026-09-28).
       순위는 리포트 정렬 스위치가 고른 지표 1차·0.5% 동률이면 다음 지표.
