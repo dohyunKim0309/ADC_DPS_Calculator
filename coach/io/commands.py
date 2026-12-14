@@ -868,8 +868,13 @@ class Commands:
         return self._reply(line)
 
     def _buy_answer(self) -> str:
-        """추천 1순위 → "지금 A, B 사세요(950골드), 목표는 X." (없으면 없다고)."""
+        """추천 1순위 → "지금 A, B 사세요(950골드), 목표는 X." (없으면 없다고).
+
+        태그 [통계](엔진 미지원 챔피언의 OP.GG 통계 추천)면 "통계로는 …" 으로 시작한다. [미지원](추천 데이터 없음)이면
+        추천기의 근거 문장(예 "이 챔피언은 추천 데이터가 없어요.")을 그대로 말한다(2026-12-15).
+        """
         from coach.agent.summary import _reco
+        from coach.reco.types import TAG_STATS, TAG_UNSUPPORTED
         recs = self.hub.recos()
         if not recs:
             if getattr(self.hub, "reco_request", None):
@@ -879,13 +884,17 @@ class Commands:
                     pass
             return "추천 결과가 아직 없어요." if self.hub.reco_get else "추천 모듈이 없어요."
         d = _reco(recs[0])
+        tags = d.get("tags") or []
+        if TAG_UNSUPPORTED in tags and d.get("why"):
+            return f"{str(d['why']).rstrip('.')}."
+        prefix = "통계로는 " if TAG_STATS in tags else ""
         target = d.get("target") or "다음 아이템"
         items = [str(x) for x in d.get("buy_now", [])]
         cost = d.get("cost")
         if items:
             money = f"({cost}골드)" if isinstance(cost, (int, float)) and not isinstance(cost, bool) else ""
-            return f"지금 {', '.join(items)} 사세요{money}, 목표는 {target}."
-        return f"지금은 골드를 모으세요, 목표는 {target}."
+            return f"{prefix}지금 {', '.join(items)} 사세요{money}, 목표는 {target}."
+        return f"{prefix}지금은 골드를 모으세요, 목표는 {target}."
 
     def _timer_answer(self, kind: str) -> str:
         """타이머 한 문장("드래곤 1분 15초 남았어요." / "바론 지금 나와 있어요." / "… 시간은 몰라요.")."""

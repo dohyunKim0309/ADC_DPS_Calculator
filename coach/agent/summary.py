@@ -95,15 +95,26 @@ def _me(state) -> Optional[dict]:
     return d
 
 
+def _finite_or_none(x: Any) -> Any:
+    """NaN·inf 실수는 None(키를 빼게), 나머지는 그대로."""
+    if isinstance(x, float) and not math.isfinite(x):
+        return None
+    return x
+
+
 def _reco(r) -> dict:
-    """Recommendation(또는 같은 키의 dict) → 짧은 dict. 숫자는 추천기 값 그대로(반올림만)."""
+    """Recommendation(또는 같은 키의 dict) → 짧은 dict. 숫자는 추천기 값 그대로(반올림만).
+
+    값이 없는 키는 뺀다. mdpg·score 가 NaN(통계 추천 [통계]·[미지원] — 계산하지 않음)이면 그 키도 뺀다 —
+    NaN 이 LLM 요약·도구 결과·오버레이로 새지 않게(2026-12-15).
+    """
     g = (r.get if isinstance(r, dict) else lambda k, default=None: getattr(r, k, default))
     d = {
         "target": g("target_name"),
         "buy_now": list(g("buy_now_names", None) or g("buy_now_ids", ()) or ()),
         "cost": g("buy_now_cost"),
-        "mdpg": _r(g("mdpg_now"), 1),
-        "score": _r(g("score"), 1),
+        "mdpg": _r(_finite_or_none(g("mdpg_now")), 1),
+        "score": _r(_finite_or_none(g("score")), 1),
         "tags": list(g("tags", ()) or ()),
         "why": g("reason"),
     }

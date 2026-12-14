@@ -82,3 +82,23 @@ def test_summary_deterministic_bytes():
 def test_estimate_tokens_conservative_for_korean():
     assert S.estimate_tokens("가" * 10) >= 10
     assert S.estimate_tokens("abcdefg") == 2
+
+
+def stats_reco(buy_now_ids=(1036,), buy_now_names=("롱소드",), cost=350, tags=("[통계]",),
+               reason="엔진 미지원 — 통계 추천(OP.GG 16.24, adc, 표본 180,746판, 승률 50%)", target="오만"):
+    """통계 추천 한 줄(mDPG·score NaN — 기존 [미지원] 과 같은 표기). 다른 테스트 파일도 쓴다."""
+    from coach.reco.types import Recommendation
+    return Recommendation(
+        target_item_id=6697, target_name=target, buy_now_ids=tuple(buy_now_ids), buy_now_cost=cost,
+        gold_after=0, mdpg_now=float("nan"), score=float("nan"), dps_now=0.0, dps_after=0.0, per_target={},
+        defense=None, tags=tuple(tags), reason=reason, buy_now_names=tuple(buy_now_names))
+
+
+def test_summary_stats_reco_has_no_nan():
+    """통계 추천 → 요약에 mdpg·score 키가 없고(NaN 이 LLM 으로 새지 않음) 태그 [통계] 와 근거는 남는다."""
+    d = S._reco(stats_reco())
+    assert "mdpg" not in d and "score" not in d and "dps%" not in d
+    assert "[통계]" in d["tags"] and "OP.GG" in d["why"]
+    assert d["target"] == "오만" and d["buy_now"] == ["롱소드"] and d["cost"] == 350
+    json.dumps(d, allow_nan=False)
+    json.dumps(S.build_summary(make_state(), recos=[stats_reco()], max_tokens=5000), allow_nan=False)

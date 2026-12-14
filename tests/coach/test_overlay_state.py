@@ -27,7 +27,7 @@ CONTRACT = json.loads("""
   "icon_base": "file:///Users/<u>/.lolcoach/icons/16.24.1/",
   "buy": {"target": {"id": 6672, "name": "크라켄 학살자"},
           "now": [{"id": 1043}, {"id": 1042}], "cost": 950, "gold": 1240,
-          "affordable": true, "to_complete": 1760, "mdpg": 78.2},
+          "affordable": true, "to_complete": 1760, "mdpg": 78.2, "source": "engine"},
   "timers": [{"key": "cannon", "label": "대포 웨이브", "seconds": 42.0},
              {"key": "dragon", "label": "드래곤 · 화염", "seconds": 95.0},
              {"key": "grubs",  "label": "공허 유충", "seconds": null},
@@ -59,6 +59,9 @@ def check_contract(s: dict) -> None:
         assert isinstance(b["cost"], int) and isinstance(b["gold"], int) and isinstance(b["affordable"], bool)
         assert b["to_complete"] is None or isinstance(b["to_complete"], int)
         assert b["mdpg"] is None or _num(b["mdpg"])
+        assert b["source"] in ("engine", "stats")                      # 2026-12-15 추가: 추천 출처
+        if b["source"] == "stats":
+            assert b["mdpg"] is None                                    # 통계 추천은 mDPG 가 없다
     assert isinstance(s["timers"], list)
     for t in s["timers"]:
         assert set(t) == set(CONTRACT["timers"][0])
@@ -151,7 +154,7 @@ def test_state_matches_contract():
     assert s["enemies"][1]["spells"][1]["key"] == "SummonerSmite"           # S5_SummonerSmitePlayerGanker 접기
     # to_complete = max(0, 구인수 남은 조합 비용 3000(하위템 없음) − 보유 1180) = 1820
     assert s["buy"] == {"target": {"id": 3124, "name": "구인수의 격노검"}, "now": [{"id": 1043}], "cost": 700,
-                        "gold": 1180, "affordable": True, "to_complete": 1820, "mdpg": 78.2}
+                        "gold": 1180, "affordable": True, "to_complete": 1820, "mdpg": 78.2, "source": "engine"}
     assert [t["key"] for t in s["timers"]] == ["cannon", "dragon", "herald", "baron"]   # 유충 3마리 처치됨(HordeKill ×3)
     assert s["timers"][1]["label"] == "드래곤 · 화염"
     assert s["timers"][2]["seconds"] == pytest.approx(900 - 872.5)
@@ -345,3 +348,24 @@ def test_safe_warns_once_per_section(monkeypatch, caplog):
         overlay_state(hub)
     timer_recs = [r for r in caplog.records if "timers" in r.getMessage()]
     assert [r.levelname for r in timer_recs] == ["WARNING", "DEBUG", "DEBUG"]
+
+
+def test_overlay_buy_stats_source_has_null_mdpg():
+    """통계 추천([통계], mDPG·score NaN) → buy.source "stats", mdpg null, JSON 에 NaN 없음(스펙 2026-12-15 §3)."""
+    from coach.data.static import StaticData
+    from coach.reco.types import TAG_STATS
+
+    rec = Recommendation(
+        target_item_id=6697, target_name="오만", buy_now_ids=(1036,), buy_now_cost=350, gold_after=830,
+        mdpg_now=float("nan"), score=float("nan"), dps_now=0.0, dps_after=0.0, per_target={}, defense=None,
+        tags=(TAG_STATS,), reason="엔진 미지원 — 통계 추천(OP.GG 16.24, adc, 표본 180,746판, 승률 50%)",
+        buy_now_names=("롱소드",))
+    hub = CoachHub(reco_get=lambda: [rec], static=StaticData.load("16.24.1", allow_fetch=False))
+    hub.set_state(parse_allgamedata(_raw()))
+    s = overlay_state(hub)
+    check_contract(s)
+    b = s["buy"]
+    assert b["source"] == "stats" and b["mdpg"] is None
+    assert b["target"] == {"id": 6697, "name": "오만"} and b["now"] == [{"id": 1036}] and b["cost"] == 350
+    json.dumps(s, allow_nan=False)
+    assert example_state()["buy"]["source"] == "engine"                 # 엔진 추천은 그대로

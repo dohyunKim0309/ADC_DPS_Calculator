@@ -13,6 +13,8 @@ TAG_APPROX = "[근사]"       # 모델 밖 아이템/룬을 스탯만으로 근�
 TAG_ASSUME = "[가정]"       # 저장소 가정(윤탈 치확, 스킬 오더 등)을 썼다
 TAG_PARTIAL = "[partial]"   # 시간 예산 초과 — 미래 가치(score) 일부 생략
 TAG_UNSUPPORTED = "[미지원]"  # 모델 밖 챔피언
+# 엔진이 모르는 챔피언 — OP.GG 빌드 순서로 고른 추천(coach.reco.stats_fallback). DPS 계산 아님(mDPG·score 없음).
+TAG_STATS = "[통계]"
 
 
 @dataclass(frozen=True)

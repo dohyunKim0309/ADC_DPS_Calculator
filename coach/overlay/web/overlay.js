@@ -355,7 +355,7 @@
     var hasCost = !buyParts.saving && isNum(b.cost);
     buyParts.coin.style.display = hasCost ? "" : "none";
     buyParts.cost.textContent = hasCost ? comma(b.cost) : "";
-    var metaSig = [b.gold, b.affordable, b.to_complete, b.mdpg].join("|");
+    var metaSig = [b.gold, b.affordable, b.to_complete, b.mdpg, b.source].join("|");
     if (metaSig === buyParts.metaSig) return;
     buyParts.metaSig = metaSig;
     var meta = buyParts.meta;
@@ -367,7 +367,9 @@
       parts.push(b.to_complete > 0 ? document.createTextNode("완성까지 " + comma(b.to_complete) + "g")
                                    : el("span", "ok", "완성 가능"));
     }
-    if (isNum(b.mdpg)) parts.push(document.createTextNode("mDPG " + b.mdpg.toFixed(1)));
+    // source "stats" = 엔진 미지원 챔피언의 OP.GG 통계 추천(mdpg 없음) → mDPG 자리에 출처. 없거나 "engine" 이면 mDPG.
+    if (b.source === "stats") parts.push(document.createTextNode("통계 · OP.GG"));
+    else if (isNum(b.mdpg)) parts.push(document.createTextNode("mDPG " + b.mdpg.toFixed(1)));
     parts.forEach(function (p, i) {
       if (i) meta.appendChild(document.createTextNode(" · "));
       meta.appendChild(p);

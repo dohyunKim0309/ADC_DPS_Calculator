@@ -114,3 +114,82 @@ def test_voice_answer_spoken_in_fight_auto_briefing_held():
     said = [a.text for a in app.speech.spoken]
     assert "교전 중 음성 답." in said and "교전 중 브리핑." not in said
     app.shutdown()
+
+
+LIVE_MID = Path(__file__).parent / "fixtures" / "live" / "allgamedata_mid_1400.json"
+
+
+class FakeStatsReco:
+    """StatsReco 대역: ensure 인자와 recommendations 요청을 기록하고 [통계] 한 줄을 돌려준다(네트워크 없음)."""
+
+    status = "가짜 통계"
+
+    def __init__(self):
+        self.ensured = []
+        self.asked = []
+
+    def ensure(self, champion_key, live_position, game_mode, map_number):
+        self.ensured.append((champion_key, live_position, game_mode, map_number))
+        return True
+
+    def recommendations(self, owned_ids, gold):
+        from tests.coach.test_agent_summary import stats_reco
+        self.asked.append((tuple(owned_ids), gold))
+        return [stats_reco()]
+
+
+def _mid_state_as(champion_name, raw_key, game_mode="CLASSIC", map_number=11):
+    """mid_1400 픽스처의 '나'(카이사)를 다른 챔피언으로 바꾼 GameState."""
+    import json
+    from coach.live.state import parse_allgamedata
+    raw = json.loads(LIVE_MID.read_text(encoding="utf-8"))
+    raw["gameData"].update(gameMode=game_mode, mapNumber=map_number)
+    me = next(p for p in raw["allPlayers"] if p["riotId"] == raw["activePlayer"]["riotId"])
+    me["championName"], me["rawChampionName"] = champion_name, f"game_character_displayname_{raw_key}"
+    return parse_allgamedata(raw)
+
+
+def test_unsupported_champion_switches_to_stats():
+    """엔진 미지원 챔피언(미스 포츈) → 엔진 추천을 끄고 통계 추천으로. 허브(오버레이·요약·즉답)와 규칙 변수가
+    같은 추천 접근자를 거치고, 자기 점검에 "통계 추천(OP.GG)" 줄이 생긴다."""
+    lines = []
+    fake = FakeStatsReco()
+    app = CoachApp(_opts(lines, no_llm=True, stats_reco=fake))
+    app.build()
+    st = _mid_state_as("미스 포츈", "MissFortune")
+    app.on_state(st)
+    app.on_state(st)                                                     # 두 번째 상태에도 ensure 는 한 번
+    assert fake.ensured == [("MissFortune", "BOTTOM", "CLASSIC", 11)]
+    recs = app.hub.recos()
+    assert recs and recs[0].tags == ("[통계]",)
+    assert app.recommendations()[0].tags == ("[통계]",)
+    assert fake.asked[-1] == ((6672, 3006, 1055, 3340), st.me.current_gold)   # 지금 보유 아이템·골드로 고른다
+    assert app._rule_extra(st, None)["reco_target_name"] == "오만"         # 규칙 변수도 같은 접근자
+    assert any("통계 추천(OP.GG)" in f.detail for f in app.features)
+    assert "미스 포츈: 엔진 미지원 — 통계 추천(OP.GG)" in "\n".join(app.status_lines())
+    app.shutdown()
+
+
+def test_unsupported_champion_outside_sr_has_no_stats():
+    """칼바람(맵 12)이면 통계 추천을 켜지 않는다(로더를 부르지 않고 추천은 비어 있다)."""
+    lines = []
+    fake = FakeStatsReco()
+    app = CoachApp(_opts(lines, no_llm=True, stats_reco=fake))
+    app.build()
+    app.on_state(_mid_state_as("미스 포츈", "MissFortune", game_mode="ARAM", map_number=12))
+    assert fake.ensured == [] and app.hub.recos() == []
+    assert not any("통계 추천(OP.GG)" in f.detail for f in app.features)
+    assert any("엔진 미지원" in f.detail for f in app.features)
+    app.shutdown()
+
+
+def test_supported_champion_keeps_engine_reco():
+    """엔진이 아는 챔피언(카이사)은 통계로 바꾸지 않는다(사용자 결정 A)."""
+    lines = []
+    fake = FakeStatsReco()
+    app = CoachApp(_opts(lines, no_llm=True, stats_reco=fake))
+    app.build()
+    app.on_state(_mid_state_as("카이사", "Kaisa"))
+    assert fake.ensured == [] and fake.asked == []
+    assert any("엔진 지원" in f.detail for f in app.features)
+    app.shutdown()

@@ -17,7 +17,8 @@
     "gold": 1180,
     "affordable": true,
     "to_complete": 1820,
-    "mdpg": 78.2
+    "mdpg": 78.2,
+    "source": "engine"
   },
   "timers": [
     {

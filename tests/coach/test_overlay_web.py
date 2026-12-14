@@ -386,3 +386,17 @@ def test_render_sparse_state(tmp_path):
         assert p["errs"] == [], page
         assert ("추천 대기 중" if page == "coach" else "적 정보 없음") in p["text"]
         assert "--:--" in p["text"]
+
+
+def test_render_buy_stats_source(tmp_path):
+    """통계 추천(buy.source "stats", mdpg null) → 메타 줄의 mDPG 자리에 '통계 · OP.GG'. 보유 줄은 그대로."""
+    st = _no_icons(_preview_states()["PREVIEW_STATE"])
+    st["buy"] = dict(st["buy"], mdpg=None, source="stats")
+    p = _render(tmp_path, "coach", st)
+    assert p["errs"] == []
+    assert "통계 · OP.GG" in p["text"] and "mDPG" not in p["text"]
+    assert "보유 1,240g" in p["text"]
+    eng = _no_icons(_preview_states()["PREVIEW_STATE"])
+    eng["buy"] = dict(eng["buy"], source="engine")
+    p = _render(tmp_path, "coach", eng)
+    assert "mDPG 78.2" in p["text"] and "OP.GG" not in p["text"]

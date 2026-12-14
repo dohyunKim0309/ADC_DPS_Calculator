@@ -546,3 +546,21 @@ def test_medium_correction_of_a_query_asks_back_too():
     assert c.handle_voice("가오스 플 언제?") == ["카서스 플 언제요?"]
     c.handle_voice("응")
     assert "카서스" in acks[-1] and "pending_confirm" not in hub.flags
+
+
+def test_quick_buy_stats_prefix():
+    """통계 추천([통계])의 즉답은 "통계로는" 으로 시작한다(구매·저축 둘 다). 데이터가 없으면([미지원]) 그 이유를 말한다."""
+    from tests.coach.test_agent_summary import stats_reco
+    hub = _named_hub()
+    hub.reco_get = lambda: [stats_reco()]
+    out = Commands(hub, agent=None).handle("지금 뭐 사?")
+    assert len(out) == 1 and out[0].startswith("통계로는")
+    assert "롱소드" in out[0] and "350골드" in out[0] and "오만" in out[0]
+    hub.reco_get = lambda: [stats_reco(buy_now_ids=(), buy_now_names=(), cost=0)]
+    out = Commands(hub, agent=None).handle("뭐 사?")
+    assert out[0].startswith("통계로는") and "모으" in out[0] and "오만" in out[0]
+    hub.reco_get = lambda: [stats_reco(buy_now_ids=(), buy_now_names=(), cost=0, tags=("[미지원]",),
+                                       reason="이 챔피언은 추천 데이터가 없어요", target="")]
+    out = Commands(hub, agent=None).handle("뭐 사?")
+    assert out == ["이 챔피언은 추천 데이터가 없어요."]
+    assert "통계로는" not in Commands(_named_hub(reco=True), agent=None).handle("뭐 사?")[0]   # 엔진 추천은 그대로
