@@ -289,7 +289,7 @@ vision(`enemy_jungle_last_seen_zone`, `enemy_jungle_seen_ago`, `enemies_near_bot
 | `host.py` | `OverlayHost(on_message, layout, icons, opacity=0.8)`: `.call_every(interval, fn)`(start 전에 등록) · `.start()`(메인 스레드, close 까지 블록) · `.push(state)` · `.set_visible(bool)` · `.close()`(push/set_visible/close 는 아무 스레드에서). `should_show(mode, game_live, frontmost)`(리플레이 = 항상, 실게임 = 진행 중 + 맨 앞 앱 이름에 "league of legends"). `OverlayHost.available()` = (bool, 사유) |
 | `layout.py` | `PanelLayout.load(path=~/.lolcoach/overlay.json, screens=…)` · `.get/.set/.save/.fit`. 좌표 = 전역 좌상단 원점 포인트. 머리줄 잡는 점이 어느 화면에도 없으면 그 패널만 기본 위치(36,16)/(36,282) |
 | `icons.py` | `IconCache(version, root=~/.lolcoach/icons)`: `.base_url()`, `.ensure(kind, key) -> Path|None`, `.ensure_for_state(state)`(뒤 스레드). PNG 확인·키 화이트리스트·실패 키 재시도 간격 |
-| `bundle.py` | `ensure_bundle(python, repo)`(바뀔 때만 다시 쓰고 ad-hoc 서명), `relaunch_command(argv, tty)` = `open -W -n -g [--env …] --stdin/--stdout/--stderr <tty> <BUNDLE> --args …`, `redact_command`, `in_bundle()`. 번들 ID `local.lolcoach.coach`, Info.plist `LSUIElement` + `NSMicrophoneUsageDescription` |
+| `bundle.py` | `ensure_bundle(python, repo, say=)`(실행 파일 = 인터프리터 복사본 + `pyvenv.cfg` + venv `.pth`; 입력이 바뀔 때만 다시 쓰고 `--identifier local.lolcoach.coach` 로 ad-hoc 서명, 다시 만들면 권한 안내 한 줄), `relaunch_command(argv, tty, repo=)` = `open -W -n -g --env …(LOLCOACH_IN_BUNDLE·LOLCOACH_REPO·PYTHONPATH·PYTHONUNBUFFERED·PYTHONIOENCODING + LOLCOACH_*/ANTHROPIC_*) --stdin/--stdout/--stderr <tty> <BUNDLE> --args -u -m coach …`, `redact_command`, `in_bundle()`. 번들 ID `local.lolcoach.coach`, Info.plist `CFBundleExecutable=LoLCoach`·`LSUIElement`·`NSMicrophoneUsageDescription` |
 | `preview.py` | `python -m coach.overlay.preview [--seconds N] [--state P] [--opacity F]` — 픽스처 상태로 두 패널, 클릭 규칙 흉내 |
 
 창 설정(스펙 §5 실측): `NSPanel`(Borderless|NonactivatingPanel), `canBecomeKeyWindow/MainWindow=False`, 뷰
@@ -359,12 +359,29 @@ vision(`enemy_jungle_last_seen_zone`, `enemy_jungle_seen_ago`, `enemies_near_bot
   선언으로는 풀리지 않았다.
 - **해결**: LSUIElement `.app` 묶음을 `open`(LaunchServices)으로 실행하면 `app<…>` 로 분류되어 같은 조건에서 60Hz/60fps.
   `python -m coach --live`(오버레이 켬, macOS, tty 있음)는 `~/.lolcoach/LoLCoach.app` 으로 자기 자신을 다시 띄운다
-  (`_relaunch_in_bundle`). 실행 파일은 sh 스크립트(`LOLCOACH_IN_BUNDLE=1`, 저장소로 cd, `.venv` python `-m coach`).
+  (`_relaunch_in_bundle`).
+- **실행 파일 = 인터프리터 복사본**(2026-12-14 수정): 처음엔 sh 스크립트가 `.venv` python 을 exec 했는데, 그러면 도는
+  이미지가 uv python(ad-hoc linker-signed, 식별자 `-`)이라 TCC 가 LoLCoach 가 아닌 python 의 신원으로 권한을 봤다 —
+  입력 모니터링에 LoLCoach 를 켜도 묶음 안 `IOHIDCheckAccess(ListenEvent)` = 1(거부), 옆 버튼 탭에 이벤트가 안 왔다
+  (`lsappinfo`: `executable path=.venv/bin/python`, `originalExecutablePath=…/MacOS/run`). 자식 python 을 띄우는 런처는
+  자식이 `anon<python3.10>` 이라 게임 모드 감속(함정 4)을 받으므로 쓸 수 없다. 그래서 `Contents/MacOS/LoLCoach` 에 진짜
+  인터프리터 바이너리(`.venv/bin/python` 링크를 따라간 uv 파일 — 정적 링크라 복사만으로 돈다)를 복사하고 묶음 전체를
+  `codesign --force --sign - --identifier local.lolcoach.coach` 로 서명한다(`codesign -dv` → `Identifier=local.lolcoach.coach`).
+  venv 연결은 `Contents/pyvenv.cfg`(home = 진짜 인터프리터 폴더, sys.prefix = `Contents`) + `Contents/lib/pythonX.Y/
+  site-packages/lolcoach-venv.pth`(`site.addsitedir(<.venv site-packages>)`). site-packages 를 묶음 밖 심볼릭 링크로 두면
+  `codesign --verify --strict` 가 "invalid destination for symbolic link" 로 거부해서 .pth 를 쓴다. `Contents/` 바로 아래
+  파일은 codesign 이 중첩 코드로 보므로 pyvenv.cfg 를 먼저 따로 서명한다. 다시 만들기 판단은 `Contents/Resources/
+  lolcoach-bundle.json`(묶음 구조 판·인터프리터 경로·sha256) + 설정 파일 바이트 비교 — 다시 서명하면 cdhash 가 바뀌어
+  권한을 잊으므로 바뀔 때만, 그때 터미널에 한 줄 알린다. 묶음 안 설정은 `--env`(`LOLCOACH_IN_BUNDLE=1`·`LOLCOACH_REPO`·
+  `PYTHONPATH`=저장소·`PYTHONUNBUFFERED`·`PYTHONIOENCODING`)로 넘기고, LaunchServices 로 뜬 앱의 작업 폴더가 `/` 라
+  `main()` 이 시작하자마자 `LOLCOACH_REPO` 로 chdir 한다(`_enter_repo_in_bundle`). 확인: 묶음 프로세스 ppid 1, 실행 파일 =
+  묶음의 `LoLCoach`, `NSRunningApplication` 실행 경로도 같다. 추천 워커(spawn)는 묶음 바이너리의 자식으로 돌며 앱으로
+  등록되지 않는다.
 - 터미널 입출력은 `open -W --stdin/--stdout/--stderr <tty>` 로 잇는다(바탕화면에서 확인). `-g` 로 앞으로 가져오지 않는다.
   앱은 터미널 환경을 물려받지 않아 `LOLCOACH_*`·`ANTHROPIC_*` 만 `--env` 로 넘긴다(값은 `ps` 에 보임, 출력은 `redact_command`).
 - 종료(`_run_bundle`): 부모가 SIGINT·SIGHUP·SIGTERM 을 받거나 `open` 이 신호로 죽으면 새로 띄운 묶음 인스턴스에
   `terminate()`(8초 뒤 `forceTerminate`, 두 번째 신호면 바로). 시작 전 남아 있는 인스턴스도 끈다. 묶음 안에서는 콘솔 EOF 에 멈춘다.
-- [Hypothesis] 묶음이 게임 중에도 `app<…>` 로 분류된다 / 경로·서명이 같으면 TCC 권한이 유지된다 — 실게임 확인 전.
+- [Hypothesis] 묶음이 게임 중에도 `app<…>` 로 분류된다(인터프리터 복사본으로 바꾼 뒤에도 LaunchServices 가 띄운 앱 프로세스 자체라 같다고 본다) / 경로·서명이 같으면 TCC 권한이 유지된다 / 새 서명에 입력 모니터링을 허용하면 `IOHIDCheckAccess` = 0 이 된다 — 실게임·사용자 허용 뒤 확인 전.
 
 ### 9.5 음성 입력 (`io/ptt_mouse.py`, `io/input.py`, `io/voice_text.py`, `io/commands.py`)
 

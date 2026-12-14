@@ -6,6 +6,7 @@
 (게임 9:00~10:00, 10초 간격 7개, 적 = Yorick/Bel'Veth/Hwei/Caitlyn/Janna, 9:18 내가 죽음).
 """
 import json
+import os
 import signal
 import subprocess
 import sys
@@ -696,8 +697,9 @@ def test_relaunch_in_bundle_decision(tmp_path, monkeypatch):
     env = {"ANTHROPIC_API_KEY": secret, "PATH": "/usr/bin"}
     printed, ran, ensured = [], [], []
 
-    def ensure(python, repo):
-        ensured.append((python, repo))
+    def ensure(python, repo, say=None):
+        ensured.append((python, repo, say))
+        say("[overlay] 앱 묶음을 다시 만들었습니다 — 권한")       # 다시 만들면 알리는 한 줄이 화면에 간다
         return Path("/tmp/LoLCoach.app")
 
     def runner(cmd, print_fn):
@@ -711,9 +713,15 @@ def test_relaunch_in_bundle_decision(tmp_path, monkeypatch):
     cmd = ran[0]
     assert cmd[:4] == ["open", "-W", "-n", "-g"] and "--stdin" in cmd and "/dev/ttys999" in cmd
     args = cmd[cmd.index("--args") + 1:]
-    assert args == ["--live", "--config", str(tmp_path / "my.yaml"), "--no-llm"]   # 묶음은 저장소로 cd 한다
+    # 묶음 실행 파일 = 인터프리터 → 인터프리터 인자부터. 경로 인자는 절대 경로(묶음은 저장소로 chdir 한다)
+    assert args == ["-u", "-m", "coach", "--live", "--config", str(tmp_path / "my.yaml"), "--no-llm"]
     assert f"ANTHROPIC_API_KEY={secret}" in cmd
-    assert ensured and ensured[0][0] == sys.executable
+    repo = str(app_mod.REPO_ROOT)
+    for pair in ("LOLCOACH_IN_BUNDLE=1", f"LOLCOACH_REPO={repo}", f"PYTHONPATH={repo}", "PYTHONUNBUFFERED=1",
+                 "PYTHONIOENCODING=utf-8"):
+        assert cmd[cmd.index(pair) - 1] == "--env", pair
+    assert ensured and ensured[0][:2] == (sys.executable, repo)
+    assert any("권한" in l for l in printed)
     assert printed and not any(secret in l for l in printed), printed
 
     none_cases = [
@@ -729,6 +737,58 @@ def test_relaunch_in_bundle_decision(tmp_path, monkeypatch):
         is None
     assert any("터미널" in l for l in printed)                  # tty 가 없으면 이 프로세스에서 띄운다고 알림
     assert len(ran) == 1
+
+
+def test_enter_repo_in_bundle(tmp_path):
+    """앱 묶음 안(LaunchServices 가 띄워 작업 폴더가 `/`)이면 LOLCOACH_REPO 로 chdir — 옛 실행 스크립트의 `cd repo` 대신."""
+    moved = []
+    env = {"LOLCOACH_IN_BUNDLE": "1", "LOLCOACH_REPO": str(tmp_path)}
+    assert app_mod._enter_repo_in_bundle(env, chdir=moved.append) == str(tmp_path)
+    assert moved == [str(tmp_path)]
+    moved.clear()
+    for e in ({"LOLCOACH_REPO": str(tmp_path)},                      # 묶음 밖: 사용자 작업 폴더를 건드리지 않는다
+              {"LOLCOACH_IN_BUNDLE": "1"},                           # 저장소 경로를 못 받음
+              {"LOLCOACH_IN_BUNDLE": "1", "LOLCOACH_REPO": ""}):
+        assert app_mod._enter_repo_in_bundle(e, chdir=moved.append) is None
+    assert moved == []
+
+    def boom(p):
+        raise FileNotFoundError(2, "없음", p)
+    gone = {"LOLCOACH_IN_BUNDLE": "1", "LOLCOACH_REPO": str(tmp_path / "gone")}
+    assert app_mod._enter_repo_in_bundle(gone, chdir=boom) is None   # 예외 없이 그대로 진행
+
+
+def test_main_in_bundle_chdirs_to_repo(tmp_path, monkeypatch):
+    """main() 은 묶음 안에서 시작하면 먼저 저장소로 chdir 한다(설정·녹화 등 상대 경로 기준)."""
+    monkeypatch.setenv("HOME", str(tmp_path))
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    start = tmp_path / "start"
+    start.mkdir()
+    monkeypatch.chdir(start)
+    monkeypatch.setenv("LOLCOACH_IN_BUNDLE", "1")
+    monkeypatch.setenv("LOLCOACH_REPO", str(repo))
+    seen = []
+
+    class Stub:
+        overlay_enabled = False
+        alerts_pushed = 0
+
+        def __init__(self, opts):
+            seen.append(os.getcwd())
+
+        def build(self):
+            return []
+
+        def run(self):
+            return 0
+
+        def shutdown(self):
+            pass
+
+    monkeypatch.setattr(app_mod, "CoachApp", Stub)
+    assert main(["--replay", str(FIX), "--speed", "0", "--no-llm"]) == 0
+    assert seen and Path(seen[0]).resolve() == repo.resolve()
 
 
 class _FakeApp:

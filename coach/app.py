@@ -1433,7 +1433,8 @@ _PATH_OPTIONS = ("--config", "--record")
 
 
 def _absolute_path_args(argv: list, cwd: Optional[str] = None) -> list:
-    """``--config``/``--record`` 경로를 절대 경로로(앱 묶음 실행 파일은 저장소로 cd 한다). 다른 인자는 그대로."""
+    """``--config``/``--record`` 경로를 절대 경로로(앱 묶음 안 코치는 시작하자마자 저장소로 chdir 한다 —
+    ``_enter_repo_in_bundle``). 다른 인자는 그대로."""
     base = cwd or os.getcwd()
 
     def ab(p: str) -> str:
@@ -1452,6 +1453,31 @@ def _absolute_path_args(argv: list, cwd: Optional[str] = None) -> list:
         out.append(a)
         i += 1
     return out
+
+
+def _enter_repo_in_bundle(environ=None, *, chdir: Callable[[str], Any] = os.chdir) -> Optional[str]:
+    """앱 묶음 안에서 시작했으면 작업 폴더를 저장소 루트(``LOLCOACH_REPO``)로 옮긴다.
+
+    LaunchServices 로 뜬 앱의 작업 폴더는 ``/`` 다. 예전 sh 실행 파일은 ``cd <repo>`` 를 했지만, 지금 묶음 실행 파일은
+    인터프리터 자체라(TCC 가 LoLCoach 서명을 보게 — ``coach.overlay.bundle``) 여기서 대신한다. 묶음 밖이거나 경로를
+    못 받았거나 옮기지 못하면 아무것도 하지 않는다(예외 없음 — 경로 인자는 부모가 이미 절대 경로로 바꿔 넘긴다).
+
+    Args:
+        environ: 환경(기본 ``os.environ``). chdir: ``os.chdir`` 대역(테스트 주입).
+    Returns:
+        옮긴 경로, 옮기지 않았으면 None.
+    """
+    env = os.environ if environ is None else environ
+    repo = env.get("LOLCOACH_REPO") or ""
+    if not repo or not _in_bundle(env):
+        return None
+    try:
+        chdir(repo)
+    except OSError as e:
+        print(f"[overlay] 저장소 폴더로 옮기지 못했습니다({type(e).__name__}: {e}) — 지금 폴더에서 계속합니다.",
+              flush=True)
+        return None
+    return repo
 
 
 def _relaunch_in_bundle(opts: AppOptions, argv: list, *, platform: Optional[str] = None, environ=None,
@@ -1485,11 +1511,12 @@ def _relaunch_in_bundle(opts: AppOptions, argv: list, *, platform: Optional[str]
             "— 롤이 맨 앞이면 게임 모드로 감속될 수 있습니다(터미널에서 실행하세요).")
         return None
     try:
-        (ensure or bundle.ensure_bundle)(sys.executable, str(REPO_ROOT))
+        # 묶음 실행 파일 = 이 인터프리터의 복사본(TCC 가 LoLCoach 서명을 보게). 다시 만들면 권한 안내 한 줄을 찍는다.
+        (ensure or bundle.ensure_bundle)(sys.executable, str(REPO_ROOT), say=say)
     except OSError as e:
         say(f"[overlay] 앱 묶음을 만들지 못해 이 프로세스에서 띄웁니다: {type(e).__name__}: {e}")
         return None
-    cmd = bundle.relaunch_command(_absolute_path_args(list(argv)), tty, environ=env)
+    cmd = bundle.relaunch_command(_absolute_path_args(list(argv)), tty, repo=str(REPO_ROOT), environ=env)
     say(f"[overlay] 앱 묶음({bundle.BUNDLE_PATH.name})으로 다시 띄웁니다(게임 모드 감속 회피). 종료: Ctrl+C 또는 /quit")
     say("[overlay] " + " ".join(bundle.redact_command(cmd)))
     return (runner or _run_bundle)(cmd, say)
@@ -1777,6 +1804,8 @@ def _reset_usage(say: Callable[[str], None]) -> int:
 def main(argv: Optional[list] = None) -> int:
     """CLI 진입점. 종료 코드 반환."""
     import argparse
+
+    _enter_repo_in_bundle()                      # 앱 묶음 안이면 저장소로 chdir(작업 폴더가 `/` 로 시작한다)
 
     ap = argparse.ArgumentParser(prog="python -m coach", description="LoL 실시간 원딜 코치")
     g = ap.add_mutually_exclusive_group(required=True)
