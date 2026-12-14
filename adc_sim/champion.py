@@ -858,6 +858,13 @@ class Yunara(Champion):
         self.r_duration = 15.0
         self.q_active_duration = self.q_buff_duration   # 지금 켜진 Q 의 지속(활성할 때 정해진다)
 
+        # R 초월 상태(Transcendent State). 켜는 곳 activate_r, 끄는 곳 _end_r.
+        self.r_active = False
+        self.r_start_time = 0.0
+        # 초월 진입·종료 때 남은 W 쿨을 80% 줄인다 — CDragon YunaraR RW_CDR 0.8, LoL Wiki "has its remaining
+        # cooldown reduced by 80% upon both entering and exiting the state"(사용자 승인 2026-12-15).
+        self.r_w_cdr = 0.8
+
         # 마나 (Task 5 확정). [데이터 출처: spec §3.5]
         self.base_mana = 275.0
         self.mana_growth = 45.0
@@ -875,11 +882,11 @@ class Yunara(Champion):
         # W: 심판의 궤적(기본) / 파멸의 궤적(궁 강화)
         # 출처는 나무위키. 2026-12-15 CDragon 16.24 yunara.bin 대조: 적중 55~215 · AP 0.5 · 초당 DoT = 적중 × 0.6
         #   (DPS_Modifier) · 파멸 160/320/480 + 추가AD 1.2 + AP 0.75 는 일치, 기본 W 적중 AD 는 추가 AD 로 정정.
-        #   [Hypothesis] DoT 6초(6틱)는 미확인 — bin 의 Linger_Duration 은 1.0 이다.
-        # 사용자 합의(2026-06):
-        #   · Q활성(초월) 중에는 강화 W(파멸의 궤적, 궁 레벨 색인), 비활성 시 기본 W(W 레벨 색인).
-        #     R 15초(activate_r) 동안은 Q 가 켜져 있으므로 파멸의 궤적이다. 초월이 끝난 뒤 스택으로 켠
-        #     Q 도 같은 판정이라 파멸의 궤적이 나간다 — 실제로는 초월 중에만 파멸 [미확인, 2026-12-15 보고].
+        #   잔류 지속은 나무위키 6초 → bin Linger_Duration 1.0 + LoL Wiki 0.25초 틱으로 정정(2026-12-15, 아래).
+        # 사용자 합의(2026-06, 형태 판정은 2026-12-15 승인으로 변경):
+        #   · 초월(r_active) 중에는 강화 W(파멸의 궤적, 궁 레벨 색인), 아니면 기본 W(심판의 궤적, W 레벨 색인).
+        #     초월이 끝난 뒤 스택으로 켠 Q 중에도 심판의 궤적이다(LoL Wiki: 파멸은 "the upgraded version of
+        #     Arc of Judgment during Transcendent State"). 이전에는 q_active 로 골라 그때도 파멸이 나갔다.
         #   · 평타는 안 끊김(엔진상 스킬/평타 타이머 독립 → 스킬 이벤트로 두면 자동 충족).
         #   · w_enabled=False 면 W 추가 이전 동작으로 복귀(검증/AB용).
         self.w_enabled = w_enabled
@@ -892,10 +899,18 @@ class Yunara(Champion):
         # ADRatio 항이 mStatFormula 2(= 추가 AD, 강화 W RW_ADRatio 와 같은 표기), LoL Wiki "85% bonus AD".
         self.base_w_impact_ad_ratio = 0.85
         self.base_w_impact_ap_ratio = 0.50   # +주문력
+        # 잔류 피해 초당 값 = 적중 × 0.6(CDragon YunaraW DPS_Modifier 0.6 → Calc_Damage_Per_Second).
         self.base_w_dot = [33.0, 57.0, 81.0, 105.0, 129.0]      # 초당 마법피해
         self.base_w_dot_ad_ratio = 0.51      # +추가 공격력
         self.base_w_dot_ap_ratio = 0.30      # +주문력
-        self.base_w_dot_ticks = 6            # 6초(6틱)
+        # 잔류 1초(CDragon YunaraW Linger_Duration 1.0), 0.25초마다 적중의 15%(LoL Wiki "every 0.25 seconds",
+        # "Total Expanded Damage" = 틱 × 4) → 4틱, 합계 = 적중 × 0.6. 사용자 승인 2026-12-15(이전 1초 간격 6틱 =
+        # 적중 × 3.6, 근거 없던 나무위키 6초).
+        # [Hypothesis] 메인 타깃이 잔류 1초를 한 번 온전히 맞는다고 본다. 위키상 잔류는 두 곳에서 생긴다 —
+        #   ① 비행 중 적과 겹치면 느려지며(150/초) 잔류하고 남은 지속을 초기화, ② 최대 사거리(1150)에서 펼쳐져
+        #   1초 머문다. ①은 타깃 크기·이동에 따라 1초보다 길 수도, ②는 사거리 밖이라 안 맞을 수도 있다(기하 미모델).
+        self.base_w_linger_duration = 1.0    # 초
+        self.base_w_linger_tick = 0.25       # 틱 간격(초)
         self.base_w_cd = 10.0                # 쿨다운(초)
 
         # 강화 W 파멸의 궤적 (궁 레벨 색인, 3랭크) — 단일 마법피해
@@ -905,21 +920,22 @@ class Yunara(Champion):
         # 쿨다운(초) 10 — 사용자 판정 2026-12-15(이전 5). DDragon 16.24.1 W cooldown 10(전 랭크),
         # LoL Wiki 파멸의 궤적 10. CDragon bin 은 YunaraW·YunaraW2 에 cooldownTime 이 없고
         # (W2 = mDoesNotConsumeCooldown) YunaraR 의 RW_CDR 0.8(초월 진입·종료 시 남은 W 쿨 80% 감소)만
-        # 있다 — 그 감소와 "궁 가속 적용"(Wiki)은 미모델.
+        # 있다 — 그 감소는 2026-12-15 부터 모델(activate_r·_end_r). "궁 가속 적용"(Wiki)은 미모델.
         self.ult_w_cd = 10.0
 
         # 로테이션: 첫 평타 → 궁(초월: Q 15초 무료 활성) → 평타 → 이후 평타+W(쿨마다).
         #   · R(초월): 15초 동안 Q 활성(마나·방출 스택 없이), 그동안 W 는 파멸의 궤적(쿨 10초). activate_r.
-        #   · 초월이 끝나면 Q 는 방출 8스택(=4평타)마다 마나 30 으로 5초씩 켜진다(activate_q).
-        #     Q 가 꺼진 사이 W 쿨이 돌면 심판의 궤적(적중 + DoT, 쿨 10초)이 나간다.
+        #     진입·종료 때 남은 W 쿨 80% 감소. 종료는 정확히 15초 뒤(상태 이벤트, _expire_states_if_due).
+        #   · 초월이 끝나면 Q 는 방출 8스택(=4평타)마다 마나 30 으로 정확히 5초씩 켜진다(activate_q).
+        #     초월 밖의 W 는 Q 가 켜져 있어도 심판의 궤적(적중 + 잔류 1초, 쿨 10초)이다.
         # (유나라 스킬은 전부 평타캔슬 불가 → 0.33 클립 없음; 시전 시간만 가산형으로 반영.)
 
         # --- 스킬 시전 시간(cast time) [H-YUNARA-CAST-1] ---
         # [Hypothesis] LoL Wiki: 모든 유나라 스킬 평타캔슬 불가(사용자 확정) → 시전 시간이
         #   평타 간격에 그대로 가산(두 시간의 합). 엔진 cast_delay_pending 사용, 0.33 클립 없음.
         #  · 기본 W(심판의 궤적, Arc of Judgment): 0.45→0.225s (추가공속 비례)
-        #  · 강화 W(파멸의 궤적, Arc of Ruin, Q활성 중): 0.6→0.45s (추가공속 비례) — 기본보다 김.
-        #    초월 15초 동안은 Q 가 켜져 있어 W 는 강화 W 다(교전 대부분이 이 구간 안에서 끝난다).
+        #  · 강화 W(파멸의 궤적, Arc of Ruin, 초월 중): 0.6→0.45s (추가공속 비례) — 기본보다 김.
+        #    교전 대부분이 초월 15초 안에서 끝나 W 는 거의 강화 W 다.
         #  · R(초월, Transcend One's Self): 시전 시간 없음(0).
         #  · Q(정신 수양): 즉발 자가버프(시전 0). 활성 중 평타 윈드업 캔슬 불가 → 평캔(0.33) 없음.
         #  · E(칸메이의 발걸음): 이동기, 미모델.
@@ -945,10 +961,9 @@ class Yunara(Champion):
         return 0, 0
 
     def get_one_hit_damage(self, target, time=0):
-        # 1. Q 지속시간 확인 및 해제 (스택 활성 5초 / 초월 15초 = q_active_duration). 다음 평타 시점에 판정.
-        if self.q_active:
-            if time - self.q_start_time > self.q_active_duration:
-                self.deactivate_q()
+        # 1. Q·초월 만료. 엔진 안에서는 advance_combat_time 이 정확한 만료 시각에 이미 껐다(상태 이벤트,
+        #    2026-12-15). 여기서 한 번 더 부르는 건 엔진 없이 직접 부르는 경우용이다 — 이미 꺼졌으면 아무 일 없다.
+        self._expire_states_if_due(time)
 
         # 2. Q 활성화 조건 확인 (8스택 이상)
         if not self.q_active and self.q_stacks >= 8:
@@ -1062,8 +1077,12 @@ class Yunara(Champion):
         `activate_q` 로 처리해 5초·마나 30 이었다.
         미모델: R 자체 마나 100(CDragon YunaraR mana — 걸어 봐도 DPS 변화 0, 2026-12-15 아키타입 3종 합계 180회),
         R 재시전(쿨 100/90/80초 — 교전보다 훨씬 김), R 의 평타 초기화.
-        W 형태(파멸/심판)는 계속 `q_active` 로 고른다 — 초월 중이면 Q 활성이라 파멸의 궤적이다.
+        W 형태는 `r_active` 로 고른다(w_is_arc_of_ruin) — 초월 중에만 파멸의 궤적(2026-12-15, 이전 q_active).
+        진입·종료 때 남은 W 쿨 × (1 − RW_CDR 0.8).
         """
+        self.r_active = True
+        self.r_start_time = time
+        self._cut_w_cooldown()                 # 진입 때 남은 W 쿨 80% 감소(RW_CDR)
         self.q_active = True
         self.q_start_time = time
         self.q_active_duration = self.r_duration
@@ -1074,6 +1093,18 @@ class Yunara(Champion):
             self.q_as_buff_applied = True
         self.cast_spell(time)
         self.cast_ultimate(time)
+
+    def _end_r(self, time):
+        """초월 종료 — 남은 W 쿨을 다시 80% 줄인다(RW_CDR, 진입·종료 두 번). Q 는 같은 시각에
+        자기 지속(q_active_duration = r_duration)이 끝나 따로 꺼진다."""
+        self.r_active = False
+        self._cut_w_cooldown()
+
+    def _cut_w_cooldown(self):
+        """남은 W 쿨 × (1 − RW_CDR). 전투 상태(cooldowns_remaining)가 없으면 아무것도 안 한다."""
+        cds = getattr(self, "cooldowns_remaining", None)
+        if cds is not None and "w" in cds:
+            cds["w"] *= (1.0 - self.r_w_cdr)
 
     def activate_q(self, time):
         """스택(방출 8)으로 켜는 Q — 5초, 마나 30."""
@@ -1103,11 +1134,16 @@ class Yunara(Champion):
             self.bonus_as_percent -= as_bonus
             self.q_as_buff_applied = False
 
+    def w_is_arc_of_ruin(self):
+        """지금 W 가 파멸의 궤적인가 — 초월(r_active) 중일 때만(사용자 승인 2026-12-15, 이전 q_active)."""
+        return self.r_active
+
     def w_cast_time(self):
         """W 시전 시간(초). [H-YUNARA-CAST-1] 추가 공속에 비례 감소. 평타캔슬 불가(가산형).
-        Q활성(초월)=강화 W(파멸의 궤적) 0.6→0.45, 비활성=기본 W(심판의 궤적) 0.45→0.225."""
+        초월 중=강화 W(파멸의 궤적) 0.6→0.45, 아니면 기본 W(심판의 궤적) 0.45→0.225
+        (CDragon YunaraW Cast_Time_Base(_Empowered)·Cast_Time_Min(_Empowered) 와 같다)."""
         bonus_as = max(0.0, self.get_total_bonus_as_percent())
-        if self.q_active:
+        if self.w_is_arc_of_ruin():
             return max(self.w_ult_cast_floor, self.w_ult_cast_base / (1.0 + bonus_as))
         return max(self.w_cast_floor, self.w_cast_base / (1.0 + bonus_as))
 
@@ -1117,6 +1153,8 @@ class Yunara(Champion):
         super().init_combat_state(skill_plan)
         self.hit_count = 0
         self._ult_pending = True       # 첫 평타 직후 궁(초월) 시전 대기
+        self.r_active = False
+        self.r_start_time = 0.0
         self.cooldowns_remaining = {"w": 0.0}
         self.pending_w_dot = []  # [(tick_time, magic_dmg)] 심판의 궤적 DoT 예약
 
@@ -1124,6 +1162,37 @@ class Yunara(Champion):
         super().advance_combat_time(delta_time, current_time, target)
         if delta_time > 0 and hasattr(self, "cooldowns_remaining"):
             self.cooldowns_remaining["w"] = max(0.0, self.cooldowns_remaining["w"] - delta_time)
+        # 쿨을 먼저 줄이고 만료를 본다 — 초월 종료 감소(RW_CDR)가 종료 시각의 남은 쿨에 걸리도록.
+        self._expire_states_if_due(current_time)
+
+    def _q_end_time(self):
+        return self.q_start_time + self.q_active_duration
+
+    def _r_end_time(self):
+        return self.r_start_time + self.r_duration
+
+    def _expire_states_if_due(self, time):
+        """Q(스택 5초 / 초월 15초)와 초월을 만료 시각에 끈다(사용자 승인 2026-12-15).
+
+        이전에는 Q 만료를 다음 평타 때만 봐서 늦게 꺼졌다(예: 초월 15.18초 종료, 스택 Q 5.5초).
+        엔진은 get_time_to_next_state_event 가 돌려준 시각에 advance_combat_time 을 부르므로 여기서 정확히 꺼진다
+        (베인 R·이즈리얼 패시브와 같은 방식). 만료 시각과 같은 시각의 평타는 Q 없이 나간다.
+        미모델: 위키의 "만료 직전에 시작한 평타 윈드업만큼 한 번 연장" — 이 모델은 평타 윈드업이 없다.
+        """
+        eps = 1e-9
+        if self.r_active and time + eps >= self._r_end_time():
+            self._end_r(time)
+        if self.q_active and time + eps >= self._q_end_time():
+            self.deactivate_q()
+
+    def get_time_to_next_state_event(self, current_time):
+        """다음 상태 변화(초월·Q 만료)까지 남은 시간. 둘 다 꺼져 있으면 inf."""
+        cands = []
+        if self.r_active:
+            cands.append(self._r_end_time() - current_time)
+        if self.q_active:
+            cands.append(self._q_end_time() - current_time)
+        return max(0.0, min(cands)) if cands else float("inf")
 
     def get_attack_interval(self):
         """평타 간격(1/AS). 유나라 스킬은 전부 평타캔슬 불가(Q활성 중 평타 윈드업 캔슬
@@ -1142,8 +1211,8 @@ class Yunara(Champion):
     def pop_due_skill_events(self, current_time, target):
         """쿨마다 W 1회 + 예약된 DoT 틱. 평타는 끊지 않음(독립 타이머).
 
-        Q활성(초월) → 파멸의 궤적(궁 레벨 색인, 단일 마법피해, 쿨 10s — 2026-12-15, 이전 5s).
-        Q비활성 → 심판의 궤적(W 레벨 색인, 적중(추가AD 0.85) + 6초 DoT, 쿨 10s).
+        초월 중(r_active) → 파멸의 궤적(궁 레벨 색인, 단일 마법피해, 쿨 10s — 2026-12-15, 이전 5s).
+        그 밖(초월 뒤 스택 Q 중 포함) → 심판의 궤적(W 레벨 색인, 적중(추가AD 0.85) + 잔류 1초·0.25초 4틱(합계 적중 × 0.6), 쿨 10s).
         반환 튜플: (skill_name, raw_phys, raw_magic, is_skill_hit).
         """
         eps = 1e-9
@@ -1164,8 +1233,8 @@ class Yunara(Champion):
         if self.cooldowns_remaining["w"] <= eps:
             bonus_ad = max(0.0, self.total_ad - self.base_attack_ad)  # 추가 공격력
             ap = self.total_ap
-            if self.q_active:
-                # 파멸의 궤적(궁 강화) — 궁 레벨 색인
+            if self.w_is_arc_of_ruin():
+                # 파멸의 궤적(궁 강화, 초월 중에만) — 궁 레벨 색인
                 idx = max(0, min(2, self.r_level - 1))
                 w_magic = (self.ult_w_base[idx]
                            + self.ult_w_bonus_ad_ratio * bonus_ad
@@ -1183,8 +1252,11 @@ class Yunara(Champion):
                                + self.base_w_dot_ap_ratio * ap)
                 self.cooldowns_remaining["w"] = self.apply_haste_to_cooldown(self.base_w_cd)
                 events.append(("w", 0.0, impact, True))
-                for k in range(1, self.base_w_dot_ticks + 1):
-                    self.pending_w_dot.append((current_time + k * 1.0, dot_per_sec))
+                # 잔류: 0.25초마다 초당 피해 × 0.25 (= 적중 15%), 1초 → 4틱 (2026-12-15, 위 [Hypothesis] 참조)
+                tick = self.base_w_linger_tick
+                n_ticks = int(round(self.base_w_linger_duration / tick))
+                for k in range(1, n_ticks + 1):
+                    self.pending_w_dot.append((current_time + k * tick, dot_per_sec * tick))
             self.cast_spell(current_time)
             # W 시전 시간을 평타 지연에 반영. [H-YUNARA-CAST-1]
             if self.w_cancelable:

@@ -8,6 +8,12 @@
 5. 강화 W(파멸의 궤적) 쿨 10초.
 6. 기본 W(심판의 궤적) 적중은 **추가** AD 85%(CDragon YunaraW Calc_Damage_Initial mStatFormula 2).
 
+라이브 동작 맞춤 4건 (사용자 승인 2026-12-15, 근거 CDragon 16.24 yunara.bin · DDragon 16.24.1 · LoL Wiki):
+7. 심판의 궤적 잔류 = 1초(Linger_Duration 1.0), 0.25초마다 적중의 15% → 4틱, 합계 적중 × 0.6(DPS_Modifier).
+8. 초월 진입·종료 때 남은 W 쿨 80% 감소(YunaraR RW_CDR 0.8).
+9. 파멸의 궤적은 초월 중에만. 초월 뒤 스택으로 켠 Q 중의 W 는 심판의 궤적.
+10. Q(5초)·초월(15초)은 정확한 시각에 꺼진다(다음 평타가 아니라 상태 이벤트로).
+
 Run: .venv/bin/python -m pytest tests/test_yunara_model_fixes.py -q
 """
 import pytest
@@ -212,12 +218,14 @@ def test_stack_q_after_r_still_5s_and_30_mana():
 
 # ── 5·6. W ────────────────────────────────────────────────────────────────────
 
-def _w_ready(q_active, w_level=5):
+def _w_ready(q_active, w_level=5, r_active=None):
+    """W 쿨이 찬 상태. r_active 를 안 주면 q_active 와 같게(초월이면 Q 도 켜져 있다)."""
     y = Yunara(level=13, q_level=5, w_level=w_level, r_level=2)
     y.add_item(create_item_from_key("ie"))
     y.init_combat_state()
     y.hit_count = 2
     y.q_active = q_active
+    y.r_active = q_active if r_active is None else r_active
     y.cooldowns_remaining["w"] = 0.0
     return y
 
@@ -235,3 +243,159 @@ def test_arc_of_judgment_impact_uses_bonus_ad():
     bonus_ad = y.total_ad - y.base_attack_ad
     assert bonus_ad > 0
     assert impact == pytest.approx(135.0 + 0.85 * bonus_ad + 0.50 * y.total_ap)
+
+
+# ── 7. 심판의 궤적 잔류 피해 (사용자 승인 2026-12-15) ────────────────────────────
+
+def test_arc_of_judgment_linger_is_1s_of_quarter_second_ticks():
+    """잔류 = 1초(CDragon YunaraW Linger_Duration 1.0) 동안 0.25초마다 적중 피해의 15%
+    (LoL Wiki) → 4틱, 합계 = 적중 × 0.6(bin DPS_Modifier). 이전 모델은 1초 간격 6틱(합계 적중 × 3.6)."""
+    y = _w_ready(q_active=False, w_level=3)
+    events = y.pop_due_skill_events(1.0, _target())
+    impact = next(e[2] for e in events if e[0] == "w")
+    ticks = sorted(y.pending_w_dot)
+    assert [t - 1.0 for t, _ in ticks] == pytest.approx([0.25, 0.50, 0.75, 1.00])
+    for _, dmg in ticks:
+        assert dmg == pytest.approx(0.15 * impact)
+    assert sum(d for _, d in ticks) == pytest.approx(0.6 * impact)
+
+
+def test_arc_of_judgment_linger_ticks_fire_on_schedule():
+    """예약된 틱이 0.25초마다 스킬 이벤트로 나오고 1초 뒤엔 남지 않는다."""
+    y = _w_ready(q_active=False, w_level=3)
+    y.pop_due_skill_events(1.0, _target())
+    assert y.get_time_to_next_skill_event(1.0) == pytest.approx(0.25)
+    fired = []
+    for t in (1.25, 1.50, 1.75, 2.00):
+        fired += [e for e in y.pop_due_skill_events(t, _target()) if e[0] == "w_dot"]
+    assert len(fired) == 4
+    assert y.pending_w_dot == []
+
+
+# ── 8. 초월 진입·종료 때 남은 W 쿨 80% 감소 ─────────────────────────────────────
+
+def test_r_entry_cuts_remaining_w_cooldown_80pct():
+    """CDragon YunaraR RW_CDR 0.8 · LoL Wiki "remaining cooldown reduced by 80% upon both entering and exiting"."""
+    y = _fresh()
+    y.cooldowns_remaining["w"] = 5.0
+    y.get_one_hit_damage(_target(), time=0.0)          # 첫 평타 → 초월
+    assert y.cooldowns_remaining["w"] == pytest.approx(1.0)
+
+
+def test_r_exit_cuts_remaining_w_cooldown_80pct_once():
+    y = _fresh()
+    tgt = _target()
+    y.get_one_hit_damage(tgt, time=0.0)                # 초월 시작(남은 쿨 0 → 그대로 0)
+    y.cooldowns_remaining["w"] = 20.0
+    y.advance_combat_time(15.1, 15.1, tgt)             # 초월 15초 경과
+    y.get_one_hit_damage(tgt, time=15.1)
+    assert not y.r_active
+    assert y.cooldowns_remaining["w"] == pytest.approx((20.0 - 15.1) * 0.2)
+    y.get_one_hit_damage(tgt, time=15.5)               # 종료 감소는 한 번만
+    assert y.cooldowns_remaining["w"] == pytest.approx((20.0 - 15.1) * 0.2)
+
+
+# ── 9. 파멸의 궤적은 초월 중에만 ───────────────────────────────────────────────
+
+def test_stack_q_after_r_fires_arc_of_judgment():
+    """초월이 끝난 뒤 스택으로 켠 Q(q_active, r_active 아님) 중의 W 는 심판의 궤적이다
+    (LoL Wiki: 파멸의 궤적은 "the upgraded version of Arc of Judgment during Transcendent State")."""
+    y = _w_ready(q_active=True, r_active=False, w_level=3)
+    events = y.pop_due_skill_events(1.0, _target())
+    impact = next(e[2] for e in events if e[0] == "w")
+    bonus_ad = y.total_ad - y.base_attack_ad
+    assert impact == pytest.approx(135.0 + 0.85 * bonus_ad + 0.50 * y.total_ap)   # 심판 적중
+    assert len(y.pending_w_dot) == 4                                             # 잔류 틱
+    assert y.cast_delay_pending == pytest.approx(y.w_cast_time())
+    assert y.w_cast_time() == pytest.approx(max(0.225, 0.45 / (1 + y.get_total_bonus_as_percent())))
+
+
+def test_arc_of_ruin_during_r():
+    y = _w_ready(q_active=True, r_active=True)
+    events = y.pop_due_skill_events(1.0, _target())
+    ruin = next(e[2] for e in events if e[0] == "w")
+    bonus_ad = y.total_ad - y.base_attack_ad
+    assert ruin == pytest.approx(320.0 + 1.2 * bonus_ad + 0.75 * y.total_ap)      # r_level 2
+    assert y.pending_w_dot == []
+    assert y.w_cast_time() == pytest.approx(max(0.45, 0.6 / (1 + y.get_total_bonus_as_percent())))
+
+
+# ── 10. Q·초월은 정확한 시각에 꺼진다 ──────────────────────────────────────────
+
+class _LoggedYunara(Yunara):
+    """상태 전이와 W 시전을 기록한다(엔진이 부르는 그대로)."""
+
+    def __init__(self, **kw):
+        super().__init__(**kw)
+        self.log = []
+
+    def activate_r(self, time):
+        self.log.append(("R+", time))
+        super().activate_r(time)
+
+    def _end_r(self, time):
+        self.log.append(("R-", time))
+        super()._end_r(time)
+
+    def activate_q(self, time):
+        was = self.q_active
+        super().activate_q(time)
+        if self.q_active and not was:
+            self.log.append(("Q+", time))
+
+    def deactivate_q(self):
+        if self.q_active:
+            self.log.append(("Q-", self._combat_time))
+        super().deactivate_q()
+
+    def pop_due_skill_events(self, current_time, target):
+        events = super().pop_due_skill_events(current_time, target)
+        for name, _p, magic, _hit in events:
+            if name == "w":
+                self.log.append(("W", current_time, self.r_active, magic))
+        return events
+
+
+def _long_fight():
+    """초월 뒤 스택 Q 가 여러 번 도는 긴 교전(체력 바 1개, 높은 체력)."""
+    from adc_sim.engine import run_simulation
+    y = _LoggedYunara(level=9, q_level=5, w_level=2, r_level=1)
+    y.add_item(create_item_from_key("kraken"))
+    run_simulation(y, Target(hp=40000, armor=150, magic_resist=60), verbose=False, respawn_to_full_kills=1)
+    return y.log
+
+
+def test_r_and_q_end_exactly_on_time():
+    log = _long_fight()
+    r_on = [t for tag, t, *_ in log if tag == "R+"]
+    r_off = [t for tag, t, *_ in log if tag == "R-"]
+    assert r_on == [0.0]
+    assert r_off == pytest.approx([15.0])                  # 이전: 15초 뒤 첫 평타 시각
+    q_on = [t for tag, t, *_ in log if tag == "Q+"]
+    q_off = [t for tag, t, *_ in log if tag == "Q-"]
+    assert q_off[0] == pytest.approx(15.0)                 # 초월이 켠 Q 는 초월과 함께 꺼진다
+    assert len(q_on) >= 2
+    for on, off in zip(q_on, q_off[1:]):
+        assert off - on == pytest.approx(5.0)              # 스택 Q 는 정확히 5초(이전 5.0~5.5초)
+
+
+def test_state_event_time_points_at_expiry():
+    y = _fresh()
+    assert y.get_time_to_next_state_event(0.0) == float("inf")
+    y.get_one_hit_damage(_target(), time=0.0)              # 초월 시작
+    assert y.get_time_to_next_state_event(10.0) == pytest.approx(5.0)
+    y.advance_combat_time(5.0, 15.0, _target())            # 15초 도달 → 이 시각에 꺼진다
+    assert not y.r_active and not y.q_active
+    assert y.get_time_to_next_state_event(15.0) == float("inf")
+
+
+def test_first_w_after_r_uses_exit_cooldown_cut():
+    """초월 종료(15.0초)에 남은 W 쿨 × 0.2 → 그 W 는 심판의 궤적."""
+    log = _long_fight()
+    ws = [(t, ruin) for tag, t, *rest in log if tag == "W" for ruin in [rest[0]]]
+    ruin_times = [t for t, ruin in ws if ruin]
+    after = [t for t, ruin in ws if t > 15.0]
+    assert all(t < 15.0 for t in ruin_times)
+    expected = 15.0 + 0.2 * (ruin_times[-1] + 10.0 - 15.0)  # 쿨 10초, 스킬 가속 0
+    assert after[0] == pytest.approx(expected)
+    assert not dict(ws)[after[0]]

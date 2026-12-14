@@ -44,16 +44,18 @@ def test_w_cast_time_formula_basic():
 
 
 def test_w_cast_time_formula_enhanced():
-    """강화 W(파멸의 궤적, Q활성): max(0.45, 0.6/(1+추가공속)) — 기본보다 김, 바닥 0.45."""
+    """강화 W(파멸의 궤적, 초월 중): max(0.45, 0.6/(1+추가공속)) — 기본보다 김, 바닥 0.45.
+    형태는 초월(r_active)로 고른다(2026-12-15 — 이전엔 q_active)."""
     y = Yunara(level=1, q_level=1)
     y.q_active = True
+    y.r_active = True
     y.bonus_as_percent = 0.0
     assert abs(y.w_cast_time() - 0.6) < 1e-6
     y.bonus_as_percent = 1.0        # 0.6/2 = 0.3 < 0.45 바닥 → 0.45
     assert abs(y.w_cast_time() - 0.45) < 1e-6
     # 강화 W 는 항상 기본 W 이상(더 긴 시전)
-    y.q_active = False; basic = y.w_cast_time()
-    y.q_active = True;  enh = y.w_cast_time()
+    y.r_active = False; basic = y.w_cast_time()
+    y.r_active = True;  enh = y.w_cast_time()
     assert enh >= basic
 
 
@@ -83,11 +85,12 @@ def test_real_w_cast_costs_dps():
 
 
 def test_cast_delay_set_on_w_cast_enhanced():
-    """강화 W(Q활성) 시전 시 cast_delay_pending 에 강화 W 시전 시간이 가산된다."""
+    """강화 W(초월 중) 시전 시 cast_delay_pending 에 강화 W 시전 시간이 가산된다."""
     y = _yunara()
     y.init_combat_state()
     y.hit_count = 2                       # W 시전 조건(둘째 평타 이후)
-    y.q_active = True                     # 초월(Q활성) → 강화 W
+    y.q_active = True                     # 초월 → 강화 W (형태는 r_active 로 고른다)
+    y.r_active = True
     y.cooldowns_remaining["w"] = 0.0      # 쿨 준비 완료
     tgt = Target(hp=2500, armor=100, magic_resist=50)
     events = y.pop_due_skill_events(1.0, tgt)
