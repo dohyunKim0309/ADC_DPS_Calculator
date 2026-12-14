@@ -42,7 +42,9 @@ agent:
   fallbacks: true             # 서버 측 거절 폴백(server-side-fallback 베타)
   summary_tokens: 600         # 상태 요약 토큰 상한
   timeout: 20                 # API 요청 타임아웃(초)
-  briefings: {death: true, objective: true, shop: true}
+  # objective = 용/바론 5분 전 LLM 브리핑. 기본 꺼짐(사용자 결정 2026-12-14: "직전에 알려주면 충분" — 규칙 알림
+  # "용 1분 전" 등은 그대로). 켜려면 사용자 설정에 agent.briefings.objective: true
+  briefings: {death: true, objective: false, shop: true}
   # 자격 증명(스펙 §6.6): auto = 환경 변수·`ant auth login` 프로필을 먼저 보고, 없으면 pi 키(~/.pi/agent/auth.json 의
   # anthropic.key) | env | pi. 키는 메모리에서만 쓰고 출력·로그·파일에 남기지 않는다.
   credentials: "auto"
@@ -69,6 +71,9 @@ voice:
   # (macOS 는 ⌃Space·⌃⌥Space 가 입력 소스(한/영) 전환 기본 단축키라 피했다). 빈 문자열/null = 끔
   hotkey: "auto"
   approve_hotkey: null        # 규칙 변경 승인 핫키(예 "ctrl+alt+y"). null = 콘솔에서 "승인"
+  # 푸시투토크를 누르면(녹음 시작) 짧은 누름 소리 — macOS 시스템 소리 "Tink", 작은 음량. 게임 중·롤이 맨 앞일 때만
+  # (마우스 버튼이 꺼져 있을 땐 누름 자체를 무시). false = 소리 없음
+  ptt_cue: true
 
 overlay:
   # 게임 위 오버레이(코치 패널 + 적 주문 패널, 스펙 §6.1~6.4). auto = macOS + PyObjC(Cocoa·Quartz·WebKit) 있으면 켬

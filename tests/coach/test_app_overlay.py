@@ -6,6 +6,7 @@
 (게임 9:00~10:00, 10초 간격 7개, 적 = Yorick/Bel'Veth/Hwei/Caitlyn/Janna, 9:18 내가 죽음).
 """
 import json
+import os
 import signal
 import subprocess
 import sys
@@ -135,8 +136,9 @@ def test_overlay_host_failure_falls_back_to_console_run():
     assert any(l.startswith("[overlay]") and "PyObjC 없음" in l for l in lines), lines
 
 
-def test_spell_click_message_records_and_acks():
-    """웹 주문 클릭 → hub.spell_click → 받기 문장(발화 큐, priority 0) + 즉시 상태 다시 넣기. 두 번째 클릭은 취소."""
+def test_spell_click_message_records_silently():
+    """웹 주문 클릭 → hub.spell_click → 즉시 상태 다시 넣기. 두 번째 클릭은 취소.
+    클릭은 말로 받지 않는다(사용자 결정 2026-12-14: 받기 문장은 음성 입력에만) — 콘솔 로그 한 줄만."""
     lines = []
     app = CoachApp(_opts(lines))
     app.build()
@@ -173,9 +175,9 @@ def test_spell_click_message_records_and_acks():
     assert after, "클릭 직후 상태를 다시 넣어야 한다"
     cait = [e for e in after[0]["enemies"] if e["id"] == CAIT][0]
     assert [s["phase"] for s in cait["spells"] if s["key"] == "SummonerFlash"] == ["cooldown"]
-    acks = [a for a in app.speech.spoken if a.source == "ack"]
-    assert [a.text for a in acks][:2] == ["오케이, Caitlyn 노플", "오케이, Caitlyn 플 취소"]
-    assert all(a.priority == 0 and a.ttl == 5.0 for a in acks)
+    assert not [a for a in app.speech.spoken if a.source == "ack"]          # 클릭은 조용히
+    assert [l for l in lines if l.startswith("[overlay] 주문 클릭: ")][:2] == [
+        "[overlay] 주문 클릭: Caitlyn 노플", "[overlay] 주문 클릭: Caitlyn 플 취소"]
     assert not [l for l in lines if "error" in l.lower() or "오류" in l], lines
 
 
@@ -455,6 +457,7 @@ class _FakePTT:
 
     def __init__(self, hotkey, on_text, **kw):
         self.hotkey, self.kw = hotkey, kw
+        self.on_text = on_text
         self.stt = None
         _FakePTT.made.append(self)
 
@@ -550,6 +553,10 @@ def test_input_status_reports_mic_probe(tmp_path, monkeypatch):
     monkeypatch.setattr(inp, "MIC_PROBE_S", 0.01)
     monkeypatch.setattr(inp.STT, "available", staticmethod(lambda: (True, "가짜")))
     monkeypatch.setattr(inp.STT, "warmup", lambda self: None)          # 모델을 받지 않는다
+    from coach.io import ptt_mouse
+    from tests.coach.test_ptt_mouse import FakeIOKit
+    iokit = FakeIOKit(1)                                                 # 실제 TCC(입력 모니터링)를 건드리지 않는다
+    monkeypatch.setattr(ptt_mouse, "_load_iokit", lambda: iokit)
     cases = ((fake_sounddevice(peak=0.2), "마이크 OK"),
              (fake_sounddevice(peak=0.0), "권한"),
              (fake_sounddevice(no_device=True), "입력 장치"))
@@ -560,8 +567,10 @@ def test_input_status_reports_mic_probe(tmp_path, monkeypatch):
         status = app.build()
         (line,) = [l for l in status if "] 입력:" in l]
         assert "마우스 버튼 4" in line and want in line, line
+        assert "입력 모니터링" in line and "IOHIDCheckAccess=1" in line, line   # 결과와 무관하게 '입력' 줄에
         assert sd.closed == sd.opened                                # 열었으면 닫았다(첫 누름 때 다시 연다)
         app.shutdown()
+    assert iokit.requests == len(cases)                              # 허용이 아니면 시작 때마다 한 번 요청
 
 
 # ─────────────────────────── LLM·비용 장부 ───────────────────────────
@@ -596,6 +605,8 @@ def test_ledger_over_cap_shows_in_status_and_overlay(tmp_path):
     joined = "\n".join(status)
     assert f"[OFF] LLM 코치: {CAP_REASON}" in joined
     assert "[OFF] 비용 장부" in joined and "$10.50" in joined
+    from coach.io.commands import NO_LLM_CAP_REPLY
+    assert app.commands.no_llm_reply == NO_LLM_CAP_REPLY      # 음성 질문엔 "비용 상한" 이라고 대답한다
     hosts = []
 
     def factory(on_message):
@@ -686,8 +697,9 @@ def test_relaunch_in_bundle_decision(tmp_path, monkeypatch):
     env = {"ANTHROPIC_API_KEY": secret, "PATH": "/usr/bin"}
     printed, ran, ensured = [], [], []
 
-    def ensure(python, repo):
-        ensured.append((python, repo))
+    def ensure(python, repo, say=None):
+        ensured.append((python, repo, say))
+        say("[overlay] 앱 묶음을 다시 만들었습니다 — 권한")       # 다시 만들면 알리는 한 줄이 화면에 간다
         return Path("/tmp/LoLCoach.app")
 
     def runner(cmd, print_fn):
@@ -701,9 +713,15 @@ def test_relaunch_in_bundle_decision(tmp_path, monkeypatch):
     cmd = ran[0]
     assert cmd[:4] == ["open", "-W", "-n", "-g"] and "--stdin" in cmd and "/dev/ttys999" in cmd
     args = cmd[cmd.index("--args") + 1:]
-    assert args == ["--live", "--config", str(tmp_path / "my.yaml"), "--no-llm"]   # 묶음은 저장소로 cd 한다
+    # 묶음 실행 파일 = 인터프리터 → 인터프리터 인자부터. 경로 인자는 절대 경로(묶음은 저장소로 chdir 한다)
+    assert args == ["-u", "-m", "coach", "--live", "--config", str(tmp_path / "my.yaml"), "--no-llm"]
     assert f"ANTHROPIC_API_KEY={secret}" in cmd
-    assert ensured and ensured[0][0] == sys.executable
+    repo = str(app_mod.REPO_ROOT)
+    for pair in ("LOLCOACH_IN_BUNDLE=1", f"LOLCOACH_REPO={repo}", f"PYTHONPATH={repo}", "PYTHONUNBUFFERED=1",
+                 "PYTHONIOENCODING=utf-8"):
+        assert cmd[cmd.index(pair) - 1] == "--env", pair
+    assert ensured and ensured[0][:2] == (sys.executable, repo)
+    assert any("권한" in l for l in printed)
     assert printed and not any(secret in l for l in printed), printed
 
     none_cases = [
@@ -719,6 +737,58 @@ def test_relaunch_in_bundle_decision(tmp_path, monkeypatch):
         is None
     assert any("터미널" in l for l in printed)                  # tty 가 없으면 이 프로세스에서 띄운다고 알림
     assert len(ran) == 1
+
+
+def test_enter_repo_in_bundle(tmp_path):
+    """앱 묶음 안(LaunchServices 가 띄워 작업 폴더가 `/`)이면 LOLCOACH_REPO 로 chdir — 옛 실행 스크립트의 `cd repo` 대신."""
+    moved = []
+    env = {"LOLCOACH_IN_BUNDLE": "1", "LOLCOACH_REPO": str(tmp_path)}
+    assert app_mod._enter_repo_in_bundle(env, chdir=moved.append) == str(tmp_path)
+    assert moved == [str(tmp_path)]
+    moved.clear()
+    for e in ({"LOLCOACH_REPO": str(tmp_path)},                      # 묶음 밖: 사용자 작업 폴더를 건드리지 않는다
+              {"LOLCOACH_IN_BUNDLE": "1"},                           # 저장소 경로를 못 받음
+              {"LOLCOACH_IN_BUNDLE": "1", "LOLCOACH_REPO": ""}):
+        assert app_mod._enter_repo_in_bundle(e, chdir=moved.append) is None
+    assert moved == []
+
+    def boom(p):
+        raise FileNotFoundError(2, "없음", p)
+    gone = {"LOLCOACH_IN_BUNDLE": "1", "LOLCOACH_REPO": str(tmp_path / "gone")}
+    assert app_mod._enter_repo_in_bundle(gone, chdir=boom) is None   # 예외 없이 그대로 진행
+
+
+def test_main_in_bundle_chdirs_to_repo(tmp_path, monkeypatch):
+    """main() 은 묶음 안에서 시작하면 먼저 저장소로 chdir 한다(설정·녹화 등 상대 경로 기준)."""
+    monkeypatch.setenv("HOME", str(tmp_path))
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    start = tmp_path / "start"
+    start.mkdir()
+    monkeypatch.chdir(start)
+    monkeypatch.setenv("LOLCOACH_IN_BUNDLE", "1")
+    monkeypatch.setenv("LOLCOACH_REPO", str(repo))
+    seen = []
+
+    class Stub:
+        overlay_enabled = False
+        alerts_pushed = 0
+
+        def __init__(self, opts):
+            seen.append(os.getcwd())
+
+        def build(self):
+            return []
+
+        def run(self):
+            return 0
+
+        def shutdown(self):
+            pass
+
+    monkeypatch.setattr(app_mod, "CoachApp", Stub)
+    assert main(["--replay", str(FIX), "--speed", "0", "--no-llm"]) == 0
+    assert seen and Path(seen[0]).resolve() == repo.resolve()
 
 
 class _FakeApp:
@@ -883,3 +953,129 @@ def test_bundle_console_eof_stops_app(tmp_path, monkeypatch):
     app.build()
     assert got["on_eof"] is None
     app.shutdown()
+
+
+# ─────────────── 음성 입력 대답·단계 로그·세션 로그(첫 실게임 시험 2026-12-14) ───────────────
+def test_voice_input_wiring_and_replies(tmp_path, monkeypatch):
+    """PTT 받아쓰기 → Commands.handle_voice(항상 말로 대답), 명령까지 못 간 누름 → on_feedback = 받기(priority 0).
+    macOS 면 입력 모니터링 확인(input_check)·누름 소리·무시 이유 함수를 넘긴다. voice.ptt_cue: false 면 누름 소리 없음."""
+    import coach.io.input as inp
+    from coach.io.commands import UNCLEAR_REPLY
+    monkeypatch.setattr(inp, "PushToTalk", _FakePTT)
+    monkeypatch.setattr(inp, "ConsoleInput", _FakeConsole)
+    monkeypatch.setattr(inp.STT, "available", staticmethod(lambda: (True, "가짜")))
+    monkeypatch.setattr(app_mod.sys, "platform", "darwin")
+
+    class Cue:
+        def available(self):
+            return True, "누름 소리 Tink"
+
+        def __call__(self):
+            pass
+
+    monkeypatch.setattr(inp, "PressCue", Cue)
+    _FakePTT.made, _FakePTT.results = [], [(True, "마우스 버튼 4(STT · 마이크 OK)")]
+    lines = []
+    app = CoachApp(_opts(lines, no_input=False))
+    app.build()
+    (p,) = _FakePTT.made
+    assert p.on_text == app._on_voice and p.kw["on_feedback"] == app._ack
+    assert p.kw["input_check"] is True and p.kw["blocked_reason_fn"] == app._ptt_block_reason
+    assert isinstance(p.kw["press_cue"], Cue)
+    app.on_data(_snaps()[0])
+    p.on_text("라인 밀어")                               # 짧고 질문 아님 → 되묻기(LLM 꺼져 있어도 같은 대답)
+    p.on_text("케틀 노플")                               # 이 판(영어 표시명)엔 '케이틀린'이 없다
+    p.kw["on_feedback"](inp.MIC_SILENT_REPLY)
+    acks = [a for a in app.speech.spoken if a.source == "ack"]
+    assert [a.text for a in acks] == [UNCLEAR_REPLY, "케틀은 이 판에 없어요.", inp.MIC_SILENT_REPLY]
+    assert all(a.priority == 0 for a in acks)
+    assert "케틀은 이 판에 없어요." in lines                # 콘솔(세션 로그)에도
+    app.shutdown()
+
+    cfg = tmp_path / "c.yaml"
+    cfg.write_text("voice:\n  ptt_cue: false\n", encoding="utf-8")
+    _FakePTT.made, _FakePTT.results = [], [(True, "마우스 버튼 4(STT)")]
+    app = CoachApp(_opts([], no_input=False, config_path=str(cfg)))
+    app.build()
+    assert _FakePTT.made[0].kw["press_cue"] is None
+    app.shutdown()
+
+
+def test_ptt_block_reason():
+    """옆 버튼을 무시한 이유(로그용, 스펙 §6.7과 같은 판정)."""
+    f = app_mod.ptt_block_reason
+    assert f("replay", False, None) == ""
+    assert f("live", False, "League Of Legends") == "게임 아님(Live Client 응답 없음)"
+    assert f("live", True, "Safari") == "롤이 맨 앞 아님(맨 앞: Safari)"
+    assert f("live", True, "") == "롤이 맨 앞 아님(맨 앞: 알 수 없음)"
+    assert f("live", True, "League Of Legends") == ""
+    app = CoachApp(_opts([]))
+    app.build()
+    assert app._ptt_block_reason() == "직전 판정(0.5초 캐시)"    # 리플레이는 항상 켜짐 — 막혔다면 캐시 차이뿐
+    app.shutdown()
+
+
+def test_session_log_tees_redacts_and_rotates(tmp_path, monkeypatch):
+    """세션 로그: 화면 줄을 그대로 찍고 파일에도(시각 머리) 남긴다. 키·토큰 값은 가린다. 최근 10개만 남긴다."""
+    from datetime import datetime
+    d = tmp_path / "logs"
+    d.mkdir()
+    for i in range(12):
+        (d / f"coach-20261201-0000{i:02d}.log").write_text("old", encoding="utf-8")
+    (d / "keep-me.txt").write_text("x", encoding="utf-8")
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-ant-api03-SECRETVALUE1234567890")
+    monkeypatch.setenv("SOME_SERVICE_TOKEN", "tok_abcdefgh12345")
+    log = app_mod.SessionLog.open(d, now=datetime(2026, 12, 14, 21, 5, 9))
+    assert log.path.name == "coach-20261214-210509.log"
+    shown = []
+    pf = log.tee(shown.append)
+    pf("[나] 케틀 노플")
+    pf("[agent] sk-ant-api03-SECRETVALUE1234567890 / tok_abcdefgh12345 / sk-ant-other_KEY-9")
+    pf("코치 자기 점검:\n  [ON ] 입력: 마우스 버튼 4")
+    log.close()
+    pf("닫은 뒤에도 화면 출력은 계속")
+    assert shown[0] == "[나] 케틀 노플" and len(shown) == 4           # 화면 출력은 예전 그대로
+    text = log.path.read_text(encoding="utf-8")
+    assert "[나] 케틀 노플" in text and "입력: 마우스 버튼 4" in text and "닫은 뒤" not in text
+    assert "SECRETVALUE" not in text and "tok_abcdefgh12345" not in text and "sk-ant-other" not in text
+    assert "***" in text
+    first = text.splitlines()[0]
+    assert first[:1] == "[" and first.endswith("[나] 케틀 노플")       # [시:분:초.밀리] 머리
+    logs = sorted(p.name for p in d.glob("coach-*.log"))
+    assert len(logs) == 10 and logs[-1] == "coach-20261214-210509.log" and (d / "keep-me.txt").exists()
+    assert (log.path.stat().st_mode & 0o777) == 0o600
+    again = app_mod.SessionLog.open(d, now=datetime(2026, 12, 14, 21, 5, 9))   # 같은 초에 또 켜도 덮어쓰지 않는다
+    assert again.path != log.path and again.path.name.startswith("coach-20261214-210509")
+    again.close()
+
+
+def test_live_main_writes_session_log(tmp_path, monkeypatch):
+    """--live 는 ~/.lolcoach/logs/coach-*.log 에 앱이 찍는 모든 줄(자기 점검·단계 로그·종료)을 남긴다.
+    리플레이는 만들지 않는다(테스트·개발 실행이 사용자 로그를 밀어내지 않게)."""
+    monkeypatch.setenv("HOME", str(tmp_path))
+
+    class Stub:
+        overlay_enabled = False
+        alerts_pushed = 0
+
+        def __init__(self, opts):
+            self.opts = opts
+
+        def build(self):
+            return ["코치 자기 점검:", "  [ON ] 입력: 마우스 버튼 4(STT · 입력 모니터링 허용됨(IOHIDCheckAccess=0))"]
+
+        def run(self):
+            self.opts.print_fn("[voice] 버튼 눌림")
+            return 0
+
+        def shutdown(self):
+            pass
+
+    monkeypatch.setattr(app_mod, "CoachApp", Stub)
+    monkeypatch.setattr(app_mod, "_relaunch_in_bundle", lambda opts, argv: None)
+    assert main(["--live", "--no-overlay", "--no-llm"]) == 0
+    (f,) = (tmp_path / ".lolcoach" / "logs").glob("coach-*.log")
+    t = f.read_text(encoding="utf-8")
+    assert "세션 로그" in t and "IOHIDCheckAccess=0" in t and "[voice] 버튼 눌림" in t and "종료(" in t
+    assert main(["--replay", str(FIX), "--speed", "0", "--no-llm"]) == 0
+    assert len(list((tmp_path / ".lolcoach" / "logs").glob("coach-*.log"))) == 1

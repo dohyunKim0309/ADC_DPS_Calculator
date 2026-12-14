@@ -17,6 +17,12 @@
 · 마우스 옆 버튼(``ptt="mouse4"``, 스펙 §6.5): macOS 듣기 전용 ``CGEventTap``(``coach.io.ptt_mouse``) — 클릭을
   가로채지 않고, ``enabled_fn()`` 이 False 면(게임 밖) 무시한다. 입력 모니터링 권한이 필요할 수 있다.
 · 받아쓰기 힌트(``hint_fn``): 그 판 챔피언 이름·명령 어휘를 whisper ``initial_prompt`` 로 넣는다(``voice_text.hint_prompt``).
+· 첫 실게임 시험(2026-12-14, 옆 버튼에 아무 반응이 없었다) 뒤 추가:
+  - 단계 로그 ``[voice] 녹음 n.n초, 최대 음량 x`` / ``[voice] 받아쓰기 '…' (n.n초, 장치)``(빈 것도) / STT·녹음 실패.
+  - 명령까지 못 간 누름은 ``on_feedback(문장)`` 으로 짧게 말한다(빈 받아쓰기 = 무음이면 마이크 안내, 아니면 다시 말해 달라 ·
+    0.3초 미만 · 녹음 시작 실패 · STT 실패). 받아쓴 말은 ``on_text`` → 앱이 ``Commands.handle_voice`` 로 대답한다.
+  - ``press_cue``: 녹음이 시작될 때 부르는 누름 소리(``PressCue`` = macOS 시스템 소리 "Tink", 작은 음량).
+  - ``input_check``: 마우스 PTT 시작 때 입력 모니터링 권한 확인·요청(``ptt_mouse.input_monitoring_access``).
 """
 from __future__ import annotations
 
@@ -25,7 +31,20 @@ import threading
 import time
 from typing import Callable, Optional
 
+from coach.io.commands import UNCLEAR_REPLY
+
 DEFAULT_HOTKEYS = {"win32": "ctrl+alt+space", "darwin": "ctrl+shift+space"}
+# 명령까지 못 간 누름에 하는 짧은 말(on_feedback). 받아쓰기가 비었는데 녹음이 무음이면 마이크 권한 쪽이다.
+MIC_SILENT_REPLY = "마이크가 안 들려요, 권한을 확인해 주세요."
+MIC_OPEN_FAILED_REPLY = "마이크를 열지 못했어요, 권한을 확인해 주세요."
+STT_FAILED_REPLY = "음성 인식에 실패했어요."
+SHORT_PRESS_REPLY = "버튼을 누른 채로 말해 주세요."
+MIN_RECORD_S = 0.3            # 이보다 짧은 녹음은 받아쓰지 않는다(스펙 §6.5 잡음)
+# [Hypothesis] 최대 음량이 이보다 작으면 무음(전부 ~0)으로 본다 — macOS 는 마이크 권한이 없으면 오류 없이 0 만 준다.
+# 조용한 방의 실제 마이크 잡음도 대개 1e-3 이상이라 둘을 가른다고 가정(실측 전).
+SILENT_PEAK = 1e-4
+PTT_CUE_SOUND = "Tink"        # 누름 소리(macOS 시스템 소리 이름, /System/Library/Sounds)
+PTT_CUE_VOLUME = 0.25         # 누름 소리 음량(0~1) — 게임 소리를 가리지 않게 작게
 ACCESSIBILITY_HELP = (
     "macOS 전역 핫키에는 권한이 필요합니다. 시스템 설정 → 개인정보 보호 및 보안 → 손쉬운 사용(그리고 입력 모니터링)에서 "
     "코치를 실행한 앱(터미널, iTerm, PyCharm 등)을 켠 뒤 그 앱을 다시 실행하세요."
@@ -410,6 +429,60 @@ def probe_microphone(seconds: Optional[float] = None, sr: int = 16000,
     return r
 
 
+class PressCue:
+    """푸시투토크 누름 소리 — macOS 시스템 소리(``NSSound.soundNamed_``)를 작은 음량으로 한 번 튼다.
+
+    ``available()`` 이 (True, …) 일 때만 소리가 난다(그 전·실패면 부르기는 조용히 아무 일도 안 함). 호출은 탭·핫키
+    스레드에서 오므로 막지 않는다(``play`` 는 비동기). 예외는 삼킨다.
+    [Hypothesis] NSSound 재생은 메인 스레드가 아니어도 된다(소리 객체를 붙잡아 두면 끝까지 재생된다) — 실기 확인 전.
+    [Hypothesis] 누름 소리가 녹음 앞부분에 섞여도 받아쓰기(VAD)는 짧은 '띵'을 말로 보지 않는다.
+
+    name : 시스템 소리 이름(기본 "Tink"). volume : 0~1. appkit : 테스트 주입(None 이면 ``import AppKit``).
+    """
+
+    def __init__(self, name: str = PTT_CUE_SOUND, volume: float = PTT_CUE_VOLUME, appkit=None):
+        self.name = name
+        self.volume = float(volume)
+        self._appkit = appkit
+        self._sound = None
+
+    def available(self) -> tuple[bool, str]:
+        """소리를 준비한다 → (사용 가능, 사유). macOS + AppKit + 그 이름의 시스템 소리가 있어야 한다."""
+        if sys.platform != "darwin":
+            return False, f"누름 소리는 macOS 전용(platform={sys.platform})"
+        try:
+            ak = self._appkit
+            if ak is None:
+                import AppKit as ak  # type: ignore
+            snd = ak.NSSound.soundNamed_(self.name)
+            if snd is None:
+                return False, f"시스템 소리 '{self.name}' 없음"
+            snd.setVolume_(self.volume)
+        except Exception as e:
+            return False, f"AppKit NSSound 사용 불가({type(e).__name__})"
+        self._sound = snd
+        return True, f"누름 소리 {self.name}"
+
+    def __call__(self) -> None:
+        """한 번 튼다(재생 중이면 처음부터)."""
+        snd = self._sound
+        if snd is None:
+            return
+        try:
+            snd.stop()
+            snd.play()
+        except Exception:
+            pass
+
+
+def _peak(audio) -> float:
+    """녹음의 최대 절댓값(빈 녹음은 0)."""
+    try:
+        return float(abs(audio).max()) if audio.size else 0.0
+    except Exception:
+        return 0.0
+
+
 class _Recorder:
     """sounddevice InputStream 으로 누르는 동안 녹음."""
 
@@ -461,6 +534,11 @@ class PushToTalk:
     mic_check : True 면 STT 녹음 경로가 켜질 때(``start``) 마이크를 한 번 열었다 닫고(``probe_microphone``) 결과를
         시작 문구에 붙인다 — macOS 권한 대화상자가 게임 중 첫 누름이 아니라 시작 때 뜨게. 결과가 OK 가 아니어도
         푸시투토크는 켜 둔다(권한을 나중에 주면 바로 동작). 기본 False = 예전처럼 첫 누름에 처음 연다(테스트·직접 사용).
+    on_feedback : 명령까지 못 간 누름에 짧게 말할 콜백(문장) — 앱이 받기(우선순위 0)로 잇는다. None 이면 로그만(예전 동작).
+    press_cue : 녹음이 시작될 때 부를 누름 소리(``PressCue``). None 이면 소리 없음.
+    input_check : True 면 마우스 PTT 시작 때 입력 모니터링 권한을 확인·요청하고(``input_monitoring_access``) 결과를
+        시작 문구에 붙인다(허용·거부 모두). 기본 False(테스트·직접 사용은 TCC 를 건드리지 않는다).
+    blocked_reason_fn : 마우스 버튼을 무시할 때의 이유(로그용, ``MouseButtonPTT`` 참조).
     """
 
     def __init__(self, hotkey: str, on_text: Callable[[str], None], *,
@@ -471,7 +549,9 @@ class PushToTalk:
                  ptt: str = "", hint_fn: Optional[Callable[[], str]] = None,
                  enabled_fn: Optional[Callable[[], bool]] = None, model_size: str = "small",
                  stt_device: str = "auto", on_device_fallback: Optional[Callable[[str], None]] = None,
-                 mic_check: bool = False):
+                 mic_check: bool = False, on_feedback: Optional[Callable[[str], None]] = None,
+                 press_cue: Optional[Callable[[], None]] = None, input_check: bool = False,
+                 blocked_reason_fn: Optional[Callable[[], str]] = None):
         from coach.io.ptt_mouse import mouse_button_from_spec
         self.hotkey = resolve_hotkey(hotkey)
         self.ptt = str(ptt or "").strip()
@@ -492,6 +572,11 @@ class PushToTalk:
         self.on_device_fallback = on_device_fallback
         self.mic_check = mic_check
         self.mic_status = ""                 # 시작 때 마이크 확인 결과("ok"|"denied"|"no_device"|"error", 안 했으면 "")
+        self.on_feedback = on_feedback
+        self.press_cue = press_cue
+        self.input_check = input_check
+        self.input_status = ""               # 시작 때 입력 모니터링 확인 결과(input_monitoring_access 상태, 안 했으면 "")
+        self.blocked_reason_fn = blocked_reason_fn
         self._rec = None
         self._handles: list = []
         self._recording = False
@@ -566,26 +651,43 @@ class PushToTalk:
         self.mic_status, text = probe_microphone()
         return f" · {text}"
 
+    def _input_note(self) -> str:
+        """``input_check`` 면 입력 모니터링 확인·요청 → 로그 한 줄 + 시작 문구에 붙일 말(" · 입력 모니터링 …"). 아니면 ""."""
+        if not self.input_check:
+            return ""
+        from coach.io.ptt_mouse import input_monitoring_access
+        self.input_status, text = input_monitoring_access(request=True)
+        self.log(f"[voice] {text}")
+        return f" · {text}"
+
     def _start_mouse(self) -> tuple[bool, str]:
-        """마우스 버튼 푸시투토크(``MouseButtonPTT``) + 선택적 승인 핫키. (성공, 사유)."""
+        """마우스 버튼 푸시투토크(``MouseButtonPTT``) + 선택적 승인 핫키. (성공, 사유).
+
+        ``input_check`` 면 탭을 만들기 전에 입력 모니터링을 확인·요청하고, 결과를 성공·실패 사유 모두에 붙인다.
+        탭 생성 결과는 ``[voice] 마우스 탭 …`` 로그 한 줄.
+        """
         from coach.io.ptt_mouse import MouseButtonPTT
         stt_ok = self._init_stt()
+        im_note = self._input_note()
         if stt_ok:
             self._rec = _Recorder(STT.SAMPLE_RATE)
             press, release = self._press, self._release
         elif self.on_press_no_stt is not None:
             press, release = self.on_press_no_stt, None
         else:
-            return False, "STT 도 브리핑 콜백도 없어 마우스 버튼을 쓸 일이 없음"
+            return False, "STT 도 브리핑 콜백도 없어 마우스 버튼을 쓸 일이 없음" + im_note
         enabled = self.enabled_fn if self.enabled_fn is not None else (lambda: True)
-        m = MouseButtonPTT(self.mouse_button, on_press=press, on_release=release, enabled_fn=enabled, log=self.log)
+        m = MouseButtonPTT(self.mouse_button, on_press=press, on_release=release, enabled_fn=enabled, log=self.log,
+                           blocked_reason_fn=self.blocked_reason_fn)
         ok, why = m.start()
         if not ok:
-            return False, why
+            self.log(f"[voice] 마우스 탭 생성 실패: {why}")
+            return False, why + im_note
+        self.log(f"[voice] 마우스 탭 생성됨: {why}")
         self._mouse = m
         if stt_ok:
             self._warmup_async()
-        mode = ("STT" + self._mic_note()) if stt_ok else "브리핑 요청"
+        mode = ("STT" + self._mic_note() + im_note) if stt_ok else ("브리핑 요청" + im_note)
         msg = f"마우스 버튼 {self.mouse_button}({mode})"
         if self.approve_hotkey and self.on_approve is not None:
             aok, awhy = self.available()
@@ -634,7 +736,26 @@ class PushToTalk:
         mode = ("STT" + (self._mic_note() if self._rec is not None else "")) if stt_ok else "브리핑 요청"
         return True, f"핫키 {self.hotkey}({mode})" + (f", 승인 {self.approve_hotkey}" if self.approve_hotkey else "")
 
+    def _feedback(self, text: str) -> None:
+        """명령까지 못 간 누름에 짧게 말한다(``on_feedback``, 없거나 실패하면 조용히)."""
+        if self.on_feedback is None:
+            return
+        try:
+            self.on_feedback(text)
+        except Exception as e:
+            self.log(f"[voice] 말 대답 실패: {type(e).__name__}: {e}")
+
+    def _cue(self) -> None:
+        """누름 소리(``press_cue``, 실패는 무시)."""
+        if self.press_cue is None:
+            return
+        try:
+            self.press_cue()
+        except Exception:
+            pass
+
     def _press(self) -> None:
+        """누름: 녹음 시작 → 누름 소리. 시작이 실패하면 로그 + 짧은 안내."""
         if self._recording or self._rec is None:
             return
         try:
@@ -642,16 +763,30 @@ class PushToTalk:
             self._recording = True
         except Exception as e:
             hint = f" — {MIC_HELP_MAC}" if sys.platform == "darwin" else ""
-            self.log(f"[input] 녹음 시작 실패: {e}{hint}")
+            self.log(f"[voice] 녹음 시작 실패: {type(e).__name__}: {e}{hint}")
+            self._feedback(MIC_OPEN_FAILED_REPLY)
+            return
+        self._cue()
 
     def _release(self, _evt=None) -> None:
+        """뗌: 녹음 끝 → 길이·최대 음량 로그 → ``MIN_RECORD_S`` 미만이면 안내, 아니면 받아쓰기 스레드."""
         if not self._recording:
             return
         self._recording = False
-        audio = self._rec.stop()
-        if audio.size < STT.SAMPLE_RATE * 0.3:
+        try:
+            audio = self._rec.stop()
+        except Exception as e:
+            self.log(f"[voice] 녹음 끝내기 실패: {type(e).__name__}: {e}")
+            self._feedback(MIC_OPEN_FAILED_REPLY)
             return
-        threading.Thread(target=self._transcribe, args=(audio,), daemon=True).start()
+        peak = _peak(audio)
+        self.log(f"[voice] 녹음 {audio.size / STT.SAMPLE_RATE:.1f}초, 최대 음량 {peak:.3f}"
+                 + (" (무음)" if peak < SILENT_PEAK else ""))
+        if audio.size < STT.SAMPLE_RATE * MIN_RECORD_S:
+            self.log(f"[voice] {MIN_RECORD_S:g}초 미만이라 받아쓰지 않음")
+            self._feedback(SHORT_PRESS_REPLY)
+            return
+        threading.Thread(target=self._transcribe, args=(audio, peak), daemon=True).start()
 
     def _hint(self) -> Optional[str]:
         """whisper 힌트(``hint_fn``). 없거나 실패하면 None."""
@@ -663,17 +798,32 @@ class PushToTalk:
             self.log(f"[input] STT 힌트 실패: {type(e).__name__}: {e}")
             return None
 
-    def _transcribe(self, audio) -> None:
+    def _transcribe(self, audio, peak: Optional[float] = None) -> None:
+        """받아쓰기 → 결과 로그(빈 것도) → 말이 있으면 ``on_text``, 없으면 짧은 안내(무음이면 마이크 쪽).
+
+        peak : 녹음의 최대 음량(``_release`` 가 잰 값). None 이면 무음 판정을 하지 않는다.
+        """
         hint = self._hint()
+        t0 = time.monotonic()
         try:
             # 힌트가 없으면 예전 호출 그대로(initial_prompt 를 모르는 STT 대체물과 호환)
             text = self.stt.transcribe(audio, initial_prompt=hint) if hint else self.stt.transcribe(audio)
         except Exception as e:
-            self.log(f"[input] STT 실패: {e}")
+            self.log(f"[voice] STT 실패: {type(e).__name__}: {e}")
+            self._feedback(STT_FAILED_REPLY)
             return
+        text = text or ""
+        dev = getattr(self.stt, "device_used", "") or getattr(self.stt, "device", "") or "?"
+        self.log(f"[voice] 받아쓰기 '{text}' ({time.monotonic() - t0:.1f}초, {dev})")
         if text:
             self.log(f"[나] {text}")
-            self.on_text(text)
+            try:
+                self.on_text(text)
+            except Exception as e:
+                self.log(f"[voice] 명령 처리 오류: {type(e).__name__}: {e}")
+            return
+        silent = peak is not None and peak < SILENT_PEAK
+        self._feedback(MIC_SILENT_REPLY if silent else UNCLEAR_REPLY)
 
     def stop(self) -> None:
         """핫키·마우스 버튼 해제."""

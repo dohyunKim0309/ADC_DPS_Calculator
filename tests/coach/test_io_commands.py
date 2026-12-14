@@ -122,10 +122,10 @@ class FakeTimers:
                 "dragon_is_elder": False}
 
 
-def _named_hub(t=600.0, reco=False, timers=False):
+def _named_hub(t=600.0, reco=False, timers=False, names=None):
     from coach.live.spells import SummonerSpellTracker
     st = make_state(t)
-    names = ALLY_NAMES + ENEMY_NAMES
+    names = names or (ALLY_NAMES + ENEMY_NAMES)
     st = dataclasses.replace(st, players=tuple(dataclasses.replace(p, champion=n)
                                                 for p, n in zip(st.players, names)))
     hub = CoachHub(spells=SummonerSpellTracker(timings={}),
@@ -314,3 +314,116 @@ def test_ack_errors_do_not_break_commands():
 
     out = Commands(hub, ack=bad).handle("케틀 노플")
     assert out and not _flash_ready(hub, CAIT)
+
+
+# ─────────────── 음성 입력은 항상 말로 대답한다(첫 실게임 시험 2026-12-14) ───────────────
+from coach.io.commands import (NO_LLM_CAP_REPLY, NO_LLM_REPLY, UNCLEAR_REPLY,  # noqa: E402
+                               VOICE_ERROR_REPLY)
+
+# 첫 실게임 시험의 판: 나 = 유나라(P3), 적 = 그라가스/워윅/벡스/유나라/룰루 — 케이틀린 없음, 유나라가 양 팀에.
+MIRROR_NAMES = ["가렌", "리 신", "아리", "유나라", "노틸러스", "그라가스", "워윅", "벡스", "유나라", "룰루"]
+ME = "P3#KR1"
+ENEMY_YUNARA = "P8#KR1"
+
+
+def _ready(hub, pid, spell="SummonerFlash"):
+    return hub.spells.status(pid, spell, hub.game_time()).ready
+
+
+class CappedAgent:
+    """비용 상한에 걸린 에이전트(실행 중 상한 도달 — ask 가 거절 사유를 돌려준다)."""
+
+    def __init__(self):
+        self.asked = []
+
+    def ask(self, text):
+        from coach.agent.coach_agent import CAP_REASON
+        self.asked.append(text)
+        return False, f"에이전트 꺼짐: {CAP_REASON}"
+
+
+def test_voice_absent_champion_is_named_not_sent_to_llm():
+    """이 판에 없는 챔피언의 주문 말("케틀 노플") → "케틀은 이 판에 없어요"(들은 말 그대로), LLM 으로 보내지 않는다.
+    콘솔 입력은 예전 그대로(LLM 질문, 새 실패 문장을 말하지 않음)."""
+    hub = _named_hub(names=MIRROR_NAMES)
+    ag = FakeAgent()
+    acks = []
+    c = Commands(hub, agent=ag, ack=acks.append)
+    assert c.handle_voice("케틀 노플") == ["케틀은 이 판에 없어요."]
+    assert acks == ["케틀은 이 판에 없어요."] and ag.asked == []
+    c.handle_voice("카이사 노텔")
+    assert acks[-1] == "카이사는 이 판에 없어요."
+    c.handle_voice("케틀이 노플")                   # 조사가 붙어도 줄임말로 부른다
+    assert acks[-1] == "케틀은 이 판에 없어요."
+    assert all(_ready(hub, p.riot_id) for p in hub.state.players)
+    acks.clear()
+    assert c.handle("케틀 노플") == [] and ag.asked == ["케틀 노플"] and acks == []
+
+
+def test_voice_mirrored_champion_asks_which_team():
+    """같은 챔피언이 양 팀에 있고 팀을 말하지 않았으면 되묻는다 → "적"/"우리"(또는 "우리 유나라")로 확정."""
+    hub = _named_hub(names=MIRROR_NAMES)
+    acks = []
+    c = Commands(hub, ack=acks.append)
+    c.handle_voice("유나라 노플")
+    assert acks == ["적 유나라요, 우리 유나라요?"]
+    assert hub.flags.get("pending_confirm") and _ready(hub, ENEMY_YUNARA) and _ready(hub, ME)
+    c.handle_voice("적")
+    assert not _ready(hub, ENEMY_YUNARA) and _ready(hub, ME)
+    assert acks[-1] == "오케이, 적 유나라 노플" and "pending_confirm" not in hub.flags
+    c.handle_voice("유나라 노힐")
+    c.handle_voice("우리 유나라")
+    assert not _ready(hub, ME, "SummonerHeal") and _ready(hub, ENEMY_YUNARA, "SummonerHeal")
+    assert acks[-1] == "오케이, 우리 유나라 노힐"
+    n = len(acks)
+    c.handle_voice("우리 유나라 노플")                 # 팀을 말했으면 묻지 않는다
+    assert acks[n:] == ["오케이, 우리 유나라 노플"] and not _ready(hub, ME)
+
+
+def test_voice_short_non_question_asks_again_instead_of_llm():
+    """짧고 질문이 아닌 못 알아들은 말 → "잘 못 들었어요…"(LLM 으로 보내지 않음). 질문은 예전처럼 LLM(답이 곧 대답)."""
+    hub = _named_hub()
+    ag = FakeAgent()
+    acks = []
+    c = Commands(hub, agent=ag, ack=acks.append)
+    assert c.handle_voice("라인 밀어") == [UNCLEAR_REPLY]
+    assert acks == [UNCLEAR_REPLY] and ag.asked == []
+    assert c.handle_voice("라인전 어떻게 해?") == [] and c.handle_voice("지금 싸워도 돼") == []
+    assert ag.asked == ["라인전 어떻게 해?", "지금 싸워도 돼"] and acks == [UNCLEAR_REPLY]
+    assert c.handle("라인 밀어") == [] and ag.asked[-1] == "라인 밀어"       # 콘솔은 그대로 LLM
+
+
+def test_voice_question_when_llm_off_or_over_cap():
+    hub = _named_hub()
+    acks = []
+    Commands(hub, agent=None, ack=acks.append).handle_voice("라인전 어떻게 해?")
+    assert acks == [NO_LLM_REPLY]
+    Commands(hub, agent=CappedAgent(), ack=acks.append).handle_voice("라인전 어떻게 해?")
+    assert acks[-1] == NO_LLM_CAP_REPLY and "비용 상한" in NO_LLM_CAP_REPLY
+    capped_at_start = Commands(hub, agent=None, ack=acks.append)
+    capped_at_start.no_llm_reply = NO_LLM_CAP_REPLY        # 앱: 시작 때 이미 상한이면
+    capped_at_start.handle_voice("라인전 어떻게 해?")
+    assert acks[-1] == NO_LLM_CAP_REPLY
+
+
+def test_voice_every_utterance_gets_exactly_one_reply():
+    hub = _named_hub(reco=True, timers=True)
+    ag = FakeAgent()
+    acks = []
+    c = Commands(hub, agent=ag, ack=acks.append)
+    for text in ("케틀 노플", "케틀 플 언제?", "취소", "용 언제", "뭐 사?", "어어 음", "시청해 주셔서 감사합니다.",
+                 "라인 밀어", "벡스 노플", "케틀 통찰 있어", "조용히", "말해", "카사 노플", "카사딘", "케틀", "노플",
+                 "승인", "   "):
+        n = len(acks)
+        c.handle_voice(text)
+        assert len(acks) == n + 1, (text, acks[n:])
+    n = len(acks)
+    c.handle_voice("라인전 어떻게 해?")              # LLM 답이 대답 — 따로 말하지 않는다
+    assert len(acks) == n and ag.asked == ["라인전 어떻게 해?"]
+
+    def boom(arg):
+        raise RuntimeError("x")
+
+    c._do_spell = boom                                 # 처리 중 예외도 한 번 말한다
+    out = c.handle_voice("적 원딜 플")
+    assert acks[n:] == [VOICE_ERROR_REPLY] and "오류" in out[0]
