@@ -3324,3 +3324,260 @@ class Tristana(Champion):
             self.cast_spell(current_time)
             events.append(("e", 0.0, 0.0, False))
         return events
+
+
+class Jhin(Champion):
+    """진 — 4발 탄창·2.5초 재장전, 추가 공속·치명타가 AD 로 바뀌는 패시브, Q(첫 적중)·W(12초마다).
+
+    수치 출처(2026-12-15, 패치 16.24 = 26.24): CDragon bin `characters/jhin/jhin.bin.json`(B) ·
+    LoL Wiki `Template:Data_Jhin/*`(W) 교차검증 — `docs/superpowers/specs/2026-12-15-jhin-research.md`
+    (부록 = bin 원문). DDragon 16.24.1 의 AD 성장 0 은 데이터 버그 — bin `damagePerLevel` 4.4 · Wiki 4.4 채택.
+    bin `attackSpeedRatio` 0 → as_ratio 0(아이템·룬 공속이 공격 횟수를 못 늘린다).
+
+    모델 (스펙 §2, 사용자 승인 2026-12-15):
+      · 공속 = 0.625 × (1 + 레벨 성장%) — 패시브 `BaseAttackSpeed 0.625` · `PercentAttackSpeedPerLevel 0.03`,
+        곡선은 프로젝트 표준 `growth_at_level`(18레벨 0.944 = Wiki). 아이템·룬·파편 공속은 AD 변환으로만 쓴다.
+      · 총 AD = 베이스 총 AD × (1 + 레벨% + 0.35 × 치명타 확률 + 0.30 × 추가 공속) — bin `TotalADPercent`.
+      · 치명타 피해 = (2.0 + 치명타 피해 증가) × 0.75 — bin `CritReductionPercent 0.25`, Wiki `crit_mod 0.75`.
+      · 4번째 탄 = 확정 치명타 + 대상 잃은 체력 15/20/25%(1·6·11레벨) 물리 — bin `FourthShotExecutePercent`.
+      · 탄창 4발, 4번째 탄 발사 시각부터 2.5초 재장전(흡수형 `cast_lockout_until`) — bin `MaxAmmo` · `ReloadTime`.
+      · Q: 재장전 구간 안에서만 시전 → 시전 0.25초가 재장전에 묻혀 평타 손실 0.
+      · W: 1~3번째 탄 직후 시전. 선딜 0.75 + 후딜 0.25 + 다음 평타 준비 동작(15.625% ÷ 공속)만큼 평타 잠금
+        (사용자 결정 2026-12-15: W 의 선딜·후딜은 재장전에 숨기지 않고 평타 시간에서 뺀다).
+      · E(덫)·R(커튼 콜) 미모델(사용자 결정 2026-12-15) — 단일 대상 지속딜 비교에서 제외.
+
+    가설:
+      [H-JHIN-AS-GROWTH] 레벨 성장 공속은 AD 변환의 "추가 공속"에 넣지 않는다(18레벨 무템 195.6 / 포함이면 216.3).
+      [H-JHIN-EXEC-NOCRIT] 4번째 탄 잃은 체력 피해에는 치명타·C44 가 붙지 않고 대미지 증폭만 붙는다.
+      [H-JHIN-W-RECOVERY] W 후딜 0.25초 = bin W `spellTotalTime 1.0 − mCastTime 0.75`.
+      [H-JHIN-RELOAD-START] 재장전 2.5초는 4번째 탄 발사(엔진의 평타 시각)부터 센다.
+    """
+
+    # bin TotalADPercent(ByCharLevelBreakpoints: 1레벨 0.04, 레벨당 +0.01, 10레벨부터 +0.02, 12레벨부터 +0.04) · Wiki 18칸 일치
+    LEVEL_AD_PCT = (0.04, 0.05, 0.06, 0.07, 0.08, 0.09, 0.10, 0.11, 0.12,
+                    0.14, 0.16, 0.20, 0.24, 0.28, 0.32, 0.36, 0.40, 0.44)
+    CRIT_TO_AD = 0.35            # bin mStat 8(치명타 확률) × 0.35 — V25.06 0.3→0.35
+    BONUS_AS_TO_AD = 0.30        # bin mStat 4 formula 2(추가 공속) × 0.30 — V25.06 0.25→0.3
+
+    Q_BASE = [44.0, 69.0, 94.0, 119.0, 144.0]       # bin JhinQ BaseDamage[1..5]
+    Q_AD_RATIO = [0.44, 0.515, 0.59, 0.665, 0.74]   # bin JhinQ ADRatio[1..5](총 AD)
+    Q_AP_RATIO = 0.6                                # bin mCoefficient 0.6
+    Q_CD = [7.0, 6.5, 6.0, 5.5, 5.0]                # bin cooldownTime[1..5] · DDragon
+    Q_MANA = [40.0, 45.0, 50.0, 55.0, 60.0]         # bin mana[0..4] · DDragon
+
+    W_BASE = [70.0, 105.0, 140.0, 175.0, 210.0]     # bin JhinW BaseDamage[1..5]
+    W_AD_RATIO = 0.5                                # 총 AD
+    W_CD = 12.0                                     # 전 랭크 12
+    W_MANA = [50.0, 55.0, 60.0, 65.0, 70.0]         # bin mana[0..4] · DDragon
+    W_CAST = 0.75                                   # bin JhinW mCastTime(선딜, 취소 불가)
+    W_RECOVERY = 0.25                               # [H-JHIN-W-RECOVERY] spellTotalTime 1.0 − mCastTime 0.75
+
+    RELOAD = 2.5                                    # bin JhinPassive ReloadTime(단축 효과 없음)
+    MAX_AMMO = 4                                    # bin MaxAmmo
+    CRIT_DMG_FACTOR = 0.75                          # 1 − bin CritReductionPercent 0.25
+    WINDUP_FRACTION = 0.15625                       # bin mAttackCastTime 0.25 ÷ mAttackTotalTime 1.6
+    # 엔진의 같은 시각 고착 방지 nudge(1e-9)를 "같은 시각"으로 보는 허용치(W 시전 자리 판정용)
+    _SAME_TIME_TOL = 1e-6
+
+    def __init__(self, level=1, q_level=5, w_level=5, q_enabled=True, w_enabled=True):
+        """level·스킬 레벨은 코어 타이밍 표에서 받는다. q/w_enabled=False 는 검증·AB 용."""
+        super().__init__(
+            name="Jhin",
+            base_ad=61,
+            base_as=0.625,
+            as_ratio=0.0,
+            as_growth=3.0,
+            base_range=550,
+            level=level,
+            ad_growth=4.4,
+        )
+        # 방어 스탯(EHP 전용) — bin · Wiki · DDragon 16.24.1 일치(마저 33/+1.1 은 V26.16 값)
+        self.base_hp = 655; self.hp_growth = 107
+        self.base_armor = 24; self.armor_growth = 4.7
+        self.base_mr = 33; self.mr_growth = 1.1
+        # 마나 — bin primaryAbilityResource 300/+50, 초당 1.2/+0.16 = mp5 6/+0.8
+        self.base_mana = 300.0
+        self.mana_growth = 50.0
+        self.base_mp5 = 6.0
+        self.mp5_growth = 0.8
+
+        self.q_level = max(1, min(5, q_level))
+        self.w_level = max(1, min(5, w_level))
+        self.q_enabled = q_enabled
+        self.w_enabled = w_enabled
+        self.mana_cost = {"q": self.Q_MANA[self.q_level - 1], "w": self.W_MANA[self.w_level - 1]}
+        self._reset_skill_state()
+
+    def _reset_skill_state(self):
+        """전투 상태 초기화(탄창·재장전·쿨·W 시전 자리·검증용 기록)."""
+        self.cooldowns_remaining = {"q": 0.0, "w": 0.0}
+        self.ammo = self.MAX_AMMO
+        self.reload_end = -1.0          # 진행 중인 재장전이 끝나는 시각(없으면 과거)
+        self._w_window_time = None      # 직전 1~3번째 탄의 발사 시각 = W 시전 자리. 4번째 탄·W 시전 뒤 None
+        self.q_cast_times = []          # 검증용
+        self.w_cast_times = []          # 검증용
+        self.shot_times = []            # 검증용(엔진 history 는 0.01초로 반올림된다)
+
+    # ── 스탯 ───────────────────────────────────────────────────────────────
+    @property
+    def current_attack_speed(self):
+        """공속 = 기본 0.625 × (1 + 레벨 성장%). 아이템·룬·파편 공속은 공격 횟수에 쓰지 않는다(AD 로만)."""
+        level_growth = growth_at_level(self.as_growth, self.level) / 100
+        return round(self.base_as * (1.0 + level_growth), 3)
+
+    def passive_bonus_as(self):
+        """패시브 AD 변환용 추가 공속 = 베이스 총 추가 공속 − 레벨 성장분(아이템 + 파편·패키지 + 룬).
+
+        [H-JHIN-AS-GROWTH] 레벨 성장분은 넣지 않는다 — Wiki 토론(2016) "growth AS 는 진 스케일링에
+        안 들어간다". 연습 모드 18레벨 무템 AD 195.6 이면 유지, 216.3 이면 이 가설을 기각한다.
+        """
+        level_growth = growth_at_level(self.as_growth, self.level) / 100
+        return self.get_total_bonus_as_percent() - level_growth
+
+    @property
+    def passive_ad_pct(self):
+        """패시브(속삭임) 총 AD 배율의 가산분 = 레벨% + 0.35 × 치명타 확률 + 0.30 × 추가 공속.
+        치명타 확률은 실제 값이다 — 4번째 탄의 확정 치명타가 이 값을 올리지 않는다."""
+        lv = max(1, min(18, self.level))
+        return (self.LEVEL_AD_PCT[lv - 1] + self.CRIT_TO_AD * self.crit_chance
+                + self.BONUS_AS_TO_AD * self.passive_bonus_as())
+
+    @property
+    def total_ad(self):
+        """총 AD = 베이스 총 AD(기본 + 아이템·룬·동적 AD) × (1 + 패시브 배율). Q·W 계수도 이 값에 붙는다."""
+        return super().total_ad * (1.0 + self.passive_ad_pct)
+
+    @property
+    def fourth_shot_exec_pct(self):
+        """4번째 탄 잃은 체력 % — bin FourthShotExecutePercent(1레벨 0.15, 6레벨 +0.05, 11레벨 +0.05)."""
+        if self.level >= 11:
+            return 0.25
+        if self.level >= 6:
+            return 0.20
+        return 0.15
+
+    def _damage_amp(self, target):
+        """스킬 피해 증폭(룬·도미닉 등 곱연산). C44 는 평타 전용이라 제외 — 트리스타나·아지르와 같은 규약."""
+        mod = 1.0
+        for item in self.inventory:
+            if hasattr(item, "get_damage_modifier") and item.name != "Hextech Scope C44":
+                mod *= (1.0 + item.get_damage_modifier(target, self))
+        if self.rune:
+            mod *= (1.0 + self.rune.get_damage_modifier(target, self))
+        if self.sub_rune:
+            mod *= (1.0 + self.sub_rune.get_damage_modifier(target, self))
+        return mod
+
+    # ── 평타: 0.75 치명타·4번째 탄·탄창 ─────────────────────────────────────
+    def get_one_hit_damage(self, target, time=0):
+        """평타 1발. 베이스 계산을 쓰고 물리 기본 피해의 치명타 배수만 진 규칙으로 바꾼다.
+
+        · 1~3번째 탄: 총 AD × (1 + c × (0.75·M − 1)).  · 4번째 탄: 총 AD × 0.75·M(확정 치명타).
+          베이스가 곱한 (1 + c × (M − 1)) 을 나눠 바꾸므로 증폭·C44 층은 그대로 남는다.
+          crit_chance 는 건드리지 않는다 — 패시브 AD(0.35 × 치확)가 부풀지 않게.
+        · 4번째 탄 추가 피해 = 잃은 체력 × exec% × 대미지 증폭, 물리 온힛 채널에 더한다.
+          [H-JHIN-EXEC-NOCRIT] 치명타·C44 미적용(Wiki 치명타 강화 목록에 진이 없다).
+        · 4번째 탄이면 탄창을 4로 채우고 발사 시각 + 2.5초까지 평타를 잠근다(흡수형). [H-JHIN-RELOAD-START]
+          1~3번째 탄이면 그 시각을 W 시전 자리로 남긴다.
+        반환: 베이스와 같은 6튜플.
+        """
+        is_fourth = self.ammo <= 1
+        crit = self.crit_chance
+        crit_mod = self.crit_damage_modifier
+        missing_hp = max(0.0, target.max_hp - target.current_hp)
+
+        p_base, m_base, p_onhit, m_onhit, t_base, t_onhit = super().get_one_hit_damage(target, time)
+
+        base_mult = 1.0 + crit * (crit_mod - 1.0)            # 베이스가 적용한 기대 치명타 배수
+        jhin_crit = self.CRIT_DMG_FACTOR * crit_mod
+        jhin_mult = jhin_crit if is_fourth else 1.0 + crit * (jhin_crit - 1.0)
+        p_base *= jhin_mult / base_mult
+
+        self.shot_times.append(time)
+        if is_fourth:
+            p_onhit += self.fourth_shot_exec_pct * missing_hp * self._last_damage_amp
+            self.ammo = self.MAX_AMMO
+            self.reload_end = time + self.RELOAD
+            self.cast_lockout_until = max(getattr(self, "cast_lockout_until", 0.0), self.reload_end)
+            self._w_window_time = None
+        else:
+            self.ammo -= 1
+            self._w_window_time = time
+        return p_base, m_base, p_onhit, m_onhit, t_base, t_onhit
+
+    def on_basic_attack(self, time):
+        """나보리: 평타마다 기본스킬 남은 쿨 ×0.85 (트리스타나와 같은 훅). [H-NAVORI-1]"""
+        factor = 1.0
+        for it in self.inventory:
+            if getattr(it, "is_navori", False):
+                factor *= (1.0 - getattr(it, "ability_cdr_per_attack", 0.0))
+        if factor < 1.0:
+            for k in ("q", "w"):
+                self.cooldowns_remaining[k] *= factor
+
+    # ── 엔진 스킬 인터페이스 ─────────────────────────────────────────────────
+    def init_combat_state(self, skill_plan=None):
+        super().init_combat_state(skill_plan)
+        self._reset_skill_state()
+
+    def advance_combat_time(self, delta_time, current_time, target):
+        super().advance_combat_time(delta_time, current_time, target)
+        if delta_time > 0:
+            for k in ("q", "w"):
+                self.cooldowns_remaining[k] = max(0.0, self.cooldowns_remaining[k] - delta_time)
+
+    def _ready_in(self, name):
+        """name 스킬을 쓸 수 있을 때까지 남은 시간(쿨·마나 중 늦은 쪽)."""
+        return max(self.cooldowns_remaining[name], self._afford_in(self.mana_cost[name]))
+
+    def _in_reload(self, now):
+        """now 가 재장전 구간 [4번째 탄, 4번째 탄 + 2.5) 안인가."""
+        return now + 1e-9 < self.reload_end
+
+    def _w_window_open(self, now):
+        """now 가 1~3번째 탄 직후(같은 시각)인가. 엔진 nudge(1e-9)는 같은 시각으로 본다."""
+        return (self._w_window_time is not None
+                and abs(now - self._w_window_time) <= self._SAME_TIME_TOL)
+
+    def get_time_to_next_skill_event(self, current_time):
+        """Q: 재장전 구간 안에서 준비되는 시각(구간을 넘기면 다음 재장전 시작까지 대기 → inf).
+        W: 1~3번째 탄 직후 준비돼 있으면 0, 아니면 다음 탄을 기다린다(inf). 엔진은 평타마다 다시 묻는다."""
+        cands = []
+        if self.q_enabled and self._in_reload(current_time):
+            r = self._ready_in("q")
+            if self._in_reload(current_time + r):
+                cands.append(r)
+        if self.w_enabled and self._w_window_open(current_time) and self._ready_in("w") <= 1e-9:
+            cands.append(0.0)
+        return max(0.0, min(cands)) if cands else float("inf")
+
+    def pop_due_skill_events(self, current_time, target):
+        """Q(재장전 중) → W(1~3번째 탄 직후). 둘 다 스킬 적중 물리 이벤트, cast_spell(주문검)·마나·가속을 거친다.
+
+        Q = (기본 + 계수 × 총 AD + 0.6 × AP) × 스킬 증폭. 시전 잠금 없음(재장전 안에 묻힌다).
+        W = (기본 + 0.5 × 총 AD) × 스킬 증폭, 피해는 시전 시각에 넣는다. W 시작 = 직전 탄의 발사 시각
+        (엔진 nudge 를 빼고 기록). 다음 발사는 W 시작 + 선딜 + 후딜 + 평타 준비 동작보다 빠를 수 없다.
+        """
+        eps = 1e-9
+        events = []
+        if self.q_enabled and self._in_reload(current_time) and self._ready_in("q") <= eps:
+            self.spend_mana(self.mana_cost["q"])
+            self.cooldowns_remaining["q"] = self.apply_haste_to_cooldown(self.Q_CD[self.q_level - 1])
+            self.cast_spell(current_time)
+            raw = (self.Q_BASE[self.q_level - 1] + self.Q_AD_RATIO[self.q_level - 1] * self.total_ad
+                   + self.Q_AP_RATIO * self.total_ap) * self._damage_amp(target)
+            self.q_cast_times.append(current_time)
+            events.append(("q", raw, 0.0, True))
+        if self.w_enabled and self._w_window_open(current_time) and self._ready_in("w") <= eps:
+            w_start = self._w_window_time
+            self._w_window_time = None
+            self.spend_mana(self.mana_cost["w"])
+            self.cooldowns_remaining["w"] = self.apply_haste_to_cooldown(self.W_CD)
+            self.cast_spell(current_time)
+            windup = self.WINDUP_FRACTION / max(0.2, self.current_attack_speed)
+            self.cast_lockout_until = max(getattr(self, "cast_lockout_until", 0.0),
+                                          w_start + self.W_CAST + self.W_RECOVERY + windup)
+            raw = (self.W_BASE[self.w_level - 1] + self.W_AD_RATIO * self.total_ad) * self._damage_amp(target)
+            self.w_cast_times.append(w_start)
+            events.append(("w", raw, 0.0, True))
+        return events
