@@ -5,6 +5,7 @@ import pytest
 from adc_sim.data.items_data import ITEM_CATALOG_NAMES, ITEMS, pen_rule_ok
 from adc_sim.data.items_registry import create_item_from_key
 from adc_sim.data.recipe_states import half_core_candidates
+from adc_sim.item_base import Item
 from adc_sim.runes import LethalTempo, PressTheAttack
 from adc_sim.simulations import jhin as J
 
@@ -25,6 +26,7 @@ def test_hubris_item():
 def test_hubris_is_stat_only_and_independent_per_instance():
     """[H-HUBRIS-STATS-ONLY] 처치 스택 패시브는 모델 밖 — 온힛·증폭 훅은 기본(0)이다."""
     a, b = create_item_from_key("hubris"), create_item_from_key("hubris")
+    assert type(a) is Item
     assert a is not b and a.stats is not b.stats
     assert a.name == "Hubris"
 
