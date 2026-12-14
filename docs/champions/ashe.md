@@ -87,7 +87,7 @@
   방어템 {maw, ga, mercurial} × 치유 감소 {nohc, hc} × zeal {zealfree, zealreq} = **28케이스**. 축에 항목을 넣으면 자동으로 늘어난다.
 - 출력은 `settings.CASE_RANKING_OUTPUT` 이 정한다. `exclude`(이름 부분 일치, 지금 alldps·mercurial)로 **16케이스**만 찍는다 —
   엔진과 케이스 정의는 그대로다. `top_n` 10, `opening_prune_top_k` None(전수). 인자는 케이스 이름 부분 일치 필터(예: "alldps/nohc").
-- 풀: `ITEMS` 에서 `NON_DPS_KEYS`(방어템 3·신발 3·도란 2·중복 키)만 뺀 전부 — 지금 54종(함정 참조).
+- 풀: `ITEMS` 에서 `NON_DPS_KEYS`(방어템 3·신발 3·도란 2·중복 키)만 뺀 전부 — 지금 55종(함정 참조).
 - 슬롯 제약 `SLOT_RESTRICTED_ITEMS`: 윤탈·마나무네 1~2코어, 스태틱 1~3코어. 방어템은 케이스 슬롯(4 또는 5)에 고정.
 - hc 는 빌드에 `mortal`(`HEAL_CUT_ITEM`)을 강제한다. zealreq 는 오프닝(1~3코어)에 `ZEAL_ITEMS`(pd·runaan·rfc)를 1개 이상
   요구한다 — 윤탈·스태틱은 zeal 로 치지 않는다.
