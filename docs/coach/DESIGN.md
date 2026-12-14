@@ -312,7 +312,8 @@ LLM 은 `propose_rule_change` 도구로 diff 를 제안 → 사용자 승인 시
 - 입력: 콘솔 텍스트 + 푸시투토크. 2026-12-14 부터 macOS 는 마우스 옆 버튼 + 한국어 받아쓰기가 기본이고(§9.5),
   즉답 명령("지금 뭐 사?", "용 언제?")은 LLM 을 거치지 않는다. 받아쓰기는 게임 소리와 섞이면 정확도가 낮을 수 있다.
 - 자격 증명·비용: `agent.credentials`(auto|env|pi), 실행 간 누적 비용 장부와 상한(§9.7).
-- 원칙: 숫자는 도구 결과만 인용(환각 금지), 답은 짧게(음성 1~2문장), 게임 중엔 결정을 대신 내리기보다 근거와 함께 권고.
+- 원칙: 숫자는 도구 결과만 인용(환각 금지), 답은 짧게(음성 평소 2~3문장, 교전 중이라고 알리면 한 문장 — 시스템 프롬프트
+  `coach/agent/prompts.py`, 음성 질문 힌트는 §9.5), 게임 중엔 결정을 대신 내리기보다 근거와 함께 권고.
 
 ## 7. 미니맵 (vision/)
 
@@ -508,8 +509,9 @@ vision(`enemy_jungle_last_seen_zone`, `enemy_jungle_seen_ago`, `enemies_near_bot
     `voice_deadline`(15초, 감시 타이머가 스트림을 닫는다 — SSE 핑만 오는 스트림 대비), 요청 끝에 답 길이 힌트(2026-12-15
     사용자 결정): **교전 중**(`hub.flags["fight"]` — 교전 감지·`/fight on`·"조용히" 60초 동안 참)이면 `VOICE_HINT_FIGHT`
     ("교전 중이니 한 문장으로 짧게"), 아니면 `VOICE_HINT`("2~3문장으로"). 힌트는 그 턴의 마지막 사용자 블록에만 붙고
-    system·tools(캐시 접두부)와 대화 기록에는 들어가지 않는다(`CoachAgent._user_content`). 시스템 프롬프트의 "1~2개의 짧은
-    문장" 규칙은 그대로다. 사고 끄기는 Haiku + effort low~high 일 때만. 답 Alert priority 1(콘솔 답 2, 자동 3), **교전 억제 통과**
+    system·tools(캐시 접두부)와 대화 기록에는 들어가지 않는다(`CoachAgent._user_content`). 시스템 프롬프트도 같은 규칙이다
+    (평소 2~3문장, 사용자 턴이 교전 중이라고 알리면 한 문장 — `coach/agent/prompts.py`). 사고 끄기는 Haiku + effort
+    low~high 일 때만. 답 Alert priority 1(콘솔 답 2, 자동 3), **교전 억제 통과**
     (`SpeechQueue.push(through_fight=True)`, 사용자 결정 — 우선순위 0 은 아님). 자동 브리핑·규칙 알림·콘솔 답은 예전 교전 규칙.
   · 진단: `CoachAgent(timing_log=…)` → `[agent] 응답 시간(음성|질문|자동 …): 대기 · 첫 문장 · 끝 · 호출 · 도구`,
     `SpeechQueue(log=…)` → `[speech] 코치 답변이 n초 기다린 뒤 말함(교전 억제 · 앞 발화 · 그 밖)`, TTL 로 버린 답, 15초 넘게 걸린 발화.
@@ -565,4 +567,4 @@ vision(`enemy_jungle_last_seen_zone`, `enemy_jungle_seen_ago`, `enemies_near_bot
   `CoachApp.recommendations()` 하나로 통일, 테스트 주입 `AppOptions.stats_reco`). 오버레이 `buy.source`·`buy.stale`·`buy.reason`
   (§9.2). 선언된 동작 변경 4건: LLM 요약·`recommend_items` 에서 NaN mdpg·score 키를 뺌(예전 `[미지원]` 줄도 NaN 이 샜다),
   `[미지원]` 1위의 즉답이 "골드를 모으세요" 대신 이유 문장, 같은 경우 오버레이가 빈 목표 + "골드 모으기" 대신 이유 한 줄,
-  음성 질문 답 길이가 교전 중에만 한 문장·평소 2~3문장(§9.5).
+  음성 질문 답 길이가 교전 중에만 한 문장·평소 2~3문장(§9.5, 시스템 프롬프트도 같은 규칙).

@@ -173,7 +173,8 @@
   - 순서의 항목을 다 가졌을 때 `recommend_items` 가 "계산 대기"류 답(`pending`)을 낸다.
   - `_start_stats` 가 실패해도 자기 점검 '챔피언' 줄은 "통계 추천(OP.GG)"이라고 쓸 수 있다.
   - 보유 아이템 멀티셋을 만드는 반복문이 두 벌(`CoachApp.recommendations`, `coach/overlay/state.py` 의 `_to_complete`).
-  - `/reco` 가 통계 줄에 "mDPG None score None" 을 찍는다(표시만).
+  - `/reco` 가 통계 줄에 "mDPG None score None" 을 찍는다(표시만 — `coach/io/commands.py` 의 `_do_reco` 가 NaN 을 뺀
+    `_reco` 결과에서 `d.get('mdpg')` 를 그대로 찍는다).
 
 ### 9-3. 진·통계 추천 실게임 확인 (2026-12-15 구현분, 연습 모드)
 
