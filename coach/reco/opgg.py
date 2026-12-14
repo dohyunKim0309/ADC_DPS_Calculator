@@ -64,6 +64,8 @@ LATER_SLOTS = ("fourth_items", "fifth_items", "sixth_items")
 
 LANE_META_FILE = "_lane_meta.json"
 CACHE_SCHEMA = 1
+# 패치 첫날 OP.GG 가 아직 지난 패치 자료를 줄 때(자료 버전 ≠ 캐시 폴더 패치) 그 캐시를 다시 받기까지의 시간.
+PROVISIONAL_REFETCH_S = 12 * 3600.0
 
 # Live Client `position`(BOTTOM 등) → OP.GG 포지션.
 _LIVE_TO_OPGG = {"BOTTOM": "adc", "UTILITY": "support", "MIDDLE": "mid", "JUNGLE": "jungle", "TOP": "top"}
@@ -348,6 +350,7 @@ class OpggClient:
         self.timeout = timeout
         self._transport = transport if transport is not None else self._urllib_transport
         self._session_id: str | None = None
+        self._protocol_version: str | None = None  # initialize 에서 협상한 버전(이후 요청 헤더)
         self._initialized = False
         self._next_id = 0
 
@@ -365,13 +368,17 @@ class OpggClient:
         return parse_compact(self.call_tool(LANE_META_TOOL, args))
 
     def call_tool(self, name: str, arguments: dict) -> str:
-        """`tools/call` 을 보내고 압축 텍스트(`class ` 로 시작하는 첫 text 콘텐츠)를 돌려준다. 실패하면 OpggError."""
-        self._ensure_session()
+        """`tools/call` 을 보내고 압축 텍스트(`class ` 로 시작하는 첫 text 콘텐츠)를 돌려준다. 실패하면 OpggError.
+
+        세션 만료(세션 id 를 붙인 요청에 404)는 세션 열기 단계(initialized 알림 포함)든 도구 호출이든 한 번 다시
+        연결해 재시도한다 — 오래 사는 클라이언트가 회복하게.
+        """
         params = {"name": name, "arguments": arguments}
         try:
+            self._ensure_session()
             result = self._request("tools/call", params)
         except _SessionExpired:
-            self._session_id, self._initialized = None, False
+            self._initialized = False
             self._ensure_session()
             result = self._request("tools/call", params)
         content = result.get("content") if isinstance(result, dict) else None
@@ -385,22 +392,35 @@ class OpggClient:
 
     # ── 세션·전송 ──
     def _ensure_session(self) -> None:
-        """처음 한 번 initialize + notifications/initialized."""
+        """세션이 없으면 initialize + notifications/initialized.
+
+        initialize 는 늘 새 세션으로 보낸다(지난 세션 id·프로토콜 헤더를 먼저 지운다). 알림이 404 면 _SessionExpired
+        (call_tool 의 복구 경로가 받는다), 그 밖의 HTTP 오류면 OpggError — 둘 다 다음 호출에서 처음부터 다시 연다.
+        """
         if self._initialized:
             return
-        _, headers = self._request("initialize", {"protocolVersion": PROTOCOL_VERSION, "capabilities": {},
-                                                  "clientInfo": dict(CLIENT_INFO)}, with_headers=True)
+        self._session_id = None
+        self._protocol_version = None
+        result, headers = self._request("initialize", {"protocolVersion": PROTOCOL_VERSION, "capabilities": {},
+                                                       "clientInfo": dict(CLIENT_INFO)}, with_headers=True)
         self._session_id = headers.get("mcp-session-id") or None
+        negotiated = result.get("protocolVersion") if isinstance(result, dict) else None
+        self._protocol_version = str(negotiated or PROTOCOL_VERSION)
         status, _, _ = self._send({"jsonrpc": "2.0", "method": "notifications/initialized"})
+        if status == 404 and self._session_id:
+            raise _SessionExpired("notifications/initialized: 세션 만료(HTTP 404)")
         if status >= 400:
             raise OpggError(f"notifications/initialized: HTTP {status}")
         self._initialized = True
 
     def _headers(self) -> dict:
-        """요청 헤더. 세션이 열렸으면 `Mcp-Session-Id` 를 붙인다."""
+        """요청 헤더. initialize 뒤에는 `Mcp-Session-Id`(서버가 줬으면)와 `MCP-Protocol-Version` 을 붙인다
+        (MCP 2025-06-18: 협상한 버전을 이후 모든 HTTP 요청에 보내야 한다)."""
         h = {"Content-Type": "application/json", "Accept": "application/json, text/event-stream"}
         if self._session_id:
             h["Mcp-Session-Id"] = self._session_id
+        if self._protocol_version:
+            h["MCP-Protocol-Version"] = self._protocol_version
         return h
 
     def _send(self, payload: dict) -> tuple[int, dict, str]:
@@ -508,19 +528,26 @@ def _older_patch_dirs(root: Path, patch: str) -> list[Path]:
 
 
 def _cached(root: Path, patch: str, filename: str, fetch: Callable[[], dict],
-            check: Callable[[dict], Any]) -> tuple[dict | None, bool]:
+            check: Callable[[dict], Any],
+            needs_refresh: Callable[[dict], bool] | None = None) -> tuple[dict | None, bool]:
     """이번 패치 캐시 → (없으면) fetch 후 저장 → (실패하면) 더 낮은 패치 캐시. 반환 (payload, stale).
 
     check(payload) 가 예외를 내면 쓸 수 없는 payload 로 본다(받은 것이면 저장하지 않는다).
+    needs_refresh(이번 패치 캐시) 가 참이면 그 캐시는 임시다: 다시 받아 보고, 실패하면 그 캐시를 그대로 쓴다
+    (지우거나 덮어쓰지 않는다).
     """
     path = root / patch / filename
-    payload = _read_json(path)
-    if payload is not None:
+    current = _read_json(path)
+    if current is not None:
         try:
-            check(payload)
-            return payload, False
+            check(current)
         except Exception as e:  # noqa: BLE001 — 깨진 캐시는 새로 받는다
             log.warning("OP.GG 캐시를 쓸 수 없어 다시 받는다(%s): %s", path.name, e)
+            current = None
+    if current is not None:
+        if needs_refresh is None or not needs_refresh(current):
+            return current, False
+        log.info("OP.GG 임시 캐시를 다시 받는다(%s)", path.name)
     try:
         payload = fetch()
         check(payload)
@@ -532,6 +559,8 @@ def _cached(root: Path, patch: str, filename: str, fetch: Callable[[], dict],
         except OSError as e:  # 캐시를 못 써도 받은 자료는 쓴다(다음 실행에서 다시 받는다)
             log.warning("OP.GG 캐시를 쓰지 못했다(%s): %s", path, e)
         return payload, False
+    if current is not None:  # 임시 캐시를 다시 받지 못했다 → 예전 것을 그대로 쓴다
+        return current, False
     for older in _older_patch_dirs(root, patch):
         payload = _read_json(older / filename)
         if payload is None:
@@ -555,6 +584,10 @@ def load_build(champion_key: str, live_position: str | None, sd, *, client: Opgg
     cache_root: 기본 `~/.lolcoach/cache/builds`. now: 받은 시각(기본 time.time()).
     캐시: `<cache_root>/<패치>/<CHAMP>_<position>.json`, 레인 메타 `<cache_root>/<패치>/_lane_meta.json`.
     이번 패치 자료를 못 받으면 더 낮은 패치 폴더의 같은 파일을 `stale=True` 로 돌려준다. 그것도 없으면 None.
+
+    패치 첫날(컨트롤러 결정 2026-12-15): 받은 자료의 OP.GG 버전(`trends.pick.version`)이 캐시 폴더 패치와 다르면
+    저장은 하되 임시로 본다 — 뒤의 호출에서 받은 지 PROVISIONAL_REFETCH_S(12시간)가 지났으면(`now` 기준) 다시 받고,
+    다시 받기에 실패하면 예전 파일을 그대로 쓴다. 버전이 맞는 캐시는 다시 받지 않는다.
     """
     try:
         champ = sd.champion(champion_key)
@@ -589,11 +622,17 @@ def load_build(champion_key: str, live_position: str | None, sd, *, client: Opgg
             return build_stats_from_analysis(p["analysis"], champ.key, position, sd,
                                              fetched_at=float(p.get("fetched_at") or 0.0), stale=stale)
 
+        def provisional_expired(p: dict) -> bool:
+            """OP.GG 버전이 폴더 패치와 다르고(패치 첫날 지난 패치 자료) 받은 지 12시간이 지났는가."""
+            version = str(_get(p, "analysis", "data", "trends", "pick", "version") or "")
+            age = stamp - float(p.get("fetched_at") or 0.0)
+            return version != patch and age > PROVISIONAL_REFETCH_S
+
         payload, stale = _cached(
             root, patch, f"{name}_{position}.json",
             fetch=lambda: {"schema": CACHE_SCHEMA, "fetched_at": stamp, "champion": name, "position": position,
                            "analysis": get_client().champion_analysis(name, position)},
-            check=to_stats)
+            check=to_stats, needs_refresh=provisional_expired)
         if payload is None:
             return None
         return to_stats(payload, stale)

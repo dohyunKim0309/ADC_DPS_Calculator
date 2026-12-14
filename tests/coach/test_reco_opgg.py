@@ -209,17 +209,20 @@ def test_most_played_position_picks_max_play(sd):
 # ── 클라이언트 프로토콜 ────────────────────────────────────────────────────
 @pytest.mark.parametrize("sse", [False, True])
 def test_client_session_flow(sse):
-    """initialize → notifications/initialized → tools/call. 두 번째부터 세션 헤더. SSE 도 같은 결과."""
+    """initialize → notifications/initialized → tools/call. 두 번째부터 세션 헤더와 MCP-Protocol-Version
+    (MCP 2025-06-18 규약: initialize 뒤 모든 요청에 협상한 버전). SSE 도 같은 결과."""
     fake = FakeTransport(sse=sse)
     c = OpggClient(transport=fake)
     d = c.champion_analysis("JHIN", "adc")
     assert fake.methods == ["initialize", "notifications/initialized", "tools/call"]
     first_headers = fake.calls[0][1]
     assert "Mcp-Session-Id" not in first_headers
+    assert "MCP-Protocol-Version" not in first_headers
     assert first_headers["Content-Type"] == "application/json"
     assert first_headers["Accept"] == "application/json, text/event-stream"
     for _, h in fake.calls[1:]:
         assert h["Mcp-Session-Id"] == "sess-123"
+        assert h["MCP-Protocol-Version"] == "2025-06-18"
     init = fake.calls[0][0]["params"]
     assert init["protocolVersion"] == "2025-06-18"
     assert init["clientInfo"] == {"name": "lolcoach", "version": "1.0"}
@@ -265,6 +268,45 @@ def test_client_reconnects_when_session_expires():
     assert seen_tool_sessions == ["sess-old", "sess-new"]
 
 
+@pytest.mark.parametrize("notif_status", [500, 404])
+def test_client_recovers_after_failed_initialized_notification(notif_status):
+    """notifications/initialized 가 한 번 실패해도 오래 사는 클라이언트가 회복한다.
+
+    다시 보내는 initialize 에는 지난 세션 헤더가 없다. 500 이면 그 호출은 실패하고 다음 호출이 다시 연결해 성공한다.
+    404(세션 만료)면 같은 호출 안의 복구 경로에서 다시 연결해 바로 성공한다.
+    """
+    inner = FakeTransport()
+    sessions = iter(["sess-1", "sess-2"])
+    notif_results = iter([notif_status])  # 첫 알림만 실패, 그다음은 정상(202)
+    init_headers: list[dict] = []
+    tool_sessions: list[str | None] = []
+
+    def transport(payload, headers):
+        """첫 notifications/initialized 만 notif_status 로 실패시킨다. initialize 마다 새 세션 id."""
+        method = payload["method"]
+        if method == "initialize":
+            init_headers.append(dict(headers))
+            status, h, body = inner(payload, headers)
+            return status, dict(h, **{"mcp-session-id": next(sessions)}), body
+        if method == "notifications/initialized":
+            status = next(notif_results, 202)
+            if status != 202:
+                return status, {}, ""
+        if method == "tools/call":
+            tool_sessions.append(headers.get("Mcp-Session-Id"))
+        return inner(payload, headers)
+
+    c = OpggClient(transport=transport)
+    if notif_status == 500:
+        with pytest.raises(opgg.OpggError):
+            c.champion_analysis("JHIN", "adc")
+    d = c.champion_analysis("JHIN", "adc")
+    assert d["data"]["core_items"]["ids"] == [6697, 3046, 3031]
+    assert len(init_headers) == 2
+    assert all("Mcp-Session-Id" not in h and "MCP-Protocol-Version" not in h for h in init_headers)
+    assert tool_sessions == ["sess-2"]
+
+
 def test_request_arguments_are_minimal():
     """OP.GG 에 보내는 인자는 챔피언·포지션·모드·언어·티어·필드·client_app 뿐이다."""
     fake = FakeTransport()
@@ -298,6 +340,51 @@ def test_cache_roundtrip(sd, tmp_path):
     b2 = load_build("Jhin", "BOTTOM", sd, client=OpggClient(transport=fake2), cache_root=tmp_path, now=2000.0)
     assert fake2.calls == []
     assert b2 == b1
+
+
+HOUR = 3600.0
+# 패치 첫날: OP.GG 가 아직 지난 패치("16.23") 자료를 주는 응답.
+LAGGING_TEXT = JHIN_TEXT.replace('Pick("16.24"', 'Pick("16.23"')
+
+
+def test_provisional_cache_refetched_after_12h(sd, tmp_path):
+    """받은 자료의 버전이 캐시 폴더 패치와 다르면 임시: 12시간 안에는 그대로, 지나면 다시 받는다.
+    버전이 맞는 캐시는 아무리 오래돼도 다시 받지 않는다."""
+    assert LAGGING_TEXT != JHIN_TEXT
+    path = tmp_path / "16.24" / "JHIN_adc.json"
+    lag = FakeTransport(analysis_text=LAGGING_TEXT)
+    b0 = load_build("Jhin", "BOTTOM", sd, client=OpggClient(transport=lag), cache_root=tmp_path, now=1000.0)
+    assert b0 is not None and b0.version == "16.23" and path.exists()
+
+    early = FakeTransport()
+    b1 = load_build("Jhin", "BOTTOM", sd, client=OpggClient(transport=early), cache_root=tmp_path,
+                    now=1000.0 + 11 * HOUR)
+    assert early.calls == [] and b1 == b0
+
+    late = FakeTransport()  # 이제 OP.GG 가 16.24 자료를 준다
+    b2 = load_build("Jhin", "BOTTOM", sd, client=OpggClient(transport=late), cache_root=tmp_path,
+                    now=1000.0 + 13 * HOUR)
+    assert late.tool_calls()
+    assert b2.version == "16.24" and b2.fetched_at == 1000.0 + 13 * HOUR and b2.stale is False
+
+    much_later = FakeTransport()
+    b3 = load_build("Jhin", "BOTTOM", sd, client=OpggClient(transport=much_later), cache_root=tmp_path,
+                    now=1000.0 + 1000 * HOUR)
+    assert much_later.calls == [] and b3 == b2
+
+
+def test_provisional_refetch_failure_keeps_old(sd, tmp_path):
+    """임시 캐시를 다시 받으려다 실패하면 예전 파일을 그대로 쓰고 지우거나 덮어쓰지 않는다."""
+    path = tmp_path / "16.24" / "JHIN_adc.json"
+    b0 = load_build("Jhin", "BOTTOM", sd, client=OpggClient(transport=FakeTransport(analysis_text=LAGGING_TEXT)),
+                    cache_root=tmp_path, now=1000.0)
+    before = path.read_text(encoding="utf-8")
+    down = FakeTransport(fail=True)
+    b1 = load_build("Jhin", "BOTTOM", sd, client=OpggClient(transport=down), cache_root=tmp_path,
+                    now=1000.0 + 13 * HOUR)
+    assert down.calls  # 다시 받으려고 시도했다
+    assert b1 == b0 and b1.version == "16.23" and b1.fetched_at == 1000.0
+    assert path.read_text(encoding="utf-8") == before
 
 
 def test_stale_cache_on_network_error(sd, tmp_path):
