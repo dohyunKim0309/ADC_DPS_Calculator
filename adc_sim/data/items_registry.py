@@ -16,12 +16,19 @@ from adc_sim.data.items_data import (
 
 _BEHAVIOR_MODULES = (core_items, component_items, utility_items)
 
+# 고유 효과를 모델하지 않는 스탯 전용 아이템의 behavior 이름(예: 오만 [H-HUBRIS-STATS-ONLY]).
+# 동작 클래스 없이 범용 Item(훅 전부 no-op)으로 만들고 스탯·가격은 데이터에서 주입한다.
+STAT_ONLY_BEHAVIOR = "StatOnly"
+
 
 def _resolve_behavior_class(class_name):
     """클래스 이름을 역할별 동작 모듈에서 찾아 반환한다.
 
     class_name은 ITEMS의 behavior 문자열이며, 찾지 못하면 설정 오류를 즉시 드러낸다.
+    STAT_ONLY_BEHAVIOR 는 범용 Item 으로 해석한다.
     """
+    if class_name == STAT_ONLY_BEHAVIOR:
+        return Item
     for module in _BEHAVIOR_MODULES:
         if hasattr(module, class_name):
             return getattr(module, class_name)
@@ -63,7 +70,8 @@ def create_item_from_key(item_key, yuntal_crit=None):
         item.stats["crit"] = crit  # 데이터 주입이 crit 을 0으로 덮으므로 런타임 값 복원
         return item
 
-    item = cls()
+    # 범용 Item(스탯 전용)은 이름 인자가 필요하다 — 이름은 곧 _apply_data 가 데이터 값으로 덮는다.
+    item = cls(ITEMS[item_key]["name"]) if cls is Item else cls()
     _apply_data(item, item_key)
 
     if item_key == "muramana":

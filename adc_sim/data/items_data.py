@@ -138,6 +138,13 @@ ITEMS = {
     "collector":   {"name": "The Collector",            "cost": 3000, "behavior": "TheCollector",        "stats": {"ad": 50, "crit": 0.25, "lethality": 10}, "recipe": ("곡괭이", "톱날 단검", "민첩성의 망토")},
     # 그림자 검: 암전(시야 제거)은 DPS 무관. 밤의 추적자 고정 피해는 UmbralGlaive가 처리.
     "umbral":      {"name": "Umbral Glaive",            "cost": 2800, "behavior": "UmbralGlaive",        "stats": {"ad": 60, "lethality": 18, "cdr": 15}, "recipe": ("톱날 단검", "콜필드의 전투 망치")},
+    # 오만(Hubris, 2026-12-15 진 추가): 2800골드, AD 55 / 물리 관통 18 / 스킬 가속 10, 톱날 단검 + 콜필드 + 750.
+    # 세 출처 일치 — DDragon 16.24.1 id 6697(coach/data/snapshot/16.24.1.json: gold 2800, ad 55, lethality 18, cdr 10,
+    # from 3134·3133) · CDragon items bin `Items/6697`(mFlatPhysicalDamageMod 55, PhysicalLethality 18,
+    # mAbilityHasteMod 10, 조합가 750 + 톱날 단검 1000 + 콜필드 1050) · LoL Wiki "Hubris"(2800/55/18/10, V26.21 기준).
+    # [H-HUBRIS-STATS-ONLY] 패시브 "탁월함"(처치 3초 안 관여 시 영구 스택 + 90초 AD, 원거리 10 + 스택당 2)은
+    # 단일 대상 지속딜 모델 밖 — 스탯 전용(behavior "StatOnly" = 범용 Item, items_registry).
+    "hubris":      {"name": "Hubris",                   "cost": 2800, "behavior": "StatOnly",            "stats": {"ad": 55, "lethality": 18, "cdr": 10}, "recipe": ("톱날 단검", "콜필드의 전투 망치")},
     "rfc":         {"name": "Rapid Firecannon",         "cost": 2650, "behavior": "RapidFirecannon",     "stats": {"as": 0.35, "crit": 0.25}, "recipe": ("열정의 검", "정찰병의 새총")},
     "manamune":    {"name": "Manamune",                 "cost": 2900, "behavior": "Manamune",            "stats": {"ad": 35, "cdr": 15, "mana": 500}},
     "muramana":    {"name": "Muramana",                 "cost": 2900, "behavior": "Manamune",            "stats": {"ad": 35, "cdr": 15, "mana": 500}},
@@ -225,7 +232,7 @@ ITEM_CATALOG_NAMES = {
     "rabadon": "라바돈의 죽음모자", "shadowflame": "그림자불꽃", "void": "공허의 지팡이",
     "shieldbow": "불멸의 철갑궁", "trinity": "삼위일체", "essence": "정수 약탈자",
     "wit": "마법사의 최후", "navori": "나보리 명멸검", "collector": "징수의 총",
-    "umbral": "그림자 검",
+    "umbral": "그림자 검", "hubris": "오만",
     "rfc": "고속 연사포", "yuntal": "윤 탈 야생화살", "yuntal25": "윤 탈 야생화살",
     "liandry": "리안드리의 고통", "lichbane": "리치베인", "cryptbloom": "무덤꽃", "bloodletter": "핏빛 저주",
     "stormsurge": "폭풍 쇄도", "ludens": "루덴의 메아리", "blackfire": "어둠불꽃 횃불", "malignance": "악의",
