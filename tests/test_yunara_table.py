@@ -94,3 +94,16 @@ def test_deployed_check_block_reproduces():
             for item, score in chk[g]["root"].items():
                 assert out["root"][item] == pytest.approx(score, abs=1e-6), (name, g, item)
         assert T.baseline(model, item_keys=keys) == chk["baseline"], name
+
+
+def test_report_item_names_match_the_item_they_label():
+    """`mortal` 은 필멸자의 운명이다 — 한때 "징수의총"(collector)으로 잘못 붙어 리포트에 그대로 나갔다.
+
+    약칭은 트리스타나 도구와 같은 "필멸자" 로 통일한다.
+    """
+    from tools import kaisa_explorer_data as K
+    from tools import tristana_explorer_data as TR
+    assert T.ITEM_KO["mortal"] == K.ITEM_KO["mortal"] == TR.ITEM_KO["mortal"] == "필멸자"
+    for labels in (T.ITEM_KO, K.ITEM_KO, TR.ITEM_KO):
+        assert not [k for k, name in labels.items() if "징수" in name and k != "collector"]
+    assert "징수" not in json.dumps(T.COPY, ensure_ascii=False)        # 유나라 풀에 징수의 총은 없다

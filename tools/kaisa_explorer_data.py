@@ -60,7 +60,7 @@ MDPG_TIE_PCT = 0.5        # mDPG 차가 이 % 안쪽이면 동률 — 그 묶음
 ITEM_KO = {
     "kraken": "크라켄", "yuntal": "윤탈", "statikk": "스태틱", "guinsoo": "구인수",
     "terminus": "경계", "pd": "유령무희", "bot": "몰왕검", "nashor": "내셔",
-    "ie": "무한", "c44": "C44", "ldr": "도미닉", "mortal": "징수의총",
+    "ie": "무한", "c44": "C44", "ldr": "도미닉", "mortal": "필멸자",
     "storm": "폭풍갈퀴", "rabadon": "라바돈", "shadowflame": "그림자불꽃",
     "shieldbow": "방패검",
 }
