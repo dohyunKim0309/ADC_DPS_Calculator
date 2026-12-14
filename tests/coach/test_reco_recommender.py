@@ -37,9 +37,8 @@ def _repo_yunara_context(archetype="bruiser"):
     def ctx(n, half):
         if half:
             lvl = Y.HALF_TIER_LEVELS[n]
-            cfg = Y.CORE_YUNARA_LEVELS[n]
-            r_guard = 1 if lvl < 11 else (2 if lvl < 16 else 3)
-            ab = {"Q": cfg["q_level"], "W": cfg["w_level"], "R": min(cfg["r_level"], r_guard)}
+            cfg = Y.HALF_TIER_SKILL_LEVELS[n]     # 하프 레벨 자체의 스킬 레벨(2026-12-15)
+            ab = {"Q": cfg["q_level"], "W": cfg["w_level"], "R": cfg["r_level"]}
             st = half_target_stats(n, archetype)
         else:
             cfg = Y.CORE_YUNARA_LEVELS[n]

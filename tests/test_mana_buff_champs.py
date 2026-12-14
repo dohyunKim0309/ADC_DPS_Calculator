@@ -28,6 +28,7 @@ def test_yunara_q_blocked_when_oom():
     y = Yunara(level=11, q_level=5)
     y.q_mana_cost = 50.0
     y.init_combat_state()
+    y._ult_pending = False         # R 은 이미 썼다 — 2026-12-15 부터 R 이 켜는 Q 는 무료라 마나 게이트 대상이 아니다
     y.deactivate_q()               # simulate Q expiry mid-fight
     y.current_mana = 0.0           # force OOM
     y.q_stacks = 8                 # re-activation condition met

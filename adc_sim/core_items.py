@@ -95,18 +95,12 @@ class KrakenSlayer(Item):
     def on_hit(self, target, champion):
         total_damage = 0.0 # 초기화
 
-        # 1. 스택 쌓기
-        stack_increment = 1
-        if (
-            champion.name == "Yunara"
-            and getattr(champion, "q_active", False)
-            and champion.target_count >= 2
-            and any(item.name == "Runaan's Hurricane" for item in champion.inventory)
-        ):
-            extra_targets = min(2, champion.target_count - 1)
-            stack_increment += extra_targets
-
-        self.stack += stack_increment
+        # 1. 스택 쌓기 — 평타당 1스택.
+        # 루난의 허리케인은 크라켄 스택을 가속하지 않는다(사용자 판정 2026-12-15). 스택 속도를 바꾸는 건
+        # 적 수뿐이고, 그 몫은 champion.py `Yunara.get_one_hit_damage` 6-1(Q 확산 추가 발동)이 맡는다.
+        # 이전에는 유나라 + 루난 + Q 활성 + 적 ≥2 에서 평타당 1 + min(2, 적 − 1) 스택을 쌓았다
+        # (6-1 가산과 겹치는지 [미확인]으로 남아 있던 분기 — 판정에 따라 제거).
+        self.stack += 1
 
         # 2. 3타 발동 조건 확인
         if self.stack >= 3:

@@ -100,11 +100,15 @@ def set_target_archetype(name):
 
 
 # 코어 타이밍별 유나라 레벨/스킬 레벨 (Ashe 레벨표 참조 제거 — 자체 정의)
-# [Hypothesis] 스킬오더: Q 선마 → W 차선마 → E, 궁(R) 6/11/16.
-#   순수 맥스 오더로 도출 → 레벨 9/11/13/15/17 시점 W 레벨 3/4/5/5/5, 궁 레벨 1/2/2/2/3.
+# [Hypothesis] 스킬오더: 1~3레벨에 Q·W·E 하나씩, 이후 Q 선마 → W 차선마 → E, 궁(R) 6/11/16.
+#   기본 스킬 랭크 상한 = (레벨+1)//2 (5랭크는 9레벨부터). 이 한 가지 레벨업 순서에서 읽은 값이다
+#   (사용자 판정 2026-12-15). 레벨 9/11/13/15/17 → Q 5/5/5/5/5 · W 2/3/5/5/5 · R 1/2/2/2/3.
+#   하프 레벨(8/10/12/14/16)도 같은 순서 → HALF_TIER_SKILL_LEVELS. 코치의 표준 오더
+#   (`coach.reco.adapter.default_ability_levels`, max_order "QWE")와 같다 — tests/test_yunara_model_fixes.py.
+#   이전 표(9레벨 Q3/W3, 11레벨 Q4/W4)는 주석의 "Q 선마" 와 맞지 않았다.
 CORE_YUNARA_LEVELS = {
-    1: {"level": 9,  "q_level": 3, "w_level": 3, "r_level": 1},
-    2: {"level": 11, "q_level": 4, "w_level": 4, "r_level": 2},
+    1: {"level": 9,  "q_level": 5, "w_level": 2, "r_level": 1},
+    2: {"level": 11, "q_level": 5, "w_level": 3, "r_level": 2},
     3: {"level": 13, "q_level": 5, "w_level": 5, "r_level": 2},
     4: {"level": 15, "q_level": 5, "w_level": 5, "r_level": 2},
     5: {"level": 17, "q_level": 5, "w_level": 5, "r_level": 3},
@@ -238,6 +242,7 @@ ITEM_SHORT = {
     "shadowflame": "SF",
     "rabadon": "Deathcap",
     "void": "Void",
+    "zhonya": "Zhonya",
 }
 
 CONTROL_COMBO = tuple(sorted(("kraken", "pd", "ie", "ldr")))
@@ -395,18 +400,21 @@ TARGET_COUNT_SCENARIOS = (1, 2, 3)
 # 1~5코어 전부 같은 합집합 풀을 쓰고, 예외는 아래 둘뿐이다. 슬롯마다 손으로 적던
 # 옛 리스트(몰락 1~2코어 한정, 3코어에서 공속템 전면 제외 등)는 근거가 없어 폐기했다.
 #   · 윤탈: 스택 아이템이라 1~2코어에서만 (SLOT_RESTRICTED 관례 유지)
-#   · 1코어 제외 5종: 치확·공속 기반이 없는 시점에 첫 아이템으로 의미가 없다
+#   · 1코어 제외 6종: 치확·공속 기반이 없는 시점에 첫 아이템으로 의미가 없다
 # pen 배타(방관 ≤1 / 마관 ≤1)는 pen_rule_ok 로 별도 적용된다.
+# 존야(`zhonya`)는 사용자 판정 2026-12-15 로 추가 — 라바돈과 같이 1코어 제외. AP 105 가 Q 온힛(0.2 AP)·
+#   패시브·W 의 AP 항으로 들어가고, 시간 정지는 DPS 와 무관해 미모델(방어력 50 은 생존성에만 반영).
 CORE_POOL = [
     "kraken", "yuntal25", "storm", "c44", "bot", "guinsoo", "terminus", "nashor",
     "statikk", "pd", "runaan", "shadowflame", "ie", "ldr", "rabadon", "mortal", "void",
+    "zhonya",
 ]
 YUNTAL_MAX_SLOT = 2
 # 윤탈 구매 가능 최소 슬롯. 기본 1. 라인전이 힘들어 1코어 윤탈이 불가능한 판을 보려면
 # 2 로 올린다(`late-yuntal` CLI 인자 / set_yuntal_min_slot). 윤탈은 스택 아이템이라
 # 구매 코어의 치명타가 약하게 평가되므로, 늦게 살수록 그 손해를 늦게 치른다.
 YUNTAL_MIN_SLOT = 1
-CORE1_EXCLUDED = frozenset({"rabadon", "shadowflame", "void", "ldr", "mortal"})
+CORE1_EXCLUDED = frozenset({"rabadon", "zhonya", "shadowflame", "void", "ldr", "mortal"})
 
 
 def _slot_candidates(slot):
@@ -523,7 +531,10 @@ class MixedSimCache:
 # 각 코어 k 완성 전, 다음 코어의 조합식 하위템(합계 ≤1600G 중 시뮬 최적 부분집합)을 든
 # 중간 지점을 시뮬해 receding-horizon 마지널 DPG 체인에 포함한다.
 # 레벨 = 짝수 보간(코어 k 직전 = 8/10/12/14/16), 타깃 = 인접 코어 스탯 선형 보간.
-# [H-HALF-1] 하프 시점 스킬레벨은 다음 코어 표를 사용(레벨 조건으로 R 랭크만 가드).
+# [H-HALF-1] 하프 시점 스킬레벨은 하프 레벨에서 코어 표와 같은 레벨업 순서로 읽은 값
+#   (HALF_TIER_SKILL_LEVELS, 사용자 판정 2026-12-15). 이전에는 다음 코어 표를 쓰고 R 랭크만
+#   레벨로 가드했다 — 예: 12레벨 하프가 13레벨 표(Q5/W5/R2)를 써 E 에 남는 점수가 0 이었다
+#   (9레벨 표 Q3/W3/R1 은 E 2 — 찍은 E 를 되돌려야 하는 순서).
 # [H-HALF-2] 윤탈이 이미 완성된 상태의 하프 시점 치명타는 25%(스택이 얼추 찼다고 가정).
 # [H-HALF-DISCOUNT] 하프+풀 스텝은 γ^(s/2) (s=0,1,2,…) 로 할인 — 풀 코어 간 비율은 기존 γ 유지.
 #
@@ -532,6 +543,15 @@ class MixedSimCache:
 # 절대 넘지 않는다. 후보 열거·창 계산은 adc_sim/data/recipe_states.py 가 단일 출처.
 # 선택 기준도 절대 DPS 가 아니라 **점수에 실제로 들어가는 스텝 마지널 DPG** 다.
 HALF_TIER_LEVELS = {1: 8, 2: 10, 3: 12, 4: 14, 5: 16}
+# 하프 레벨의 스킬 레벨 — CORE_YUNARA_LEVELS 와 같은 레벨업 순서(1~3레벨 Q·W·E, Q 선마 → W, R 6/11/16).
+#   8레벨 Q4/W2/R1 (Q5 는 9레벨부터) · 10레벨 Q5/W3/R1 · 12레벨 Q5/W4/R2 · 14레벨 Q5/W5/R2 · 16레벨 Q5/W5/R3.
+HALF_TIER_SKILL_LEVELS = {
+    1: {"q_level": 4, "w_level": 2, "r_level": 1},
+    2: {"q_level": 5, "w_level": 3, "r_level": 1},
+    3: {"q_level": 5, "w_level": 4, "r_level": 2},
+    4: {"q_level": 5, "w_level": 5, "r_level": 2},
+    5: {"q_level": 5, "w_level": 5, "r_level": 3},
+}
 # 5코어 하프는 기본 생략 (사용자 확정 2026-09-15): 5코어 구매 시점엔 아이템 칸이 모자라
 # 계획대로 사기 어렵고, 전체 시뮬 비용의 57% 를 먹으면서 가중은 γ^9 ≈ 0.36 에 불과하다.
 HALF_INCLUDE_LAST_SLOT = False
@@ -575,10 +595,9 @@ def simulate_yunara_half_tier(done_keys, next_key, comp_names, doran_key=None,
     from adc_sim.data.items_registry import create_catalog_item
     k = min(5, len(done_keys) + 1)
     level = HALF_TIER_LEVELS[k]
-    cfg = CORE_YUNARA_LEVELS[k]
-    r_guard = 1 if level < 11 else (2 if level < 16 else 3)
+    cfg = HALF_TIER_SKILL_LEVELS[k]          # [H-HALF-1] 하프 레벨 자체의 합법 스킬 레벨
     yunara = Yunara(level=level, q_level=cfg["q_level"], w_level=cfg["w_level"],
-                    r_level=min(cfg["r_level"], r_guard))
+                    r_level=cfg["r_level"])
     yunara.set_rune(LethalTempo())
     yunara.set_sub_rune(CutDown())
     yunara.set_target_count(target_count)
