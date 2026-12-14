@@ -21,9 +21,8 @@ def _yunara_spec(tier, keys, doran="doranblade", boots="berserker", tc=1, half=F
                  comps=(), yuntal_crit=None, extras=None):
     if half:
         lvl = Y.HALF_TIER_LEVELS[tier]
-        cfg = Y.CORE_YUNARA_LEVELS[tier]
-        r_guard = 1 if lvl < 11 else (2 if lvl < 16 else 3)
-        ab = {"Q": cfg["q_level"], "W": cfg["w_level"], "R": min(cfg["r_level"], r_guard)}
+        cfg = Y.HALF_TIER_SKILL_LEVELS[tier]     # 하프 레벨 자체의 스킬 레벨(2026-12-15)
+        ab = {"Q": cfg["q_level"], "W": cfg["w_level"], "R": cfg["r_level"]}
     else:
         cfg = Y.CORE_YUNARA_LEVELS[tier]
         lvl = cfg["level"]

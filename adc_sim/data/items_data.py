@@ -124,7 +124,9 @@ ITEMS = {
     "shadowflame": {"name": "Shadowflame",              "cost": 3200, "behavior": "Shadowflame",         "stats": {"ap": 110, "magic_pen_flat": 15}, "recipe": ("마법공학 교류 발전기", "쓸데없이 큰 지팡이")},
     # 존야의 모래시계: AP105/방어력50, 3250골드 (u.gg 2026-08 기준). 시간 정지(스테이시스 2.5초)는
     # "피해를 막는 시간"이라 고정된 유효 체력으로 환산할 수 없어 미모델 — 방어력만 EHP 에 반영된다.
-    "zhonya":      {"name": "Zhonya's Hourglass",       "cost": 3250, "behavior": "ZhonyasHourglass",  "stats": {"ap": 105, "armor": 50}, "tags": ("defense",)},
+    # 조합식: CDragon items.cdtb.bin Items/3157 recipeItemLinks [1058 쓸데없이 큰 지팡이, 2420 추적자의 팔목 보호대]
+    #   + 조합비 450 = 1200 + 1600 + 450 = 3250(DDragon 16.24.1 from 동일). 2026-12-15 확인 — 유나라 하프 구간 채점용.
+    "zhonya":      {"name": "Zhonya's Hourglass",       "cost": 3250, "behavior": "ZhonyasHourglass",  "stats": {"ap": 105, "armor": 50}, "recipe": ("쓸데없이 큰 지팡이", "추적자의 팔목 보호대"), "tags": ("defense",)},
     "void":        {"name": "Void Staff",               "cost": 3000, "behavior": "VoidStaff",           "stats": {"ap": 95, "magic_pen_percent": 0.40}, "recipe": ("역병의 보석", "방출의 마법봉")},
     "shieldbow":   {"name": "Immortal Shieldbow",       "cost": 3000, "behavior": "ImmortalShieldbow",   "stats": {"ad": 55, "crit": 0.25}, "recipe": ("곡괭이", "절정의 화살"), "tags": ("defense",)},
     "trinity":     {"name": "Trinity Force",            "cost": 3333, "behavior": "TrinityForce",        "stats": {"ad": 36, "as": 0.30, "cdr": 15, "hp": 333}},  # 16.24 갱신(사용자 승인 2026-12-13, docs/coach/patch_diff.md): 체력 333 추가(생존 지표 전용)
