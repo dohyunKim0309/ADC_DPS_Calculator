@@ -595,7 +595,7 @@ class Ashe(Champion):
         self.q_active = False
         self.q_start_time = 0.0
         self.q_as_buff_applied = False # 공속 버프 중복 적용 방지
-        self.q_attack_reset_pending = False  # Q 활성화 직후 다음 평타 간격 0.2초 적용
+        self.q_attack_reset_pending = False  # Q 활성화 직후 다음 평타 간격을 ANIM_CANCEL_CLIP(0.33초) 이하로 자른다(평타 캔슬 가정)
         
         # 마나 (Task 5 확정). [데이터 출처: spec §3.5]
         self.base_mana = 280.0
@@ -2452,7 +2452,8 @@ class Vayne(Champion):
     W_PCT = [0.04, 0.055, 0.07, 0.085, 0.10]      # 최대체력 비율(랭크1~5)  # 16.24 갱신(사용자 승인 2026-12-13, docs/coach/patch_diff*.md): 6~10%→4~10%
     W_FLOOR = [40.0, 55.0, 70.0, 85.0, 100.0]     # 최소 고정피해(랭크1~5)  16.24: 50~110→40~100
 
-    # Q 구르기 [H-VAYNE-Q]: 다음 평타 추가 물리 = 총AD × ratio(랭크1~5). 치명 자연반영.
+    # Q 구르기 [H-VAYNE-Q]: 다음 평타 추가 물리 = (총AD × ratio(랭크1~5) + AP × 0.5) × 대미지증가.
+    # 추가딜에는 치명타·C44 가 붙지 않는다(사용자 확인 2026-07-14 — 그 전 스펙의 "치명 자연반영"은 폐기).
     Q_AD_RATIO = [0.85, 0.95, 1.05, 1.15, 1.25]  # 16.24 갱신(사용자 승인 2026-12-13, docs/coach/patch_diff*.md): 75~115%→85~125% 총AD, + AP 0.5
     Q_AP_RATIO = 0.5
     Q_CD = [6.0, 5.0, 4.0, 3.0, 2.0]
@@ -2695,8 +2696,10 @@ class Vayne(Champion):
         return (name, 0.0, 0.0, False)
 
     def _cast_q(self, time):
-        """Q 강화/리셋을 장전하고 R 중에는 다음 평타까지 은신 1초를 보장한다.
+        """Q 강화/리셋을 장전하고 R 중이면 비노출 시작 시각(`unseen_since`)을 남긴다.
 
+        DPS 기본 설정(q_first_wall_reset_only)은 비노출을 시전 0.25초 뒤부터 잡는다.
+        저수준 모드의 R 중 Q 는 시전 시각부터 잡고 평타를 1초 막아 은신을 지킨다.
         R 밖 오픈 필드는 기존 Q_CAST_TIME을 가산하며, 마나는 _cast_skill에서 차감한다.
         """
         self.q_empowered = True
@@ -2713,9 +2716,15 @@ class Vayne(Champion):
             self.q_first_wall_reset_consumed = True
             self.attack_timer_override_pending = delay
             self.q_reset_pending = False
-            # R 중이면 비노출 시작은 기록하지만 최대 0.33초라 밤의 추적자 1초 조건은 미충족.
+            # R 중 Q 의 비노출은 시전(돌진) 0.25초가 끝난 뒤 시작하고 다음 평타(윈드업)에서 끝난다
+            # (사용자 확정 2026-12-15 — 실제 구르기는 시전 중이 아니라 시전 뒤에 투명해진다).
+            # 따라서 비노출 시간 = 시전 뒤 평타까지의 시간이다.
+            #  · 첫 Q(벽 평캔): 0.33 − 0.25 = 0.08초 → 밤의 추적자(그림자 검) 1초 조건 미충족.
+            #  · 이후 Q: 평타 간격 그대로 → 간격이 1초 이상일 때만 발동.
+            # 옛 코드는 시전 시각을 시작점으로 잡아 시전 0.25초가 비노출에 섞였고, 간격 0.75초 이상이면
+            # R 중 Q 마다 발동했다(2026-12-14 조사: 1코어 그림자 검 단독·집공 2.57~8.79초에 6회).
             if self.r_active:
-                self.unseen_since = time
+                self.unseen_since = time + self.Q_CAST_TIME
         elif self.r_active:
             self.unseen_since = time
             self.cast_lockout_until = max(self.cast_lockout_until, time + self.Q_STEALTH_ATTACK_DELAY)

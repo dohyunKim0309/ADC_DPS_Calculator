@@ -12,8 +12,10 @@ def test_pta_alacrity_sub_rune_mode_wires_both_scenarios(monkeypatch):
     class FakeCache:
         """실제 전수 시뮬 없이 SimCache 생성 인자만 기록한다."""
 
-        def __init__(self, keystone_cls, sub_rune_cls, doran_key, boots_key, rune_as_bonus):
-            created.append((keystone_cls, sub_rune_cls, doran_key, boots_key, rune_as_bonus))
+        def __init__(self, keystone_cls, sub_rune_cls, doran_key, boots_key, rune_as_bonus,
+                     rune_lifesteal=0.0):
+            created.append((keystone_cls, sub_rune_cls, doran_key, boots_key, rune_as_bonus,
+                            rune_lifesteal))
             self.hits = 1
             self.misses = 1
 
@@ -28,9 +30,10 @@ def test_pta_alacrity_sub_rune_mode_wires_both_scenarios(monkeypatch):
 
     greedy.main_pta_alacrity_sub_runes(gamma=0.8)
 
+    # 마지막 값 = 핏빛길 피흡. 민첩함 시나리오라 0 이다(2026-12-15 시나리오에 피흡 축 추가).
     assert created == [
-        (PressTheAttack, CutDown, "doranbow", "glutton", 0.18),
-        (PressTheAttack, CoupDeGrace, "doranbow", "glutton", 0.18),
+        (PressTheAttack, CutDown, "doranbow", "glutton", 0.18, 0.0),
+        (PressTheAttack, CoupDeGrace, "doranbow", "glutton", 0.18, 0.0),
     ]
     assert solved_gamma == [0.8, 0.8]
 

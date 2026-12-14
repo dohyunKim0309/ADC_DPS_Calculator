@@ -167,6 +167,73 @@ def test_umbral_nightstalker_procs_once_after_r_q_stealth():
     assert second_attack[-1] == 0.0
 
 
+def test_dps_mode_r_q_unseen_starts_after_q_cast_time():
+    """DPS 기본 설정에서 R 중 Q 의 비노출 시작은 시전 시각이 아니라 시전 0.25초가 끝난 시각이다.
+
+    구르기는 시전(돌진)이 끝나야 투명해진다(사용자 확정 2026-12-15). 첫 Q(벽 평캔)도 같은 규칙이다.
+    """
+    v = Vayne(level=11, q_level=5, w_level=5, r_level=2, q_first_wall_reset_only=True)
+    v.init_combat_state()
+    v._cast_r(0.0)
+
+    v._cast_q(0.0)                     # 첫 Q — 벽 평캔
+    assert v.unseen_since == Vayne.Q_CAST_TIME
+    v.unseen_since = None              # 평타가 지운 상태로 되돌림
+    v.q_empowered = False
+    v._cast_q(2.0)                     # 이후 Q — 시전 0.25초 + 새 평타 타이머
+    assert v.unseen_since == 2.0 + Vayne.Q_CAST_TIME
+
+
+def test_dps_mode_umbral_needs_one_second_after_q_cast_ends():
+    """그림자 검 밤의 추적자는 시전이 끝난 뒤 1초를 채워야 터진다(시전 0.25초는 비노출이 아니다)."""
+    v = Vayne(level=11, q_level=5, w_level=5, r_level=2, q_first_wall_reset_only=True)
+    umbral = create_item_from_key("umbral")
+    v.add_item(umbral)
+    v.init_combat_state()
+    v._cast_r(0.0)
+    v._cast_q(0.0)
+    v.unseen_since = None
+    v.q_empowered = False
+
+    v._cast_q(2.0)
+    v._combat_time = 2.0 + Vayne.Q_CAST_TIME + 0.9    # 시전 시각 기준 1.15초 — 옛 규칙이면 발동
+    assert umbral.on_hit(None, v) == (0, 0, 0, 0)
+    v._combat_time = 2.0 + Vayne.Q_CAST_TIME + 1.0
+    assert umbral.on_hit(None, v)[3] == 50.0 + 1.5 * v.lethality
+
+
+def test_dps_mode_umbral_does_not_proc_when_attack_interval_below_one_second():
+    """평타 간격이 0.75~1초면 옛 규칙(시전 시각부터 비노출)에서는 R 중 Q 마다 터졌다. 이제는 안 터진다.
+
+    2026-12-14 조사: 1코어 그림자 검 단독·집공으로 2.57~8.79초에 6회 발동. 원인은 비노출 시작을
+    Q 시전 시각으로 잡아 시전 0.25초가 비노출 1초에 섞인 것(사용자 확정 2026-12-15).
+    """
+    from adc_sim.engine import run_simulation
+
+    v = Vayne(level=11, q_level=5, w_level=3, e_level=1, r_level=2, q_first_wall_reset_only=True)
+    umbral = create_item_from_key("umbral")
+    for item in (create_item_from_key("doranbow"), create_item_from_key("berserker"), umbral):
+        v.add_item(item)
+    v.bonus_as_percent += 0.18                         # 민첩함. 룬 없음 → 공속 고정
+    interval = v.get_attack_interval()
+    assert 1.0 - Vayne.Q_CAST_TIME <= interval < 1.0   # 옛 규칙이면 발동, 새 규칙이면 미발동인 구간
+
+    procs = []
+    original_on_hit = umbral.on_hit
+
+    def counting_on_hit(target, champion):
+        result = original_on_hit(target, champion)
+        if result[3] > 0:
+            procs.append(champion._combat_time)
+        return result
+
+    umbral.on_hit = counting_on_hit
+    plan = {"manual_casts": [(0.0, "r")], "auto_cast": {"q": True, "r": False}, "auto_order": ["q"]}
+    run_simulation(v, Target(hp=3000, armor=50, magic_resist=30, bonus_hp=1400),
+                   verbose=False, skill_plan=plan, respawn_to_full_kills=1)
+    assert procs == []
+
+
 def test_q_mana_gate_blocks_when_insufficient():
     v = Vayne(level=11, q_level=5)
     v.init_combat_state()

@@ -7,7 +7,7 @@ from adc_sim.data.items_registry import create_item_from_key
 from adc_sim.simulations.ehp import (
     core_timing_ehp, healing_effective, survivability, survivability_per_1000_gold,
 )
-from adc_sim.data.items_data import pen_rule_ok
+from adc_sim.data.items_data import BLOODLINE_LIFESTEAL, pen_rule_ok
 from adc_sim.settings import CORE_WEIGHTS_LABEL, DEFAULT_DISCOUNT_GAMMA
 from adc_sim.simulations.ashe import build_ashe_like_core_report_meta
 from adc_sim.simulations.ranking_core import rank_builds
@@ -59,13 +59,16 @@ def simulate_vayne_core_path(full_path, core_tier, doran_key="doranblade",
                              boots_key="berserker", rune_as_bonus=0.0,
                              keystone_cls=LethalTempo,
                              sub_rune_cls=_SUB_RUNE_DEFAULT,
-                             return_sustain=False):
+                             return_sustain=False, rune_lifesteal=0.0):
     """Vayne DPS + total gold for a core timing. R@t=0, Q 쿨마다(마나 바운드). K=2.
 
     full_path: 코어 키 리스트. core_tier: 1~5. doran/boots/rune_as: 패키지.
     keystone_cls: 키스톤 룬 클래스(LethalTempo|PressTheAttack). 기본 CutDown 보조룬.
     sub_rune_cls: 보조룬 클래스. None 이면 보조룬 없음(핏빛길·민첩함 등 amp 없는 룬 시나리오용).
     return_sustain=True 면 3번째 값으로 피흡 집계(engine.sustain_metrics)를 반환한다.
+    rune_lifesteal: 전설룬 핏빛길의 생명력 흡수(BLOODLINE_LIFESTEAL). 회복량에만 들어가고 DPS 는
+        비트 단위로 그대로다(engine 이 champion.rune_lifesteal 을 읽는다 — 유나라·카이사 시뮬과 같은 규약,
+        사용자 승인 2026-12-15).
     (PtA·CutDown·CoupDeGrace 의 8% 대미지증가는 `_last_damage_amp` 를 통해 은화살 고정딜에도 자동 적용.)
     반환: (dps, total_cost).
     """
@@ -79,6 +82,7 @@ def simulate_vayne_core_path(full_path, core_tier, doran_key="doranblade",
     vayne.set_rune(keystone_cls())
     if sub_rune_cls is not None:
         vayne.set_sub_rune(sub_rune_cls())
+    vayne.rune_lifesteal = rune_lifesteal   # 핏빛길 — 회복 집계에만 쓰인다
 
     items = ([create_item_from_key(doran_key)] if doran_key else []) + [create_item_from_key(boots_key)]
     for key in full_path[:core_tier]:
@@ -144,23 +148,31 @@ CANDIDATES_BY_SLOT = {
     5: CORE5_CANDIDATES,
 }
 
+# 시나리오 = (라벨, 키스톤, 보조룬, 전설룬 공속, 전설룬 피흡). 민첩함은 공속 18%·피흡 0,
+# 핏빛길은 공속 0·피흡 BLOODLINE_LIFESTEAL(사용자 승인 2026-12-15 — 그 전에는 피흡을 넘기지 않았다).
 PTA_ALACRITY_SUB_RUNE_SCENARIOS = (
-    ("집중공격 + 민첩함 + 체력차 극복 (Bow+Glut)", PressTheAttack, CutDown, 0.18),
-    ("집중공격 + 민첩함 + 최후의 일격 (Bow+Glut)", PressTheAttack, CoupDeGrace, 0.18),
+    ("집중공격 + 민첩함 + 체력차 극복 (Bow+Glut)", PressTheAttack, CutDown, 0.18, 0.0),
+    ("집중공격 + 민첩함 + 최후의 일격 (Bow+Glut)", PressTheAttack, CoupDeGrace, 0.18, 0.0),
 )
 
 
 class SimCache:
     """아이템 집합과 윤탈 구매 시점을 키로 베인 DPS·골드를 메모이즈한다."""
 
-    def __init__(self, keystone_cls, sub_rune_cls, doran_key, boots_key, rune_as_bonus):
-        """룬·시작 패키지를 고정한 독립 시뮬레이션 캐시를 초기화한다."""
+    def __init__(self, keystone_cls, sub_rune_cls, doran_key, boots_key, rune_as_bonus,
+                 rune_lifesteal=0.0):
+        """룬·시작 패키지를 고정한 독립 시뮬레이션 캐시를 초기화한다.
+
+        rune_lifesteal: 핏빛길 피흡(회복 전용). DPS·골드만 캐시하므로 값에는 영향이 없고,
+        시나리오 설정을 한 곳에 모아 두려고 같이 넘긴다(유나라 SimCache 와 같은 규약).
+        """
         self.kw = dict(
             doran_key=doran_key,
             boots_key=boots_key,
             rune_as_bonus=rune_as_bonus,
             keystone_cls=keystone_cls,
             sub_rune_cls=sub_rune_cls,
+            rune_lifesteal=rune_lifesteal,
         )
         self.cache = {}
         self.hits = 0
@@ -345,12 +357,14 @@ def _fmt_items(seq):
 
 def print_scenario(label, out, cache_stats, gamma=None,
                    doran_key="doranbow", boots_key="glutton", rune_as_bonus=0.0,
-                   keystone_cls=LethalTempo, sub_rune_cls=_SUB_RUNE_DEFAULT):
+                   keystone_cls=LethalTempo, sub_rune_cls=_SUB_RUNE_DEFAULT,
+                   rune_lifesteal=0.0):
     """한 receding-horizon 시나리오의 궤적·코어별 선택·대안을 표로 출력한다.
 
     회복·생존성 모두 물리/마법/고정 3축이며 단위는 각 피해 속성 기준 유효 체력이다
     (회복량 × (100+저항)/100). 원시 회복량은 고정 열과 같다.
     doran_key/boots_key 는 EHP 계산에만 쓰이며 기본값은 베인 8시나리오 고정 패키지다.
+    rune_lifesteal 은 회복 열을 만드는 재시뮬에 넘기는 핏빛길 피흡이다(DPS 열과 무관).
     """
     if gamma is None:
         gamma = GAMMA
@@ -392,7 +406,7 @@ def print_scenario(label, out, cache_stats, gamma=None,
         _dps, _gold, sustain = simulate_vayne_core_path(
             list(equipped), tier, doran_key=doran_key, boots_key=boots_key,
             rune_as_bonus=rune_as_bonus, keystone_cls=keystone_cls,
-            sub_rune_cls=sub_rune_cls, return_sustain=True,
+            sub_rune_cls=sub_rune_cls, return_sustain=True, rune_lifesteal=rune_lifesteal,
         )
         healing = sustain["total_healing"]
         heal_axes = healing_effective(healing, ehp)   # 축별 유효체력 단위로 환산
@@ -428,19 +442,22 @@ def print_scenario(label, out, cache_stats, gamma=None,
 
 
 def _run_scenarios(scenarios, gamma):
-    """룬·패키지 시나리오들을 receding-horizon으로 탐색해 결과 표를 출력한다."""
-    for label, keystone, sub_rune, rune_as in scenarios:
+    """룬·패키지 시나리오들을 receding-horizon으로 탐색해 결과 표를 출력한다.
+
+    scenarios 의 각 항목 = (라벨, 키스톤, 보조룬, 전설룬 공속, 전설룬 피흡).
+    """
+    for label, keystone, sub_rune, rune_as, rune_lifesteal in scenarios:
         started_at = time.time()
         cache = SimCache(
             keystone, sub_rune, doran_key="doranbow",
-            boots_key="glutton", rune_as_bonus=rune_as,
+            boots_key="glutton", rune_as_bonus=rune_as, rune_lifesteal=rune_lifesteal,
         )
         out = solve_greedy(cache, gamma=gamma)
         elapsed = time.time() - started_at
         print_scenario(
             label, out, {"hits": cache.hits, "misses": cache.misses}, gamma=gamma,
             doran_key="doranbow", boots_key="glutton", rune_as_bonus=rune_as,
-            keystone_cls=keystone, sub_rune_cls=sub_rune,
+            keystone_cls=keystone, sub_rune_cls=sub_rune, rune_lifesteal=rune_lifesteal,
         )
         print(f"[elapsed] {elapsed:.1f}s")
 
@@ -453,17 +470,19 @@ def main(gamma=None):
     """
     if gamma is None:
         gamma = GAMMA
+    bl = BLOODLINE_LIFESTEAL
     scenarios = [
         # 출력 정책: 치속 → 집공, 각 룬에서 핏빛길 → 민첩함,
         # 각 패키지에서 체력차 극복 → 최후의 일격.
-        ("치명적속도 + 핏빛길 + 체력차 극복 (Bow+Glut)", LethalTempo, CutDown, 0.0),
-        ("치명적속도 + 핏빛길 + 최후의 일격 (Bow+Glut)", LethalTempo, CoupDeGrace, 0.0),
-        ("치명적속도 + 민첩함 + 체력차 극복 (Bow+Glut)", LethalTempo, CutDown, 0.18),
-        ("치명적속도 + 민첩함 + 최후의 일격 (Bow+Glut)", LethalTempo, CoupDeGrace, 0.18),
-        ("집중공격 + 핏빛길 + 체력차 극복 (Bow+Glut)", PressTheAttack, CutDown, 0.0),
-        ("집중공격 + 핏빛길 + 최후의 일격 (Bow+Glut)", PressTheAttack, CoupDeGrace, 0.0),
-        ("집중공격 + 민첩함 + 체력차 극복 (Bow+Glut)", PressTheAttack, CutDown, 0.18),
-        ("집중공격 + 민첩함 + 최후의 일격 (Bow+Glut)", PressTheAttack, CoupDeGrace, 0.18),
+        # 마지막 두 값 = 전설룬 공속·피흡(핏빛길 0·6.75%, 민첩함 18%·0).
+        ("치명적속도 + 핏빛길 + 체력차 극복 (Bow+Glut)", LethalTempo, CutDown, 0.0, bl),
+        ("치명적속도 + 핏빛길 + 최후의 일격 (Bow+Glut)", LethalTempo, CoupDeGrace, 0.0, bl),
+        ("치명적속도 + 민첩함 + 체력차 극복 (Bow+Glut)", LethalTempo, CutDown, 0.18, 0.0),
+        ("치명적속도 + 민첩함 + 최후의 일격 (Bow+Glut)", LethalTempo, CoupDeGrace, 0.18, 0.0),
+        ("집중공격 + 핏빛길 + 체력차 극복 (Bow+Glut)", PressTheAttack, CutDown, 0.0, bl),
+        ("집중공격 + 핏빛길 + 최후의 일격 (Bow+Glut)", PressTheAttack, CoupDeGrace, 0.0, bl),
+        ("집중공격 + 민첩함 + 체력차 극복 (Bow+Glut)", PressTheAttack, CutDown, 0.18, 0.0),
+        ("집중공격 + 민첩함 + 최후의 일격 (Bow+Glut)", PressTheAttack, CoupDeGrace, 0.18, 0.0),
     ]
     _run_scenarios(scenarios, gamma)
 

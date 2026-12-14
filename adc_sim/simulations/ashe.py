@@ -3,12 +3,8 @@ import matplotlib.pyplot as plt
 # import os # JSON 저장 제거
 # from datetime import datetime # JSON 저장 제거
 from adc_sim.champion import Ashe, Jinx, Target
-from adc_sim.core_items import (
-    KrakenSlayer, InfinityEdge, BladeOfRuinedKing,
-    TheCollector, YunTalWildarrows, PhantomDancer, HextechScopeC44, Stormrazor, RunaansHurricane, StatikkShiv,
-    GuinsoosRageblade, Bloodthirster, LordDominiksRegards,
-    EssenceReaver, DemonHunterCrossbow
-)
+# 2026-12-15: 수동 아이템 세트 get_1core_item_set~get_5core_item_set 를 지우면서 그쪽만 쓰던
+# core_items 클래스 import 도 걷어냈다(아무도 부르지 않음 — 사용자 승인). 아이템은 create_item_from_key 로 만든다.
 from adc_sim.utility_items import BerserkerGreaves
 from adc_sim.settings import (
     SIMULATION_SETTINGS, CORE_WEIGHTS_RAW, CORE_WEIGHTS_LABEL, DEFAULT_DISCOUNT_GAMMA,
@@ -64,18 +60,22 @@ from adc_sim.data.items_data import DORAN_OPTIONS, DORAN_SHORT, ADC_PACKAGES, pe
 
 
 def simulate_ashe_core_path(core_item_keys, core_tier, doran_key=None, boots_key="berserker",
-                            rune_as_bonus=0.0, return_sustain=False):
+                            rune_as_bonus=0.0, return_sustain=False, rune_lifesteal=0.0):
     """Simulate Ashe DPS and total gold for the given core progression.
 
     doran_key: 시작 도란 아이템(검/활). None이면 미포함.
     boots_key: 신발(기본 광전사). rune_as_bonus: 공속 룬(민첩함 등)의 평타 공속 가산(골드 무료).
     return_sustain=True 면 3번째 값으로 피흡 집계(engine.sustain_metrics)를 반환한다.
+    rune_lifesteal: 전설룬 핏빛길의 생명력 흡수(패키지의 bloodline_lifesteal). 회복량에만 들어가고
+        DPS 는 비트 단위로 그대로다(engine 이 champion.rune_lifesteal 을 읽는다 — 유나라·카이사 시뮬과
+        같은 규약, 사용자 승인 2026-12-15).
     """
     target = build_target_for_core(core_tier)
     level_cfg = CORE_ASHE_LEVELS[core_tier]
     ashe = Ashe(level=level_cfg["level"], q_level=level_cfg["q_level"])
     ashe.set_rune(LethalTempo())
     ashe.set_sub_rune(CutDown())
+    ashe.rune_lifesteal = rune_lifesteal   # 핏빛길 — 회복 집계에만 쓰인다
 
     core_items = []
     for idx, key in enumerate(core_item_keys, start=1):
@@ -293,326 +293,6 @@ def get_ashe_4core_top1_build(rank_by="dpg"):
 # 과거 여기 있던 중복 get_yunara_4core_top1_build 는 제거(미사용·혼란 방지).
 
 
-# 1코어 아이템 세트 생성 함수
-def get_1core_item_set(set_name):
-    # 1. Yun(10)
-    if set_name == "Set1":
-        return [BerserkerGreaves(), YunTalWildarrows(crit=0.10)]
-    # 2. Yun(5)
-    elif set_name == "Set2":
-        return [BerserkerGreaves(), YunTalWildarrows(crit=0.05)]
-    # 3. Yun(0)
-    elif set_name == "Set3":
-        return [BerserkerGreaves(), YunTalWildarrows(crit=0.0)]
-    # 4. Yun(15)
-    elif set_name == "Set4":
-        return [BerserkerGreaves(), YunTalWildarrows(crit=0.15)]
-    # 5. Yun(20)
-    elif set_name == "Set5":
-        return [BerserkerGreaves(), YunTalWildarrows(crit=0.20)]
-    # 6. Yun(25)
-    elif set_name == "Set6":
-        return [BerserkerGreaves(), YunTalWildarrows(crit=0.25)]
-    # 7. Krk
-    elif set_name == "Set7":
-        return [BerserkerGreaves(), KrakenSlayer()]
-    # 8. Bot
-    elif set_name == "Set8":
-        return [BerserkerGreaves(), BladeOfRuinedKing()]
-    # 9. Bot(AS18)
-    elif set_name == "Set9":
-        bot = BladeOfRuinedKing()
-        bot.stats['as'] += 0.18
-        bot.name = "BotRK (AS+18%)"
-        return [BerserkerGreaves(), bot]
-    # 10. Storm
-    elif set_name == "Set10":
-        return [BerserkerGreaves(), Stormrazor()]
-    # 11. Shiv
-    elif set_name == "Set11":
-        return [BerserkerGreaves(), StatikkShiv()]
-    # 12. C44
-    elif set_name == "Set12":
-        return [BerserkerGreaves(), HextechScopeC44()]
-    # 13. IE
-    elif set_name == "Set13":
-        return [BerserkerGreaves(), InfinityEdge()]
-    return []
-
-# 2코어 아이템 세트 생성 함수
-def get_2core_item_set(set_name):
-    # 1. Yun(25) + Storm
-    if set_name == "Set1":
-        return [BerserkerGreaves(), YunTalWildarrows(crit=0.25), Stormrazor()]
-    # 2. Yun(25) + Krk
-    elif set_name == "Set2":
-        return [BerserkerGreaves(), YunTalWildarrows(crit=0.25), KrakenSlayer()]
-    # 3. Yun(25) + Bot
-    elif set_name == "Set3":
-        return [BerserkerGreaves(), YunTalWildarrows(crit=0.25), BladeOfRuinedKing()]
-    # 4. Yun(25) + Shiv
-    elif set_name == "Set4":
-        return [BerserkerGreaves(), YunTalWildarrows(crit=0.25), StatikkShiv()]
-    # 5. Yun(25) + PD
-    elif set_name == "Set5":
-        return [BerserkerGreaves(), YunTalWildarrows(crit=0.25), PhantomDancer()]
-    # 6. Yun(25) + Runaan
-    elif set_name == "Set6":
-        return [BerserkerGreaves(), YunTalWildarrows(crit=0.25), RunaansHurricane()]
-    # 7. Yun(25) + C44
-    elif set_name == "Set7":
-        return [BerserkerGreaves(), YunTalWildarrows(crit=0.25), HextechScopeC44()]
-    # 8. Krk + Yun(15)
-    elif set_name == "Set8":
-        return [BerserkerGreaves(), KrakenSlayer(), YunTalWildarrows(crit=0.15)]
-    # 9. Krk + Bot
-    elif set_name == "Set9":
-        return [BerserkerGreaves(), KrakenSlayer(), BladeOfRuinedKing()]
-    # 10. Krk + PD
-    elif set_name == "Set10":
-        return [BerserkerGreaves(), KrakenSlayer(), PhantomDancer()]
-    # 11. Krk + Runaan
-    elif set_name == "Set11":
-        return [BerserkerGreaves(), KrakenSlayer(), RunaansHurricane()]
-    # 12. Krk + Storm
-    elif set_name == "Set12":
-        return [BerserkerGreaves(), KrakenSlayer(), Stormrazor()]
-    # 13. Krk + C44
-    elif set_name == "Set13":
-        return [BerserkerGreaves(), KrakenSlayer(), HextechScopeC44()]
-    # 14. Bot(AS18) + Storm
-    elif set_name == "Set14":
-        bot = BladeOfRuinedKing()
-        bot.stats['as'] += 0.18
-        bot.name = "BotRK (AS+18%)"
-        return [BerserkerGreaves(), bot, Stormrazor()]
-    # 15. Bot(AS18) + Shiv
-    elif set_name == "Set15":
-        bot = BladeOfRuinedKing()
-        bot.stats['as'] += 0.18
-        bot.name = "BotRK (AS+18%)"
-        return [BerserkerGreaves(), bot, StatikkShiv()]
-    # 16. Bot(AS18) + PD
-    elif set_name == "Set16":
-        bot = BladeOfRuinedKing()
-        bot.stats['as'] += 0.18
-        bot.name = "BotRK (AS+18%)"
-        return [BerserkerGreaves(), bot, PhantomDancer()]
-    # 17. Bot(AS18) + Runaan
-    elif set_name == "Set17":
-        bot = BladeOfRuinedKing()
-        bot.stats['as'] += 0.18
-        bot.name = "BotRK (AS+18%)"
-        return [BerserkerGreaves(), bot, RunaansHurricane()]
-    # 18. Bot(AS18) + C44
-    elif set_name == "Set18":
-        bot = BladeOfRuinedKing()
-        bot.stats['as'] += 0.18
-        bot.name = "BotRK (AS+18%)"
-        return [BerserkerGreaves(), bot, HextechScopeC44()]
-    # 19. Bot(AS18) + Yun(15)
-    elif set_name == "Set19":
-        bot = BladeOfRuinedKing()
-        bot.stats['as'] += 0.18
-        bot.name = "BotRK (AS+18%)"
-        return [BerserkerGreaves(), bot, YunTalWildarrows(crit=0.15)]
-    return []
-
-# 3코어 아이템 세트 생성 함수
-def get_3core_item_set(set_name):
-    # 1. Col+Yun+IE
-    if set_name == "Set1":
-        return [TheCollector(), YunTalWildarrows(crit=0.25), InfinityEdge(), BerserkerGreaves()]
-    # 2. Col+Yun+LDR
-    elif set_name == "Set2":
-        return [TheCollector(), YunTalWildarrows(crit=0.25), LordDominiksRegards(), BerserkerGreaves()]
-    # 3. Krk+PD+IE
-    elif set_name == "Set3":
-        return [KrakenSlayer(), PhantomDancer(), InfinityEdge(), BerserkerGreaves()]
-    # 4. Krk+PD+LDR
-    elif set_name == "Set4":
-        return [KrakenSlayer(), PhantomDancer(), LordDominiksRegards(), BerserkerGreaves()]
-    # 5. Krk+Bot+Gui
-    elif set_name == "Set5":
-        return [KrakenSlayer(), BladeOfRuinedKing(), GuinsoosRageblade(), BerserkerGreaves()]
-    # 6. Krk+Bot+LDR
-    elif set_name == "Set6":
-        return [KrakenSlayer(), BladeOfRuinedKing(), LordDominiksRegards(), BerserkerGreaves()]
-    # 7. Yun+Krk+LDR
-    elif set_name == "Set7":
-        return [YunTalWildarrows(crit=0.25), KrakenSlayer(), LordDominiksRegards(), BerserkerGreaves()]
-    # 8. Krk+BT(AS18)+LDR
-    elif set_name == "Set8":
-        bt = Bloodthirster()
-        bt.stats['as'] = 0.18
-        bt.name = "Bloodthirster (AS+18%)"
-        return [KrakenSlayer(), bt, LordDominiksRegards(), BerserkerGreaves()]
-    # 9. Yun+Krk+IE
-    elif set_name == "Set9":
-        return [YunTalWildarrows(crit=0.25), KrakenSlayer(), InfinityEdge(), BerserkerGreaves()]
-    # 10. ER+DHC+IE
-    elif set_name == "Set10":
-        return [EssenceReaver(), DemonHunterCrossbow(), InfinityEdge(), BerserkerGreaves()]
-    # 11. ER+DHC+LDR
-    elif set_name == "Set11":
-        return [EssenceReaver(), DemonHunterCrossbow(), LordDominiksRegards(), BerserkerGreaves()]
-    # 12. ER+Yun+IE
-    elif set_name == "Set12":
-        return [EssenceReaver(), YunTalWildarrows(crit=0.25), InfinityEdge(), BerserkerGreaves()]
-    # 13. ER+Yun+LDR
-    elif set_name == "Set13":
-        return [EssenceReaver(), YunTalWildarrows(crit=0.25), LordDominiksRegards(), BerserkerGreaves()]
-    # 14. Yun+Krk+C44
-    elif set_name == "Set14":
-        return [YunTalWildarrows(crit=0.25), KrakenSlayer(), HextechScopeC44(), BerserkerGreaves()]
-    # 15. ER+Yun+C44
-    elif set_name == "Set15":
-        return [EssenceReaver(), YunTalWildarrows(crit=0.25), HextechScopeC44(), BerserkerGreaves()]
-    # 16. Bot(AD5.4, AS8)+Yun+LDR
-    elif set_name == "Set16":
-        bot = BladeOfRuinedKing()
-        bot.stats['ad'] += 5.4
-        bot.stats['as'] += 0.08
-        bot.name = "BotRK (AD+5.4, AS+8%)"
-        return [bot, YunTalWildarrows(crit=0.25), LordDominiksRegards(), BerserkerGreaves()]
-    # 17. Bot(AD5.4, AS8)+Yun+IE
-    elif set_name == "Set17":
-        bot = BladeOfRuinedKing()
-        bot.stats['ad'] += 5.4
-        bot.stats['as'] += 0.08
-        bot.name = "BotRK (AD+5.4, AS+8%)"
-        return [bot, YunTalWildarrows(crit=0.25), InfinityEdge(), BerserkerGreaves()]
-    # 18. Bot(AS18)+Yun+LDR
-    elif set_name == "Set18":
-        bot = BladeOfRuinedKing()
-        bot.stats['as'] += 0.18
-        bot.name = "BotRK (AS+18%)"
-        return [bot, YunTalWildarrows(crit=0.25), LordDominiksRegards(), BerserkerGreaves()]
-    # 19. Bot(AS18)+Yun+IE
-    elif set_name == "Set19":
-        bot = BladeOfRuinedKing()
-        bot.stats['as'] += 0.18
-        bot.name = "BotRK (AS+18%)"
-        return [bot, YunTalWildarrows(crit=0.25), InfinityEdge(), BerserkerGreaves()]
-    # 20. Bot(AS18)+ER+LDR
-    elif set_name == "Set20":
-        bot = BladeOfRuinedKing()
-        bot.stats['as'] += 0.18
-        bot.name = "BotRK (AS+18%)"
-        return [bot, EssenceReaver(), LordDominiksRegards(), BerserkerGreaves()]
-    # 21. Bot(AS18)+ER+IE
-    elif set_name == "Set21":
-        bot = BladeOfRuinedKing()
-        bot.stats['as'] += 0.18
-        bot.name = "BotRK (AS+18%)"
-        return [bot, EssenceReaver(), InfinityEdge(), BerserkerGreaves()]
-    # 22. Bot(AD5.4, AS8)+ER+LDR
-    elif set_name == "Set22":
-        bot = BladeOfRuinedKing()
-        bot.stats['ad'] += 5.4
-        bot.stats['as'] += 0.08
-        bot.name = "BotRK (AD+5.4, AS+8%)"
-        return [bot, EssenceReaver(), LordDominiksRegards(), BerserkerGreaves()]
-    # 23. Bot(AD5.4, AS8)+ER+IE
-    elif set_name == "Set23":
-        bot = BladeOfRuinedKing()
-        bot.stats['ad'] += 5.4
-        bot.stats['as'] += 0.08
-        bot.name = "BotRK (AD+5.4, AS+8%)"
-        return [bot, EssenceReaver(), InfinityEdge(), BerserkerGreaves()]
-    # 24. C44+Yun+LDR
-    elif set_name == "Set24":
-        return [HextechScopeC44(), YunTalWildarrows(crit=0.25), LordDominiksRegards(), BerserkerGreaves()]
-    # 25. C44+PD+LDR
-    elif set_name == "Set25":
-        return [HextechScopeC44(), PhantomDancer(), LordDominiksRegards(), BerserkerGreaves()]
-    # 26. C44+PD+IE
-    elif set_name == "Set26":
-        return [HextechScopeC44(), PhantomDancer(), InfinityEdge(), BerserkerGreaves()]
-    # 27. C44+Yun+IE
-    elif set_name == "Set27":
-        return [HextechScopeC44(), YunTalWildarrows(crit=0.25), InfinityEdge(), BerserkerGreaves()]
-    # 28. Storm+Yun+LDR
-    elif set_name == "Set28":
-        return [Stormrazor(), YunTalWildarrows(crit=0.25), LordDominiksRegards(), BerserkerGreaves()]
-    return []
-
-# 4코어 아이템 세트 생성 함수
-def get_4core_item_set(set_name):
-    # 1. ER+DHC+IE+LDR (유행하는 정수 애쉬 빌드)
-    if set_name == "Set1":
-        return [EssenceReaver(), DemonHunterCrossbow(), InfinityEdge(), LordDominiksRegards(), BerserkerGreaves()]
-    # 2. Krk+PD+IE+LDR (기존 크라켄 빌드)
-    elif set_name == "Set2":
-        return [KrakenSlayer(), PhantomDancer(), InfinityEdge(), LordDominiksRegards(), BerserkerGreaves()]
-    # 3. Yun+PD+IE+LDR (기존 윤탈 빌드)
-    elif set_name == "Set3":
-        return [YunTalWildarrows(crit=0.25), PhantomDancer(), InfinityEdge(), LordDominiksRegards(), BerserkerGreaves()]
-    # 4. Yun+Krk+IE+LDR (dps 빌드)
-    elif set_name == "Set4":
-        return [YunTalWildarrows(crit=0.25), KrakenSlayer(), InfinityEdge(), LordDominiksRegards(), BerserkerGreaves()]
-    # 5. ER+Yun+LDR+IE (정수 애쉬 변형 빌드)
-    elif set_name == "Set5":
-        return [EssenceReaver(), YunTalWildarrows(crit=0.25), LordDominiksRegards(), InfinityEdge(), BerserkerGreaves()]
-    # 6. Yun+Bot(AS18)+IE+LDR (몰왕 포함 dps 빌드 1)
-    elif set_name == "Set6":
-        bot = BladeOfRuinedKing()
-        bot.stats['as'] += 0.18
-        bot.name = "BotRK (AS+18%)"
-        return [YunTalWildarrows(crit=0.25), bot, InfinityEdge(), LordDominiksRegards(), BerserkerGreaves()]
-    # 7. Yun+Bot(AD5.4, AS8)+IE+LDR (몰왕 포함 dps 빌드 2)
-    elif set_name == "Set7":
-        bot = BladeOfRuinedKing()
-        bot.stats['ad'] += 5.4
-        bot.stats['as'] += 0.08
-        bot.name = "BotRK (AD+5.4, AS+8%)"
-        return [YunTalWildarrows(crit=0.25), bot, InfinityEdge(), LordDominiksRegards(), BerserkerGreaves()]
-    return []
-
-# 5코어 아이템 세트 생성 함수
-def get_5core_item_set(set_name):
-    # 1. Yun + PD + LDR + IE + BTc
-    if set_name == "Set1":
-        return [YunTalWildarrows(crit=0.25), PhantomDancer(), LordDominiksRegards(), InfinityEdge(), Bloodthirster(), BerserkerGreaves()]
-    # 2. Yun + PD + LDR + IE + BotRK
-    elif set_name == "Set2":
-        return [YunTalWildarrows(crit=0.25), PhantomDancer(), LordDominiksRegards(), InfinityEdge(), BladeOfRuinedKing(), BerserkerGreaves()]
-    # 3. Yun + PD + LDR + IE + Krk
-    elif set_name == "Set3":
-        return [YunTalWildarrows(crit=0.25), PhantomDancer(), LordDominiksRegards(), InfinityEdge(), KrakenSlayer(), BerserkerGreaves()]
-    # 4. Krk + PD + LDR + IE + BT
-    elif set_name == "Set4":
-        return [KrakenSlayer(), PhantomDancer(), LordDominiksRegards(), InfinityEdge(), Bloodthirster(), BerserkerGreaves()]
-    # 5. Krk + PD + LDR + IE + C44
-    elif set_name == "Set5":
-        return [KrakenSlayer(), PhantomDancer(), LordDominiksRegards(), InfinityEdge(), HextechScopeC44(), BerserkerGreaves()]
-    # 6. ER + DHC + LDR + IE + BT
-    elif set_name == "Set6":
-        return [EssenceReaver(), DemonHunterCrossbow(), LordDominiksRegards(), InfinityEdge(), Bloodthirster(), BerserkerGreaves()]
-    # 7. ER + DHC + LDR + IE + BotRK
-    elif set_name == "Set7":
-        return [EssenceReaver(), DemonHunterCrossbow(), LordDominiksRegards(), InfinityEdge(), BladeOfRuinedKing(), BerserkerGreaves()]
-    # 8. Yun + Krk + LDR + IE + C44
-    elif set_name == "Set8":
-        return [YunTalWildarrows(crit=0.25), KrakenSlayer(), LordDominiksRegards(), InfinityEdge(), HextechScopeC44(), BerserkerGreaves()]
-    # 9. ER + Yun + LDR + IE + C44
-    elif set_name == "Set9":
-        return [EssenceReaver(), YunTalWildarrows(crit=0.25), LordDominiksRegards(), InfinityEdge(), HextechScopeC44(), BerserkerGreaves()]
-    # 10. ER + Yun + LDR + IE + BT
-    elif set_name == "Set10":
-        return [EssenceReaver(), YunTalWildarrows(crit=0.25), LordDominiksRegards(), InfinityEdge(), Bloodthirster(), BerserkerGreaves()]
-    # 11. ER + Yun + LDR + IE + BotRK
-    elif set_name == "Set11":
-        return [EssenceReaver(), YunTalWildarrows(crit=0.25), LordDominiksRegards(), InfinityEdge(), BladeOfRuinedKing(), BerserkerGreaves()]
-    # 12. Yun + Bot(AS18) + LDR + IE + C44
-    elif set_name == "Set12":
-        bot = BladeOfRuinedKing()
-        bot.stats['as'] += 0.18
-        bot.name = "BotRK (AS+18%)"
-        return [YunTalWildarrows(crit=0.25), bot, LordDominiksRegards(), InfinityEdge(), HextechScopeC44(), BerserkerGreaves()]
-    return []
-
-
 GAMMA = DEFAULT_DISCOUNT_GAMMA
 HORIZON = 5
 CORE1_CANDIDATES = ["kraken", "yuntal25", "storm", "c44", "bot", "guinsoo", "terminus"]
@@ -642,12 +322,17 @@ ITEM_SHORT = {
 class SimCache:
     """아이템 집합과 윤탈 구매 시점을 키로 애쉬 DPS·골드를 메모이즈한다."""
 
-    def __init__(self, doran_key, boots_key, rune_as_bonus):
-        """시작 패키지를 고정한 애쉬 receding-horizon 캐시를 초기화한다."""
+    def __init__(self, doran_key, boots_key, rune_as_bonus, rune_lifesteal=0.0):
+        """시작 패키지를 고정한 애쉬 receding-horizon 캐시를 초기화한다.
+
+        rune_lifesteal: 핏빛길 피흡(회복 전용). DPS·골드만 캐시하므로 값에는 영향이 없고,
+        패키지 설정을 한 곳에 모아 두려고 같이 넘긴다(유나라 SimCache 와 같은 규약).
+        """
         self.kw = {
             "doran_key": doran_key,
             "boots_key": boots_key,
             "rune_as_bonus": rune_as_bonus,
+            "rune_lifesteal": rune_lifesteal,
         }
         self.cache = {}
         self.hits = 0
@@ -755,11 +440,13 @@ def solve_greedy(cache, gamma=None, horizon=HORIZON, top_alt=3):
 
 
 def print_scenario(label, out, cache, gamma=None,
-                   doran_key="doranblade", boots_key="berserker", rune_as_bonus=0.0):
+                   doran_key="doranblade", boots_key="berserker", rune_as_bonus=0.0,
+                   rune_lifesteal=0.0):
     """애쉬 receding-horizon 최종 궤적과 슬롯별 선택·대안을 출력한다.
 
     회복·생존성은 물리/마법/고정 3축이며 단위는 각 피해 속성 기준 유효 체력이다
     (회복량 × (100+저항)/100). 생존성 = 유효체력 + 회복 환산.
+    rune_lifesteal 은 회복 열을 만드는 재시뮬에 넘기는 핏빛길 피흡이다(DPS 열과 무관).
     """
     if gamma is None:
         gamma = GAMMA
@@ -782,7 +469,7 @@ def print_scenario(label, out, cache, gamma=None,
         )
         _dps, _gold, sustain = simulate_ashe_core_path(
             list(equipped), tier, doran_key=doran_key, boots_key=boots_key,
-            rune_as_bonus=rune_as_bonus, return_sustain=True,
+            rune_as_bonus=rune_as_bonus, return_sustain=True, rune_lifesteal=rune_lifesteal,
         )
         heal_axes = healing_effective(sustain["total_healing"], ehp)
         surv = survivability(ehp, sustain["total_healing"])
@@ -806,10 +493,13 @@ def main(gamma=None):
     if gamma is None:
         gamma = GAMMA
     for package in ADC_PACKAGES:
-        cache = SimCache(package["doran"], package["boots"], package["rune_as"])
+        # 핏빛길을 든 패키지(A)면 그 피흡을 시뮬에 넘긴다(회복량·생존성 전용, DPS 불변).
+        rune_lifesteal = package.get("bloodline_lifesteal", 0.0)
+        cache = SimCache(package["doran"], package["boots"], package["rune_as"],
+                         rune_lifesteal=rune_lifesteal)
         print_scenario(package["label"], solve_greedy(cache, gamma=gamma), cache, gamma=gamma,
                        doran_key=package["doran"], boots_key=package["boots"],
-                       rune_as_bonus=package["rune_as"])
+                       rune_as_bonus=package["rune_as"], rune_lifesteal=rune_lifesteal)
 
 
 # --- 교체 전 메인 실행부(호환 모드) ---

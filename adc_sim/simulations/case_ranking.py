@@ -13,6 +13,7 @@
 
 현재 챔피언 설정은 Ashe 기준(레벨표/타깃/패키지). 일반화 시 파라미터화.
 """
+from adc_sim import utility_items
 from adc_sim.champion import Ashe
 from adc_sim.runes import LethalTempo, CutDown
 from adc_sim.engine import run_simulation
@@ -24,8 +25,33 @@ from adc_sim.simulations.ashe import CORE_ASHE_LEVELS, build_target_for_core
 
 
 # ── 풀 도출 / 슬롯 제약 ─────────────────────────────────────────────────────
+def _is_starter_or_boots(key):
+    """시작템·신발인지. 동작 클래스가 utility_items(시작 아이템·장화 모듈)에 정의돼 있으면 그렇다.
+
+    그 모듈이 import 해 온 이름(베이스 `Item` 등)은 세지 않는다.
+    """
+    cls = getattr(utility_items, ITEMS[key]["behavior"], None)
+    return cls is not None and getattr(cls, "__module__", None) == utility_items.__name__
+
+
+def _has_attack_stat(key):
+    """애쉬 평타 피해 모델이 쓰는 공격 스탯(sim_settings.POOL_ATTACK_STATS)이 하나라도 있는지."""
+    stats = ITEMS[key]["stats"]
+    return any(stats.get(stat, 0) for stat in ss.POOL_ATTACK_STATS)
+
+
 def dps_pool():
-    return [k for k in ITEMS if k not in ss.NON_DPS_KEYS]
+    """케이스 랭킹 DPS 후보 풀(ITEMS 순서 유지).
+
+    NON_DPS_KEYS(방어 슬롯·중복 키)를 빼고, 시작템·신발과 공격 스탯이 없는 아이템(AP 전용·방어 전용)을
+    규칙으로 뺀다. 공격 스탯이 없어도 POOL_AP_ITEMS_KEPT 는 남긴다. 사용자 승인 2026-12-15.
+    """
+    return [
+        k for k in ITEMS
+        if k not in ss.NON_DPS_KEYS
+        and not _is_starter_or_boots(k)
+        and (_has_attack_stat(k) or k in ss.POOL_AP_ITEMS_KEPT)
+    ]
 
 
 def allowed_at_slot(key, slot):
