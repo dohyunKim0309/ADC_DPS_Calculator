@@ -201,7 +201,7 @@
 - `@dataclass(frozen=True) class BuildStats`: `champion_key: str`, `position: str`, `version: str`(OP.GG 데이터 패치 "16.24"),
   `core: tuple[int, ...]`, `boots: tuple[int, ...]`, `starter: tuple[int, ...]`,
   `later: tuple[tuple[int, ...], ...]`(4·5·6번째 순번마다 후보 아이템 id 를 응답 순서대로 — 픽스처면
-  `((3031, 6697, 6676), (3036, 3094, 3031), (3094, 3026, 3036))`), `sample: int`, `win_rate: float`,
+  `((3036, 3094, 3031), (3094, 3026, 3036), (3026, 3072, 3095))` — 헤더 필드 순서상 [3031, 6697, 6676] 은 `last_items` 다), `sample: int`, `win_rate: float`,
   `fetched_at: float`, `stale: bool = False`.
 - `opgg_champion_name(name_en: str) -> str` — `"Miss Fortune"`→`"MISS_FORTUNE"`, `"Kai'Sa"`→`"KAISA"`, `"Jhin"`→`"JHIN"`.
 - `opgg_position(live_position: str) -> str | None` — BOTTOM→adc, UTILITY→support, MIDDLE→mid, JUNGLE→jungle, TOP→top, 그 외 None.
@@ -228,9 +228,9 @@
 
 - [ ] **Step 1: 실패하는 테스트**
   - `test_parse_compact_jhin`: 픽스처 → `["champion"] == "진"`, `["data"]["core_items"]["ids"] == [6697, 3046, 3031]`,
-    `["data"]["boots"]["ids"] == [3009]`, `["data"]["fourth_items"][0]["ids"] == [3031]`, `["data"]["trends"]["pick"]["version"] == "16.24"`,
+    `["data"]["boots"]["ids"] == [3009]`, `["data"]["fourth_items"][0]["ids"] == [3036]`, `["data"]["trends"]["pick"]["version"] == "16.24"`,
     `["data"]["summary"]["average_stats"]["play"] == 180746`.
-  - `test_build_stats_from_fixture`: core (6697, 3046, 3031), boots (3009,), later[0] == (3031, 6697, 6676), sample 180746, version "16.24".
+  - `test_build_stats_from_fixture`: core (6697, 3046, 3031), boots (3009,), later[0] == (3036, 3094, 3031), sample 180746, version "16.24".
   - `test_opgg_names_and_positions`: 위 이름 셋과 포지션 다섯 + `""`·`"NONE"` → None.
   - `test_client_session_flow`: 가짜 transport 가 받은 메서드 순서 == ["initialize", "notifications/initialized", "tools/call"],
     두 번째부터 `Mcp-Session-Id` 헤더가 있다. SSE 본문도 같은 결과로 해석된다.
@@ -286,7 +286,7 @@
   - `test_owned_long_sword_discounts_component`: 보유 [3134, 1036]·골드 800 → (3133,) 700.
   - `test_buy_target_when_affordable`: 보유 [3134]·골드 1800 → (6697,) 1800.
   - `test_boots_after_first_core`: 보유 [6697]·골드 2000 → 목표 3009.
-  - `test_later_items_after_core`: 보유 [6697, 3009, 3046, 3031] → 목표 6676(4번째 순번의 첫 미보유).
+  - `test_later_items_after_core`: 보유 [6697, 3009, 3046, 3031] → 목표 3036(4번째 순번의 첫 미보유, 도미닉 경의 인사).
   - `test_stats_rec_fields`: 태그 `("[통계]",)`, reason 에 "OP.GG", mdpg NaN.
   - `test_is_sr_mode`: (CLASSIC, 11)·(PRACTICETOOL, 11) 참, (ARAM, 12)·(URF, 11) 거짓.
   - `test_practice_tool_starts_loading`: `ensure("MissFortune", "", "PRACTICETOOL", 11)` → 가짜 loader 가 `live_position=""` 로 한 번 불린다.
