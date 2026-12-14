@@ -111,7 +111,7 @@
 
 ## 함정
 
-- **케이스 랭킹 풀이 54종으로 커졌다.** 아지르용 AP 아이템과 신발(sorcerer·swift·swiftmarch·ionian·crimson·gunmetal),
+- **케이스 랭킹 풀이 55종으로 커졌다**(2026-12-15 오만 포함). 아지르용 AP 아이템과 신발(sorcerer·swift·swiftmarch·ionian·crimson·gunmetal),
   doranring·zhonya 까지 `NON_DPS_KEYS` 에 안 걸려 들어간다. def@4 한 케이스의 오프닝만 141,512개(2026-12-14 계산)라
   예전의 "전체 ~45초"는 더 이상 맞지 않는다 — 실제 소요 [미확인]. 풀을 바꾸는 것은 모델 변경이라 사전 승인을 받는다.
 - **`adc_sim/simulations/ashe.py` 는 공유 인프라다.** 징크스(풀·`CORE_JINX_LEVELS`·타깃), 베인(`build_ashe_like_core_report_meta`),
@@ -139,3 +139,6 @@
 - 2026-12-13 16.24 갱신: AD 성장 3.5 → 3.0, 공속 성장 3.33 → 3.0.
 - 2026-12-14 문서 재구성: 기본 CLI 설명을 "4코어 랭킹"에서 receding-horizon 으로 고쳤다. 케이스 수 "14"를 코드 기준 28(출력 16)으로,
   윤탈 가정을 애쉬 코드 기준 10%/25% 로 고쳤다. 4코어·receding-horizon 결론을 처음 기록했다.
+- 2026-12-15 오만(`hubris`, 진 작업으로 `ITEMS` 에 새로 든 키)이 `case_ranking.dps_pool()` 에 저절로 들어가 풀이 55종이 됐다.
+  같은 2800골드의 그림자 검(`umbral`)이 AD·가속이 더 높아(60·15 vs 55·10, 물리 관통 18 같음) 순위는 바뀌지 않을 것으로 본다
+  — 케이스 랭킹을 다시 돌리지 않았다 [미확인].
