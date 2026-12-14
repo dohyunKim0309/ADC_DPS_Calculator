@@ -21,8 +21,10 @@ data:
 
 reco:
   # 즉시 ↔ 미래 손잡이는 gamma 하나다(DESIGN §4). 0 = 지금 칸 효율만, 1 = 먼 미래도 같은 무게.
-  gamma: null                 # null = adc_sim settings 의 기본(0.8)/챔피언별 오버라이드(현재 없음) 사용
-  rank_by: "mdpg"             # "mdpg" | "score"
+  gamma: null                 # null = adc_sim settings 의 기본(0.8)/챔피언별 오버라이드(현재 유나라 0.7) 사용
+  # 후보 순위 규칙. null = adc_sim settings.RANKING_RULE_OVERRIDES 를 따름(현재 유나라 "score", 나머지 "mdpg").
+  # "mdpg" = 1차 mDPG, 0.5% 이내 동률이면 score | "score" = score 하나. 값을 적으면 모든 챔피언에 그 규칙.
+  rank_by: null
   budget_s: 3.0
   target_weights: [0.5, 0.3, 0.2]
 

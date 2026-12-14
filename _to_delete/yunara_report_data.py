@@ -1,5 +1,9 @@
 # -*- coding: utf-8 -*-
-"""유나라 템트리 리포트용 파워 곡선 데이터 생성 — `docs/reports/yunara_curves.json`.
+"""[보관 2026-12-14] 유나라 리포트 v2(`tools/yunara_state_table.py` + `docs/reports/explorer_v2.template.html`)
+로 대체돼 더 이상 쓰이지 않는다. 어디서도 import 하지 않는다. 사용자 승인으로 `tools/` 에서 옮겼다.
+지우기 전 근거: mDPG 1차·상위 3 전개·고정 전개(PINNED_BY_SLOT) 규칙의 원본 구현이 여기 있다.
+
+유나라 템트리 리포트용 파워 곡선 데이터 생성 — `docs/reports/yunara_curves.json`.
 
 실행: `python -m tools.yunara_report_data [출력경로]`  (repo 루트에서, 약 2분)
 

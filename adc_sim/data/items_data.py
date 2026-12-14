@@ -66,7 +66,7 @@ BLOODLINE_LIFESTEAL = 0.0675
 # 실전 유효(viable) 조합 = 피흡 소스(피흡신발 또는 핏빛길 룬) ≥ 1.
 # **광전사+민첩함(피흡 0)은 non-viable — 어떤 스윕/랭킹에도 넣지 않는다.**
 # ADC_PACKAGES(A/B)는 기존 소비처 보존용 2조합(둘 다 유효 규칙 충족).
-# 신발·전설룬 축 스윕은 ADC_PACKAGES_VIABLE(4조합)을 쓴다 — 판금/피흡신+핏빛길 포함.
+# 신발·전설룬 축 스윕은 ADC_PACKAGES_VIABLE(5조합)을 쓴다 — 판금/피흡신+핏빛길 포함.
 ADC_PACKAGES = (
     {"key": "A", "label": "Bld+Zerk", "doran": "doranblade", "boots": "berserker", "rune_as": 0.0,
      "bloodline_lifesteal": BLOODLINE_LIFESTEAL},
@@ -80,6 +80,10 @@ ADC_PACKAGES_VIABLE = ADC_PACKAGES + (
     {"key": "C", "label": "Bow+Glut+핏빛길", "doran": "doranbow", "boots": "glutton", "rune_as": 0.0,
      "bloodline_lifesteal": BLOODLINE_LIFESTEAL},
     {"key": "D", "label": "Bld+Plated+핏빛길", "doran": "doranblade", "boots": "plated", "rune_as": 0.0,
+     "bloodline_lifesteal": BLOODLINE_LIFESTEAL},
+    # E = 도란활 + 광전사(공속신) + 핏빛길(피흡룬). 사용자 지정 2026-12-14 — 유나라 리포트의
+    # 두 번째 시작 패키지. A 와 달리 도란이 활이다(A 는 다른 챔피언 기준선이 물려 있어 그대로 둔다).
+    {"key": "E", "label": "Bow+Zerk", "doran": "doranbow", "boots": "berserker", "rune_as": 0.0,
      "bloodline_lifesteal": BLOODLINE_LIFESTEAL},
 )
 

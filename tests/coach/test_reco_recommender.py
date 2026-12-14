@@ -99,7 +99,9 @@ def test_gamma_zero_ranks_by_pure_mdpg():
     by_mdpg = [r["item"] for r in sorted(res.rows, key=lambda r: -r["half_mdpg"])]
     assert by_score == by_mdpg
     # 하프 없는 형태(완성만 산다)를 보려면 rank_by="mdpg"(완성 mDPG 1차) — 그 순위는 mdpg 내림차순.
-    res2 = R.recommend_detailed(_inp(), R.RecoConfig(gamma=0.0, tie_pct=0.0, top_n=50),
+    # 유나라 기본 규칙은 score 단일이므로 명시한다.
+    res2 = R.recommend_detailed(_inp(), R.RecoConfig(gamma=0.0, rank_by="mdpg", tie_pct=0.0,
+                                                     top_n=50),
                                 memo=A.DpsMemo())
     m = [r.mdpg_now for r in res2.recommendations]
     assert m == sorted(m, reverse=True)
@@ -108,12 +110,12 @@ def test_gamma_zero_ranks_by_pure_mdpg():
 def test_gamma_precedence(monkeypatch):
     """reco.gamma > RANKING_GAMMA_OVERRIDES > DEFAULT.
 
-    지금 설정엔 예외가 없으므로(유나라 0.7 은 2026-09-28 철회) 오버라이드 경로는 임시로 하나 넣어 검사한다.
+    유나라는 상시 0.7(2026-12-14 확정)이라 구분이 안 되므로, 오버라이드 경로는 카이사에 임시로 하나 넣어 검사한다.
     """
     assert R.resolve_gamma("Yunara") == pytest.approx(discount_gamma("yunara"))
-    monkeypatch.setitem(R.RANKING_GAMMA_OVERRIDES, "yunara", 0.7)
-    assert R.resolve_gamma("Yunara") == pytest.approx(0.7)
     assert R.resolve_gamma("KaiSa") == pytest.approx(DEFAULT_DISCOUNT_GAMMA)
+    monkeypatch.setitem(R.RANKING_GAMMA_OVERRIDES, "kaisa", 0.6)
+    assert R.resolve_gamma("KaiSa") == pytest.approx(0.6)
     assert R.resolve_gamma("Yunara", 0.3) == pytest.approx(0.3)
 
 
@@ -124,6 +126,72 @@ def test_rank_mdpg_first_with_tie_on_score():
             {"item": "c", "mdpg": 99.0, "score": 9.0}]
     assert [r["item"] for r in R._order(rows, "mdpg", 0.5)] == ["b", "a", "c"]
     assert [r["item"] for r in R._order(rows, "score", 0.5)] == ["c", "b", "a"]
+
+
+def test_rank_rule_precedence(monkeypatch):
+    """순위 규칙 우선순위는 γ 와 같다: reco.rank_by > settings.RANKING_RULE_OVERRIDES[챔프] > 기본 "mdpg".
+
+    저장소 설정상 유나라는 score 단일(2026-12-14 확정), 카이사는 기본(mDPG 1차).
+    """
+    assert R.resolve_rank_by("Yunara") == "score"
+    assert R.resolve_rank_by("KaiSa") == "mdpg"
+    assert R.resolve_rank_by("Yunara", "mdpg") == "mdpg"      # 명시 설정 > 저장소 예외
+    assert R.resolve_rank_by("KaiSa", "score") == "score"     # 명시 설정 > 저장소 기본
+    monkeypatch.setitem(R.RANKING_RULE_OVERRIDES, "kaisa", "score")
+    assert R.resolve_rank_by("KaiSa") == "score"
+    monkeypatch.delitem(R.RANKING_RULE_OVERRIDES, "yunara")
+    assert R.resolve_rank_by("Yunara") == "mdpg"
+
+
+def test_shipped_config_follows_repository_rank_rule(tmp_path):
+    """배포 default.yaml 의 reco.rank_by = null(저장소 설정을 따름). 사용자 설정의 명시값은 양방향으로 이긴다."""
+    from coach.config import load_config
+    shipped = R.RecoConfig.from_mapping(load_config(use_env=False, use_home=False).get("reco"))
+    assert shipped.rank_by is None and R.RecoConfig().rank_by is None
+    assert R.resolve_rank_by("Yunara", shipped.rank_by) == "score"
+    assert R.resolve_rank_by("KaiSa", shipped.rank_by) == "mdpg"
+    for value, champ in (("mdpg", "Yunara"), ("score", "KaiSa")):
+        p = tmp_path / f"{value}.yaml"
+        p.write_text(f"reco:\n  rank_by: {value}\n", encoding="utf-8")
+        user = R.RecoConfig.from_mapping(load_config(p).get("reco"))
+        assert R.resolve_rank_by(champ, user.rank_by) == value
+
+
+def test_rank_rules_disagree_champion_default_picks_rule():
+    """두 규칙이 1순위를 다르게 고르는 행: 유나라 기본 = score 단일, 카이사 기본 = mDPG 1차."""
+    rows = [{"item": "a", "mdpg": 100.0, "score": 1.0},
+            {"item": "b", "mdpg": 90.0, "score": 9.0}]
+    assert [r["item"] for r in R._order(rows, R.resolve_rank_by("Yunara"), 0.5)] == ["b", "a"]
+    assert [r["item"] for r in R._order(rows, R.resolve_rank_by("KaiSa"), 0.5)] == ["a", "b"]
+
+
+def test_yunara_default_scores_every_candidate():
+    """유나라 기본(score 단일)은 "mDPG 상위 score_top 개만 score" 가지치기를 쓰지 않는다 —
+    mDPG 는 낮아도 score 가 높은 후보가 계산조차 안 돼 순위에서 가려지면 안 된다.
+    명시 rank_by="mdpg" 는 기존 동작(가지치기 + mDPG 1차)을 그대로 낸다."""
+    memo = A.DpsMemo()
+    inp = _inp(components=("곡궁",))
+    cfg = R.RecoConfig(budget_s=60)
+    res = R.recommend_detailed(inp, cfg, memo=memo)
+    assert not res.partial
+    assert len(res.rows) > max(cfg.score_top, cfg.top_n)       # 가지치기가 있었다면 잘렸을 후보 수
+    assert all(r["score"] is not None for r in res.rows)
+    scores = [r["score"] for r in res.rows]
+    assert scores == sorted(scores, reverse=True)
+    explicit = R.recommend_detailed(inp, R.RecoConfig(rank_by="mdpg", budget_s=60), memo=memo)
+    assert any(r["score"] is None for r in explicit.rows)
+    best = max(r["mdpg"] for r in explicit.rows)
+    assert explicit.rows[0]["mdpg"] >= best * (1.0 - 0.5 / 100.0)
+
+
+def test_other_champion_default_keeps_mdpg_first():
+    """유나라 외(카이사) 기본은 그대로 1차 mDPG(0.5% 동률만 score) + mDPG 상위만 score 계산."""
+    res = R.recommend_detailed(_inp(champion_key="KaiSa", components=("곡궁",)),
+                               R.RecoConfig(budget_s=60), memo=A.DpsMemo())
+    assert not res.partial
+    assert any(r["score"] is None for r in res.rows)
+    best = max(r["mdpg"] for r in res.rows)
+    assert res.rows[0]["mdpg"] >= best * (1.0 - 0.5 / 100.0)
 
 
 def test_buy_now_only_on_path_affordable_superset():

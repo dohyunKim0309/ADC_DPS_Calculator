@@ -4,12 +4,14 @@
 1. 대표 타깃(targets.collapse_targets, 적 정보 없으면 저장소 아키타입) → D(S) = Σ w·DPS.
 2. 후보 x = 챔피언 저장소 풀(simulations/<champ>.CANDIDATES_BY_SLOT[현재 슬롯]) − 보유 − 순수 방어템,
    pen_rule_ok(+보유 하위템의 관통 배타) 와 칸 제한(6칸, 도란 판매 허용) 통과분.
-3. mDPG_now(x) = (D(S+x) − D(S)) / (x 완성까지 실제 낼 골드/1000)  ← 1차 순위(저장소 규약).
+3. mDPG_now(x) = (D(S+x) − D(S)) / (x 완성까지 실제 낼 골드/1000)  ← "mdpg" 규칙의 1차 순위.
 4. score(x) = max_(y,z) receding.score_combo(spec, cache, 보유, (x,y,z), …)
    = h(x) + √γ·m_full(x) + γ·V(S+x)  (h = x 하프 스텝, V = 완성템 2개 앞까지 증분 할인합).
    **저장소 함수를 그대로 호출**한다 — 라이브 상태를 `LiveCache` 로 감싸 sim/sim_half 를 제공.
-   상위 top_n(+동률) 에만 계산(순위가 mDPG 1차라 그 밖은 순위에 영향 없음). 예산 초과면 [partial].
-5. 순위: 1차 mDPG, 최고치 대비 tie_pct(0.5%) 안이면 score (rank_by="score" 면 score 만).
+   "mdpg" 규칙이면 mDPG 상위 score_top(+동률) 에만 계산(그 밖은 순위에 영향 없음), "score" 규칙이면
+   전부 계산. 예산 초과면 [partial].
+5. 순위 규칙(resolve_rank_by: reco.rank_by > settings.RANKING_RULE_OVERRIDES > 기본 "mdpg"):
+   "mdpg" = 1차 mDPG, 최고치 대비 tie_pct(0.5%) 안이면 score / "score" = score 만(현재 유나라).
 6. 지금 살 것: recipe_states.partial_states(x) 중 보유 하위템을 전부 흡수하고(경로 위),
    지금 골드로 살 수 있는 상태의 스텝 mDPG 최대. 없으면 저축(빈 튜플).
 7. 방어 열: ΔEHP → Δ생존시간(초)/1000g. 점수와 합치지 않는다.
@@ -29,7 +31,8 @@ from adc_sim.data.items_data import (
 from adc_sim.data.recipe_states import (
     COMPONENT_ARMOR_PEN_EXCLUSIVE, COMPONENT_MAGIC_PEN_EXCLUSIVE, half_core_candidates,
     partial_states)
-from adc_sim.settings import DEFAULT_DISCOUNT_GAMMA, RANKING_GAMMA_OVERRIDES
+from adc_sim.settings import (
+    DEFAULT_DISCOUNT_GAMMA, DEFAULT_RANKING_RULE, RANKING_GAMMA_OVERRIDES, RANKING_RULE_OVERRIDES)
 from adc_sim.simulations import receding
 
 from coach.reco import adapter as A
@@ -58,17 +61,19 @@ class RecoConfig:
     """추천기 설정(coach/config default.yaml 의 reco 섹션과 같은 이름).
 
     gamma:        None 이면 settings.RANKING_GAMMA_OVERRIDES → DEFAULT_DISCOUNT_GAMMA.
-    rank_by:      "mdpg"(1차 mDPG, tie_pct 안 동률이면 score) | "score".
+    rank_by:      "mdpg"(1차 mDPG, tie_pct 안 동률이면 score) | "score"(score 단일).
+                  None 이면 settings.RANKING_RULE_OVERRIDES → DEFAULT_RANKING_RULE(resolve_rank_by).
     lookahead:    x 뒤로 볼 완성템 수(DESIGN: 2).
     k:            엔진 respawn_to_full_kills (프로젝트 표준 2).
     budget_s:     시간 예산. 넘으면 남은 후보의 score 생략 + [partial].
     score_top:    score 를 계산할 mDPG 상위 후보 수(동률 묶음은 항상 포함). None = 전부.
+                  순위 규칙이 "score" 면 무시하고 전부 계산한다(mDPG 로 자르면 score 상위가 가려진다).
     lookahead_pool: y·z 후보를 단일 스텝 mDPG 상위 L 개로 제한(None = 제한 없음).
     projection:   "static"(미래 상태도 현재 레벨·타깃) | callable(n_completed, half)->Context.
     """
 
     gamma: float | None = None
-    rank_by: str = "mdpg"
+    rank_by: str | None = None
     tie_pct: float = 0.5
     top_n: int = 5
     lookahead: int = 2
@@ -130,6 +135,20 @@ def resolve_gamma(champion_key: str, config_gamma: float | None = None) -> float
         if name in RANKING_GAMMA_OVERRIDES:
             return float(RANKING_GAMMA_OVERRIDES[name])
     return float(DEFAULT_DISCOUNT_GAMMA)
+
+
+def resolve_rank_by(champion_key: str, config_rank_by: str | None = None) -> str:
+    """순위 규칙("mdpg" | "score") — resolve_gamma 와 같은 우선순위.
+
+    reco.rank_by(명시값) > settings.RANKING_RULE_OVERRIDES[챔프] > settings.DEFAULT_RANKING_RULE.
+    """
+    if config_rank_by is not None:
+        return str(config_rank_by)
+    model = A.champion_model(champion_key)
+    for name in (model.sim_module, A.resolve_champion(champion_key).lower()):
+        if name in RANKING_RULE_OVERRIDES:
+            return str(RANKING_RULE_OVERRIDES[name])
+    return str(DEFAULT_RANKING_RULE)
 
 
 # ── 후보 풀 ────────────────────────────────────────────────────────────────
@@ -362,7 +381,12 @@ def _pen_ok_with_components(keys: Sequence[str], leftover_comps: Sequence[str]) 
 
 
 def _order(rows: list[dict], rank_by: str, tie_pct: float) -> list[dict]:
-    """1차 mDPG, 최고치 대비 tie_pct% 안이면 score — tools/yunara_explorer_data._order_rows 규약."""
+    """후보 행 정렬. rank_by 는 resolve_rank_by 로 정한 값.
+
+    "score": score 하나(score 없음 = 맨 뒤, 동점이면 mDPG) — 유나라 리포트 v2 규약(2026-12-14).
+    "mdpg":  1차 mDPG, 최고치 대비 tie_pct% 안 동률 묶음만 score — tools/kaisa_explorer_data._order_rows
+             규약(유나라판은 _to_delete/yunara_explorer_data.py 로 이동).
+    """
     if not rows:
         return rows
     def sc(r):
@@ -405,6 +429,7 @@ def recommend_detailed(inp: RecoInput, config: RecoConfig | None = None, sd=None
     champ = A.resolve_champion(inp.champion_key)
     model = A.champion_model(champ)
     gamma = resolve_gamma(champ, cfg.gamma)
+    rank_by = resolve_rank_by(champ, cfg.rank_by)
     inp = replace(inp, completed=tuple(normalize_key(champ, k) for k in inp.completed))
 
     base_tags: list[str] = []
@@ -480,7 +505,8 @@ def recommend_detailed(inp: RecoInput, config: RecoConfig | None = None, sd=None
         include_last_half=cfg.include_last_half)
 
     ordered = sorted(rows, key=lambda r: -r["mdpg"])
-    if cfg.rank_by == "score" or cfg.score_top is None:
+    # score 단일 규칙이면 mDPG 로 자르지 않는다 — 잘린 후보는 score 가 높아도 순위에 못 들어온다.
+    if rank_by == "score" or cfg.score_top is None:
         to_score = [r["item"] for r in ordered]
     else:
         best = ordered[0]["mdpg"] if ordered else 0.0
@@ -509,7 +535,7 @@ def recommend_detailed(inp: RecoInput, config: RecoConfig | None = None, sd=None
         by_item[x]["half_comps"] = h_comps
         by_item[x]["half_mdpg"] = (h_dps - dps_now) / (dg / 1000.0) if dg > 0 else 0.0
 
-    ranked = _order(rows, cfg.rank_by, cfg.tie_pct)
+    ranked = _order(rows, rank_by, cfg.tie_pct)
     if partial:
         base_tags.append(TAG_PARTIAL)
 

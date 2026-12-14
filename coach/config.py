@@ -77,7 +77,7 @@ class RecoConfig:
     """reco 섹션 타입 뷰."""
     lambda_: float
     gamma: Optional[float]
-    rank_by: str
+    rank_by: Optional[str]          # None = 저장소 설정(settings.RANKING_RULE_OVERRIDES)을 따름
     budget_s: float
     target_weights: tuple
 
@@ -181,10 +181,11 @@ class Config:
     def reco(self) -> RecoConfig:
         """reco 섹션."""
         g = self.get("reco.gamma")
+        rb = self.get("reco.rank_by")
         return RecoConfig(
             lambda_=self.get_float("reco.lambda", 0.5),
             gamma=None if g is None else float(g),
-            rank_by=self.get_str("reco.rank_by", "mdpg"),
+            rank_by=None if rb is None else str(rb),
             budget_s=self.get_float("reco.budget_s", 3.0),
             target_weights=tuple(float(x) for x in (self.get("reco.target_weights") or ())),
         )

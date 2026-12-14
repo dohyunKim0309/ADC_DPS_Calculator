@@ -165,7 +165,8 @@ def simulate_yunara_reference_path(core_tier):
 
 def simulate_yunara_core_path(core_item_keys, core_tier, doran_key=None, boots_key="berserker",
                               rune_as_bonus=0.0, target_count=1, return_sustain=False,
-                              shard_as=YUNARA_SHARD_AS, shard_ad=YUNARA_SHARD_AD):
+                              shard_as=YUNARA_SHARD_AS, shard_ad=YUNARA_SHARD_AD,
+                              rune_lifesteal=0.0):
     """Simulate Yunara DPS and total gold for the given core progression.
 
     doran_key: 시작 도란 아이템(검/활). None이면 미포함.
@@ -173,6 +174,8 @@ def simulate_yunara_core_path(core_item_keys, core_tier, doran_key=None, boots_k
     target_count: 교전 중 적 수. 1이면 순수 단일 대상. 2+면 (Q 활성 시) 크라켄 추가발동·루난 확산
         업리프트가 1차 대상 기록값에 합산된다(=다대상 유효 DPS). 1차 대상 딜은 줄지 않는다.
     return_sustain=True 면 3번째 값으로 피흡 집계(engine.sustain_metrics)를 반환한다.
+    rune_lifesteal: 전설룬 핏빛길의 생명력 흡수(패키지의 bloodline_lifesteal). 회복량에만 들어가고
+        DPS 는 바꾸지 않는다(engine 이 champion.rune_lifesteal 을 읽는다 — 카이사 시뮬과 같은 규약).
     """
     target = build_target_for_core(core_tier)
     level_cfg = CORE_YUNARA_LEVELS[core_tier]
@@ -181,6 +184,7 @@ def simulate_yunara_core_path(core_item_keys, core_tier, doran_key=None, boots_k
     yunara.set_rune(LethalTempo())
     yunara.set_sub_rune(CutDown())
     yunara.set_target_count(target_count)
+    yunara.rune_lifesteal = rune_lifesteal
 
     active_core_keys = list(core_item_keys[:core_tier])
     core_items = []
@@ -434,6 +438,8 @@ class SimCache:
             "boots_key": package["boots"],
             "rune_as_bonus": package["rune_as"],
             "target_count": target_count,
+            # 핏빛길을 든 패키지면 그 피흡을 시뮬에 넘긴다(회복량·생존성 전용, DPS 불변).
+            "rune_lifesteal": package.get("bloodline_lifesteal", 0.0),
         }
         if shards:
             self.kw.update(shards)
@@ -560,8 +566,12 @@ def build_spec(gamma=None, horizon=None, include_last_half=None):
 
 def simulate_yunara_half_tier(done_keys, next_key, comp_names, doran_key=None,
                               boots_key="berserker", rune_as_bonus=0.0, target_count=1,
-                              shard_as=YUNARA_SHARD_AS, shard_ad=YUNARA_SHARD_AD):
-    """코어 done_keys 완성 + next_key 의 하위템 comp_names 를 든 하프 티어 DPS·총 골드."""
+                              shard_as=YUNARA_SHARD_AS, shard_ad=YUNARA_SHARD_AD,
+                              rune_lifesteal=0.0):
+    """코어 done_keys 완성 + next_key 의 하위템 comp_names 를 든 하프 티어 DPS·총 골드.
+
+    rune_lifesteal 은 완성 코어 시뮬과 같은 뜻이다(핏빛길 — 회복량 전용, DPS 불변).
+    """
     from adc_sim.data.items_registry import create_catalog_item
     k = min(5, len(done_keys) + 1)
     level = HALF_TIER_LEVELS[k]
@@ -572,6 +582,7 @@ def simulate_yunara_half_tier(done_keys, next_key, comp_names, doran_key=None,
     yunara.set_rune(LethalTempo())
     yunara.set_sub_rune(CutDown())
     yunara.set_target_count(target_count)
+    yunara.rune_lifesteal = rune_lifesteal
 
     items = [create_item_from_key(doran_key)] if doran_key else []
     items.append(create_item_from_key(boots_key))
@@ -599,7 +610,7 @@ def main(gamma=None, include_last_half=None):
     """기본 모드 — 하프 티어 포함 receding-horizon 전체 스윕.
 
     축 (사용자 확정 2026-09-15):
-      신발·전설룬 패키지 4 (ADC_PACKAGES_VIABLE — 피흡 소스 ≥1, 광전사+민첩함 금지)
+      신발·전설룬 패키지 5 (ADC_PACKAGES_VIABLE — 피흡 소스 ≥1, 광전사+민첩함 금지)
       × 룬 파편 2 (SHARD_SCENARIOS)
       × 교전 적 수 4 (TC1 / TC2 / TC3 / MIX 1:1:1)
     MIX 는 TC1~TC3 캐시를 그대로 재사용하므로 추가 시뮬 비용이 없다.
