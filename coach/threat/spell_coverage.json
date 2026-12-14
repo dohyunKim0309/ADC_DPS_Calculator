@@ -41,7 +41,7 @@
    "coverage": 0.333,
    "problems": {
     "E": "damagetodeal: stat 4/2",
-    "R": "damageperbulletwithcrit: stat 8/None"
+    "R": "damageperbulletwithcrit: stat 9/None"
    }
   },
   "Alistar": {
@@ -147,7 +147,7 @@
    "ok": 3,
    "coverage": 0.75,
    "problems": {
-    "R": "rtotaldamage: stat 8/None"
+    "R": "rtotaldamage: stat 9/None"
    }
   },
   "Camille": {
@@ -450,7 +450,7 @@
    "ok": 2,
    "coverage": 0.667,
    "problems": {
-    "E": "basebitedamage: stat 8/None"
+    "E": "basebitedamage: stat 9/None"
    }
   },
   "Kled": {
@@ -628,7 +628,7 @@
    "ok": 2,
    "coverage": 0.5,
    "problems": {
-    "Q": "damagecalc: stat 8/None",
+    "Q": "damagecalc: stat 9/None",
     "W": "no resolvable damage value"
    }
   },
@@ -829,7 +829,7 @@
    "ok": 1,
    "coverage": 0.5,
    "problems": {
-    "Q": "totaldamage: stat 8/None"
+    "Q": "totaldamage: stat 9/None"
    }
   },
   "Skarner": {
@@ -843,7 +843,7 @@
    "ok": 3,
    "coverage": 0.75,
    "problems": {
-    "Q": "totaldamage: stat 8/None"
+    "Q": "totaldamage: stat 9/None"
    }
   },
   "Sona": {
@@ -937,7 +937,7 @@
    "ok": 2,
    "coverage": 0.667,
    "problems": {
-    "W": "bluedamage: stat 8/None"
+    "W": "bluedamage: level-dependent ratio"
    }
   },
   "Twitch": {
@@ -1031,7 +1031,7 @@
    "ok": 2,
    "coverage": 0.667,
    "problems": {
-    "E": "featherdamage: stat 8/None"
+    "E": "featherdamage: stat 9/None"
    }
   },
   "Xerath": {
@@ -1101,7 +1101,7 @@
    "ok": 3,
    "coverage": 0.75,
    "problems": {
-    "E": "bonusdamagetotal: stat 8/None"
+    "E": "bonusdamagetotal: stat 9/None"
    }
   },
   "Ziggs": {
