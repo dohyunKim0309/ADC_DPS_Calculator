@@ -84,7 +84,8 @@ class AppOptions:
     usage_ledger: 비용 장부 주입(테스트). None 이면 설정 agent.max_usd_total 로 ``~/.lolcoach/usage.json`` 장부를
         만든다 — 단 ``agent_client`` 를 주입했으면(테스트 클라이언트) 실제 장부 파일을 건드리지 않게 장부 없이.
     stats_reco: 통계 추천기 주입(테스트 — ``ensure``/``recommendations`` 를 가진 가짜, 네트워크 없이). None 이면
-        엔진 미지원 챔피언일 때 ``coach.reco.stats_fallback.StatsReco(sd)`` 를 만든다.
+        엔진 미지원 챔피언일 때 판마다 새 ``coach.reco.stats_fallback.StatsReco(sd)`` 를 만든다(주입값은 판이 바뀌어도
+        같은 객체).
     """
 
     mode: str = "live"
@@ -489,6 +490,10 @@ class CoachApp:
         self._reco_disabled = False
         self.stats_reco = None           # 엔진 미지원 챔피언의 통계 추천기(StatsReco) — 통계 모드에서만
         self._stats_mode = False         # True 면 recommendations() 가 엔진 워커 대신 stats_reco 를 읽는다
+        self._reco_off_line = None       # 추천을 못 낼 때 빈 목록 대신 낼 [미지원] 한 줄(이유) — 이번 판만
+        self._champ_feature: Optional[Feature] = None   # 자기 점검 '챔피언' 줄(판이 바뀌면 지우고 새로)
+        self._game_time: Optional[float] = None         # 새 게임 감지(_maybe_new_game): 직전 게임 시간
+        self._game_champ: Optional[str] = None          # 〃 직전 내 챔피언 키
         self._threat_summary = None      # (state) -> dict | None, 규칙 변수용(스로틀)
         self._threat_at = -1e9
         self._threat_vars: dict = {}
@@ -1122,9 +1127,47 @@ class CoachApp:
         except (TypeError, ValueError):
             return False
 
+    #: 게임 시간이 이만큼(초) 넘게 거꾸로 가면 새 게임으로 본다(``coach_agent.CoachAgent.on_state`` 와 같은 규칙).
+    NEW_GAME_REWIND_S = 30.0
+
+    def _maybe_new_game(self, state) -> bool:
+        """새 게임이면 판마다 정하는 추천 상태를 되돌린다(최종 리뷰 C1, 2026-12-15). 되돌렸으면 True.
+
+        새 게임 = 내 챔피언 키가 바뀌었거나, 게임 시간이 ``NEW_GAME_REWIND_S`` 넘게 거꾸로 갔다. 첫 상태·내 챔피언을
+        모르는 상태(관전)는 기준만 적는다. 되돌리는 것: 엔진 추천 끔·통계 모드·통계 추천기(다음 판은 새 객체)·
+        [미지원] 이유 줄·챔피언 확인·구매 시각·자기 점검 '챔피언' 줄. 이 앱 한 실행 안에서 판을 여러 번 해도
+        앞 판 챔피언의 OP.GG 빌드가 남지 않게 한다.
+        """
+        try:
+            t = float(state.game_time)
+        except (TypeError, ValueError):
+            return False
+        mp = state.me_player()
+        champ = (mp.champion_key or mp.champion) if mp is not None else None
+        prev_t, prev_c = self._game_time, self._game_champ
+        self._game_time = t
+        if champ:
+            self._game_champ = champ
+        new = prev_t is not None and (t + self.NEW_GAME_REWIND_S < prev_t
+                                      or (bool(champ) and prev_c is not None and champ != prev_c))
+        if not new:
+            return False
+        self._stats_mode = False          # 다른 스레드의 recommendations() 가 먼저 엔진 경로로 가게 순서대로
+        self.stats_reco = None
+        self._reco_off_line = None
+        self._reco_disabled = False
+        self._champ_checked = False
+        self._purchase_times = {}
+        if self._champ_feature is not None and self._champ_feature in self.features:
+            self.features.remove(self._champ_feature)
+        self._champ_feature = None
+        self.print(f"[app] 새 게임({prev_c} → {champ or '?'}, 게임 시간 {prev_t:.0f} → {t:.0f}초) — 아이템 추천을 처음부터")
+        return True
+
     def on_state(self, state) -> None:
-        """GameState 하나를 모든 구독자·생산자에 전달."""
+        """GameState 하나를 모든 구독자·생산자에 전달. 새 게임이면 먼저 추천 상태를 되돌린다(``_maybe_new_game``)."""
         self.states_seen += 1
+        self._maybe_new_game(state)
         self.hub.set_state(state)
         self._check_champion(state)
         in_fight = (self.fight.update(state) or bool(self.hub.flags.get("fight_manual"))
@@ -1204,9 +1247,14 @@ class CoachApp:
         """앱의 추천 접근자 — 오버레이·규칙 변수·LLM 요약·"지금 뭐 사?" 가 모두 이것으로 읽는다(허브 ``reco_get``).
 
         통계 모드(엔진 미지원 챔피언, ``_start_stats``)면 ``stats_reco.recommendations(지금 보유 아이템 id, 골드)``,
+        추천을 못 내는 판(통계 추천을 안 하는 모드·통계 추천기 시작 실패)이면 이유가 담긴 [미지원] 한 줄,
         아니면 엔진 워커의 최신 결과(오류·없음이면 []). 블로킹 없음 — 여러 스레드(폴링·오버레이·명령·LLM)에서 불린다.
         """
-        if self._stats_mode and self.stats_reco is not None:
+        sr = self.stats_reco if self._stats_mode else None   # 한 번만 읽는다(새 게임 되돌리기와 경합)
+        off = self._reco_off_line
+        if off is not None:
+            return [off]
+        if sr is not None:
             state = self.hub.state if self.hub is not None else None
             mp = state.me_player() if state is not None else None
             me = getattr(state, "me", None)
@@ -1215,7 +1263,7 @@ class CoachApp:
             owned: list = []
             for it in mp.items:
                 owned += [int(it.id)] * max(1, int(getattr(it, "count", 1) or 1))
-            return list(self.stats_reco.recommendations(owned, float(me.current_gold)) or [])
+            return list(sr.recommendations(owned, float(me.current_gold)) or [])
         w = self.reco_worker
         if w is None or self._reco_disabled:
             return []
@@ -1235,15 +1283,33 @@ class CoachApp:
             return False
         return is_sr_mode(state.game_mode, state.map_number)
 
+    @staticmethod
+    def _off_line(kind: str, game_mode: str = ""):
+        """빈 목록 대신 낼 [미지원] 한 줄. 만들지 못하면 None(그때는 예전처럼 빈 목록) — 예외를 내지 않는다.
+
+        kind: "mode" = 통계 추천을 안 하는 모드("이 모드는 통계 추천을 하지 않아요 (gameMode)"),
+        "start" = 통계 추천기를 시작하지 못함("통계 추천을 시작하지 못했어요").
+        """
+        try:
+            from coach.reco import stats_fallback as SF
+            reason = SF.mode_off_reason(game_mode) if kind == "mode" else SF.START_FAILED_REASON
+            return SF.no_data_recommendation(reason)
+        except Exception:
+            return None
+
     def _start_stats(self, state, mp, why) -> None:
         """엔진 추천을 끄고(이미 ``_reco_disabled``) 통계 추천으로 바꾼다(스펙 2026-12-15 §3).
 
-        협곡이 아니면 바꾸지 않는다. StatsReco(주입값 우선)를 만들고 ``ensure`` 로 OP.GG 로드를 백그라운드에서
+        협곡이 아니면 바꾸지 않고, 추천은 "이 모드는 통계 추천을 하지 않아요 (gameMode)" [미지원] 한 줄이 된다.
+        StatsReco(주입값 우선, 아니면 이 판의 새 객체)를 만들고 ``ensure`` 로 OP.GG 로드를 백그라운드에서
         시작한다 — 폴링 루프는 기다리지 않는다. 포지션은 Live Client 값 그대로(빈 값이면 로더가 최다 포지션).
+        시작에 실패하면 자기 점검 '챔피언' 줄을 실패로 고치고 추천은 "통계 추천을 시작하지 못했어요" 한 줄이 된다.
         """
         if not self._stats_wanted(state):
             self.print(f"[app] 아이템 추천 끔: {why} — 통계 추천은 소환사의 협곡 일반·연습 모드만"
                        f"({state.game_mode}, 맵 {state.map_number})")
+            if self.reco_worker is not None and self.sd is not None:
+                self._reco_off_line = self._off_line("mode", state.game_mode)
             return
         try:
             sr = self.opts.stats_reco
@@ -1253,6 +1319,9 @@ class CoachApp:
             sr.ensure(mp.champion_key or mp.champion, mp.position, state.game_mode, state.map_number)
         except Exception as e:
             self.print(f"[app] 통계 추천 시작 실패: {type(e).__name__}: {e}")
+            if self._champ_feature is not None:      # 자기 점검 줄이 "통계 추천(OP.GG)" 이라고 하지 않게
+                self._champ_feature.detail = f"{mp.champion}: 엔진 미지원 — 통계 추천 시작 실패({type(e).__name__})"
+            self._reco_off_line = self._off_line("start")
             return
         self.stats_reco = sr
         self._stats_mode = True
@@ -1262,9 +1331,12 @@ class CoachApp:
         """GameState → RecoInput(coach.reco.recommender.input_from_state) → 워커 submit(digest 같으면 무시).
 
         구매 시각(윤탈 스택 추정용)은 아이템이 처음 보인 게임 시간으로 추정한다 [가정].
-        엔진 미지원 챔피언이면 엔진 추천을 끄고 통계 추천으로 바꾼다(``_start_stats``, 한 번). 관전 모드면 끈다.
+        엔진 미지원 챔피언이면 엔진 추천을 끄고 통계 추천으로 바꾼다(``_start_stats``, 판마다 한 번). 관전 모드면 끈다.
+        통계 모드에서는 OP.GG 로드가 실패했으면 간격(60초)을 두고 다시 받게 한다(``_retry_stats``).
         """
         if self._reco_disabled or state.me is None:
+            if self._stats_mode:
+                self._retry_stats()
             return
         mp = state.me_player()
         if mp is None:
@@ -1295,6 +1367,21 @@ class CoachApp:
         except Exception as e:
             self.print(f"[app] reco submit error: {e}")
 
+    def _retry_stats(self) -> None:
+        """통계 추천기의 다시 받기를 민다(``StatsReco.retry_if_due`` — 실패 뒤 60초, 3번까지, 로드는 뒤 스레드).
+
+        그 메서드가 없는 대역(테스트 가짜)은 건너뛴다. 예외는 삼킨다(게임 루프 유지).
+        """
+        sr = self.stats_reco
+        retry = getattr(sr, "retry_if_due", None)
+        if not callable(retry):
+            return
+        try:
+            if retry():
+                self.print(f"[app] OP.GG 통계 다시 받는 중: {getattr(sr, 'status', '')}")
+        except Exception as e:
+            self.print(f"[app] 통계 추천 다시 받기 실패: {type(e).__name__}: {e}")
+
     def _drain_vision_alerts(self) -> list:
         """미니맵 워커 큐의 알림 dict → Alert. 스냅샷 항목은 버린다(최신값은 worker.latest()/tracker)."""
         q = getattr(self.vision_worker, "queue", None)
@@ -1317,7 +1404,8 @@ class CoachApp:
                     pass
 
     def _check_champion(self, state) -> None:
-        """첫 상태에서 내 챔피언 지원 여부 확인(미지원이면 한 번 알림)."""
+        """판의 첫 상태에서 내 챔피언 지원 여부 확인(미지원이면 한 번 알림). 자기 점검 '챔피언' 줄은
+        ``_champ_feature`` 로 들고 있다 — 통계 추천 시작 실패면 ``_start_stats`` 가 고치고, 새 게임이면 지운다."""
         if self._champ_checked:
             return
         mp = state.me_player()
@@ -1327,7 +1415,8 @@ class CoachApp:
         try:
             from coach.reco.adapter import resolve_champion
             resolve_champion(mp.champion_key or mp.champion)
-            self.features.append(Feature("챔피언", True, f"{mp.champion} 엔진 지원"))
+            self._champ_feature = Feature("챔피언", True, f"{mp.champion} 엔진 지원")
+            self.features.append(self._champ_feature)
         except ImportError:
             pass
         except Exception as e:
@@ -1338,7 +1427,8 @@ class CoachApp:
                        f"({state.game_mode}, 맵 {state.map_number}), 내 버스트는 [미지원]")
             else:
                 msg = f"{mp.champion}: 엔진 미지원 — 아이템 추천/내 버스트는 [미지원] ({type(e).__name__})"
-            self.features.append(Feature("챔피언", False, msg))
+            self._champ_feature = Feature("챔피언", False, msg)
+            self.features.append(self._champ_feature)
             self.print(f"[app] {msg}")
 
     # ── 실행 ──

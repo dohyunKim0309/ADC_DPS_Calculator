@@ -17,7 +17,8 @@ import pytest
 
 from coach.data.static import StaticData
 from coach.reco.opgg import build_stats_from_analysis, parse_compact
-from coach.reco.stats_fallback import NO_DATA_REASON, StatsReco, is_sr_mode, recommend_from_build
+from coach.reco.stats_fallback import (BUILD_DONE_REASON, NO_DATA_REASON, RETRY_DELAY_S, RETRY_MAX, StatsReco,
+                                       is_sr_mode, recommend_from_build)
 from coach.reco.types import TAG_STATS, TAG_UNSUPPORTED
 
 FIX = Path(__file__).parent / "fixtures" / "opgg" / "jhin_adc_ko.json"
@@ -134,7 +135,7 @@ def test_stats_rec_fields(build, sd):
     """태그 [통계], 근거에 OP.GG·포지션·표본·승률, mDPG·score 는 NaN, DPS 0."""
     r = recommend_from_build(build, [], 900, sd)
     assert r.tags == ("[통계]",) == (TAG_STATS,)
-    assert r.reason == "엔진 미지원 — 통계 추천(OP.GG 16.24, adc, 표본 180,746판, 승률 50%)"
+    assert r.reason == "미스 포츈: 엔진 미지원 — 통계 추천(OP.GG 16.24, adc, 표본 180,746판, 승률 50%)"   # 챔피언 이름 포함
     assert math.isnan(r.mdpg_now) and math.isnan(r.score)
     assert r.dps_now == 0 and r.dps_after == 0
     assert r.target_name == sd.item(6697).name and r.buy_now_names == (sd.item(1036).name,)
@@ -188,7 +189,7 @@ def test_practice_tool_starts_loading(build, sd, tmp_path):
                            "cache_root": tmp_path}]
     recs = sr.recommendations([], 900)
     assert len(recs) == 1 and recs[0].tags == (TAG_STATS,) and recs[0].buy_now_ids == (1036,)
-    assert "OP.GG" in sr.status
+    assert "OP.GG" in sr.status and "MissFortune" in sr.status      # 어느 챔피언 자료인지 상태에 남긴다
 
     aram = FakeLoader(build)
     sr2 = StatsReco(sd, loader=aram)
@@ -225,3 +226,86 @@ def test_stats_reco_failure_says_no_data(sd, fake):
     assert len(recs) == 1
     assert recs[0].tags == (TAG_UNSUPPORTED,) and recs[0].reason == NO_DATA_REASON == "이 챔피언은 추천 데이터가 없어요"
     assert recs[0].buy_now_ids == ()
+
+
+def test_stats_reco_build_complete_says_so(build, sd):
+    """순서를 다 가졌으면 빈 목록 대신 [미지원] 한 줄 "통계 빌드를 다 갖췄어요"(오버레이·즉답이 "대기 중"이 되지 않게)."""
+    sr = StatsReco(sd, loader=FakeLoader(dataclasses.replace(build, later=())))
+    sr.ensure("MissFortune", "BOTTOM", "CLASSIC", 11)
+    assert sr.wait(2.0)
+    recs = sr.recommendations([6697, 3009, 3046, 3031], 5000)
+    assert len(recs) == 1 and recs[0].tags == (TAG_UNSUPPORTED,)
+    assert recs[0].reason == BUILD_DONE_REASON == "통계 빌드를 다 갖췄어요" and recs[0].buy_now_ids == ()
+
+
+class SeqLoader(FakeLoader):
+    """차례로 결과를 돌려주는 로더 대역(None·예외 = 실패). 다 쓰면 마지막 것을 되풀이."""
+
+    def __init__(self, results):
+        super().__init__()
+        self.results = list(results)
+
+    def __call__(self, champion_key, live_position, sd, *, client=None, cache_root=None):
+        self.calls.append({"champion_key": champion_key, "live_position": live_position})
+        r = self.results[min(len(self.calls), len(self.results)) - 1]
+        if isinstance(r, Exception):
+            raise r
+        return r
+
+
+class FakeClock:
+    """주입 시계(잠들지 않는다)."""
+
+    def __init__(self, t=1000.0):
+        self.t = t
+
+    def __call__(self):
+        return self.t
+
+
+def test_stats_reco_retries_after_failure(build, sd):
+    """한 번 실패(타임아웃·5xx·늦은 와이파이) → 60초 뒤 다시 받는다. 그 전에는 다시 부르지 않는다."""
+    clock = FakeClock()
+    loader = SeqLoader([TimeoutError("8s"), build])
+    sr = StatsReco(sd, loader=loader, clock=clock)
+    assert sr.ensure("MissFortune", "BOTTOM", "CLASSIC", 11) is True
+    assert sr.wait(2.0)
+    assert sr.recommendations([], 900)[0].reason == NO_DATA_REASON
+    assert "MissFortune" in sr.status
+    clock.t += RETRY_DELAY_S - 1
+    assert sr.retry_if_due() is False and len(loader.calls) == 1
+    assert sr.ensure("MissFortune", "BOTTOM", "CLASSIC", 11) is False     # 다시 ensure 해도 간격 전이면 안 부른다
+    clock.t += 2
+    assert sr.retry_if_due() is True
+    assert sr.wait(2.0)
+    assert [c["champion_key"] for c in loader.calls] == ["MissFortune", "MissFortune"]
+    recs = sr.recommendations([], 900)
+    assert recs[0].tags == (TAG_STATS,) and recs[0].buy_now_ids == (1036,)
+    clock.t += 10 * RETRY_DELAY_S
+    assert sr.retry_if_due() is False                                     # 받았으면 더 부르지 않는다
+
+
+def test_stats_reco_retry_gives_up(sd):
+    """계속 실패하면 60초 간격으로 RETRY_MAX(3)번까지만 다시 받고 그 뒤에는 "데이터가 없어요" 로 둔다."""
+    clock = FakeClock()
+    loader = SeqLoader([None])
+    sr = StatsReco(sd, loader=loader, clock=clock)
+    sr.ensure("MissFortune", "BOTTOM", "CLASSIC", 11)
+    assert sr.wait(2.0)
+    for _ in range(RETRY_MAX):
+        clock.t += RETRY_DELAY_S
+        assert sr.retry_if_due() is True
+        assert sr.wait(2.0)
+    clock.t += RETRY_DELAY_S
+    assert sr.retry_if_due() is False
+    assert len(loader.calls) == 1 + RETRY_MAX == 4
+    assert sr.recommendations([], 900)[0].reason == NO_DATA_REASON
+
+
+def test_stats_reco_retry_before_ensure_does_nothing(sd):
+    """ensure 전(또는 협곡이 아님)에는 retry_if_due 가 아무것도 하지 않는다."""
+    loader = SeqLoader([None])
+    sr = StatsReco(sd, loader=loader, clock=FakeClock())
+    assert sr.retry_if_due() is False
+    assert sr.ensure("MissFortune", "", "ARAM", 12) is False
+    assert sr.retry_if_due() is False and loader.calls == []
