@@ -13,8 +13,8 @@
 |---|---|---|
 | `explorer_v2.template.html` | **챔피언 중립** 화면(조건 바·결론·상황 전체표·트리·곡선). 자리표시자 `__TITLE__`·`__CORE_JS__`·`__DATA_GZ_B64__` | 추적 |
 | `explorer_core.js` | **계산부**(DOM 없음). 상태표에서 score·추천 경로·기준선·곡선 점을 계산한다 | 추적 |
-| `<champ>_table.json` | **전체 상태표** + 챔피언 문구(`copy`) + 검산값(`check`) | 제외(생성물, 14MB) |
-| `<champ>_report.html` | 위를 합친 **배포용 결과물**(데이터는 gzip+base64 임베드, 약 3MB) | 제외(생성물) |
+| `<champ>_table.json` | **전체 상태표** + 챔피언 문구(`copy`) + 검산값(`check`) | 제외(생성물, 약 20MB) |
+| `<champ>_report.html` | 위를 합친 **배포용 결과물**(데이터는 gzip+base64 임베드, 약 4MB) | 제외(생성물) |
 
 ### 무엇을 보여 주나
 | 화면 | 내용 |
@@ -46,7 +46,7 @@ mDPG 1차·0.5% 동률 규칙과 "상위 3개만 전개 + 고정 전개"는 v2 �
 ### 다시 만들기
 ```bash
 python -m tools.yunara_state_table --verify      # 점수식 검사(10초)
-python -m tools.yunara_state_table               # 24상황 표 생성(약 2분) → docs/reports/yunara_table.json
+python -m tools.yunara_state_table               # 24상황 표 생성(약 3분) → docs/reports/yunara_table.json
 python -m tools.build_explorer_report yunara     # 템플릿 + 계산부 + 데이터 → yunara_report.html
 ```
 빌드는 데이터에 적힌 **소스 지문**(`meta.source` — `adc_sim/**/*.py` + 도구 파일의 해시)을 지금 코드와 비교해,
@@ -92,6 +92,6 @@ v2 로 붙인다.
 상태에 붙는 플래그 표식(유나라의 "윤탈 가정")도 `copy.flag_label` 로 데이터에서 온다.
 
 ## 파일을 남에게 줄 때
-- 그대로 첨부하거나, 드라이브·메신저에 올려 링크로 보낸다(유나라 약 3MB · 카이사 1MB · 트리스타나는 데이터가 커서 약 11MB).
+- 그대로 첨부하거나, 드라이브·메신저에 올려 링크로 보낸다(유나라 약 4MB · 카이사 1MB · 트리스타나는 데이터가 커서 약 11MB).
 - 스위치와 슬라이더가 파일 안에서 다 계산되므로 받는 쪽에서 바로 바꿔 볼 수 있다.
 - 최신 브라우저가 필요하다(압축 해제에 `DecompressionStream` 을 쓴다).

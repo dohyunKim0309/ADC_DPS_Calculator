@@ -58,7 +58,7 @@ DPS 와 골드 효율로 비교·랭킹하는 도구다.
 | `python -m adc_sim.simulations.<champ>` | 기본은 1~5코어 탐색(표 출력). 옛 4코어 전수 랭킹은 `legacy-ranking` 인자(유나라·트리스타나·진은 없음). 인자는 챔피언 문서 |
 | `python -m adc_sim.simulations.power_compare` | 챔피언 간 Top1 / Basic 비교 |
 | `python -m adc_sim.simulations.case_ranking` | 애쉬 케이스 기반 랭킹(표만 출력) |
-| `python -m tools.yunara_state_table` | 유나라 리포트 v2 데이터(약 2분). `--verify` 로 점수식 검사 |
+| `python -m tools.yunara_state_table` | 유나라 리포트 v2 데이터(약 3분). `--verify` 로 점수식 검사 |
 | `python -m tools.build_explorer_report yunara` | 리포트 HTML 빌드(`kaisa` · `tristana` · `all` 도 가능) |
 | `python -m coach --live` | 실시간 코치 |
 | `python -m pytest tests -q` | 전체 테스트(약 4분). 코치만은 `tests/coach` |
