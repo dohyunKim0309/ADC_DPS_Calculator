@@ -11,11 +11,11 @@ from adc_sim.growth import growth_at_level, stat_at_level
 ANIM_CANCEL_CLIP = 0.33
 
 # 루난의 허리케인 '바람의 분노' 볼트 AD 계수 (숫자의 단일 출처).
-# **0.65** — 2026-08-11 패치 버프(0.55 → 0.65, 이속 4%→5%). 사용자 재확인 2026-09-16.
+# **0.60** — 26.20 패치(2026-10-06) 너프 0.65 → 0.60(공식 패치노트). 그 전: 2026-08-11 버프 0.55 → 0.65.
 # ⚠️ `namu_wiki/item_legendary` §3.9 덤프는 "공격력 55%"로 적혀 있지만 **그 덤프가 버프 이전
 #    스냅샷**이다(같은 문서의 이동 속도가 4% = 버프 전 값). 위키 덤프를 근거로 이 상수를 내리지
 #    말 것 — 2026-09-16 에 한 번 그렇게 내렸다가 되돌렸다.
-RUNAAN_BOLT_AD_RATIO = 0.65
+RUNAAN_BOLT_AD_RATIO = 0.60
 
 # 유나라 Q(초월) 확산이 **루난 볼트에도 터져** 서브 타겟 → 메인 타겟으로 되돌아오는 비율
 # 사용자 확정 2026-09-16 (기본·온힛 둘 다 0.30).
@@ -575,7 +575,7 @@ class Champion:
 # 3. 개별 챔피언 구현 (예: 애쉬, 케이틀린)
 class Ashe(Champion):
     def __init__(self, level=1, q_level=5):
-        # 성장 공속 3.33% 적용, 성장 공격력 3.5 적용 (버프 반영)
+        # 성장 공속 3% (26.01 너프 3.33 → 3), 성장 공격력 3.0 (26.20 너프 3.5 → 3)
         super().__init__(name="Ashe", base_ad=59, base_as=0.658, as_ratio=0.658, as_growth=3.0, base_range=600, level=level, ad_growth=3.0)  # 16.24 갱신(사용자 승인 2026-12-13, docs/coach/patch_diff*.md): AD성장 3.5→3.0, 공속성장 3.33→3.0
 
         # 방어 스탯 (EHP 전용, DDragon 16.16.1) — 딜 계산 무관
@@ -687,9 +687,9 @@ class Ashe(Champion):
             
     def cast_w(self, target):
         # W: 일제 사격 (단순 대미지 계산용)
-        # 200 (+1.1 추가 AD) - 5레벨 기준
+        # 200 (+1.0 추가 AD) - 5레벨 기준 (26.01 너프 1.1 → 1.0)
         base_dmg = 200
-        scaling = 1.1 * self.bonus_ad
+        scaling = 1.0 * self.bonus_ad
         
         # 주문검 활성화 (정수 약탈자)
         self.cast_spell(0) # time 인자가 없으므로 0 전달 (단순 활성화용)
@@ -857,7 +857,7 @@ class Yunara(Champion):
         # Q 데이터 (레벨별)
         # 추가 공속: 20 / 30 / 40 / 50 / 60%
         self.q_as_amounts = [0.20, 0.30, 0.40, 0.50, 0.60]
-        # 적중 시 마법 피해: 5 / 10 / 15 / 20 / 25 (+0.1 AP)
+        # 적중 시 마법 피해: 3 / 8 / 13 / 18 / 23 (+0.2 AP)
         self.q_onhit_base = [3, 8, 13, 18, 23]  # 16.24 갱신(사용자 승인 2026-12-13, docs/coach/patch_diff*.md): 5~25→3~23, AP 0.1→0.2
 
         # ---------------------------------------------------------
@@ -992,7 +992,7 @@ class Yunara(Champion):
 
                 # 서브 타겟에게 들어간 피해는 집계하지 않는다(이 시뮬 = 메인 타겟 DPS).
                 # 여기서 더하는 건 **Q 확산이 볼트에서 메인 타겟으로 되돌린 분량**뿐이다.
-                # 기본딜: 볼트 65% × 확산 30% = 서브당 +19.5%. p_base/m_base 를 곱하므로
+                # 기본딜: 볼트 60%(RUNAAN_BOLT_AD_RATIO) × 확산 30% = 서브당 +18%. p_base/m_base 를 곱하므로
                 #   치명타 기대값과 유나라 패시브가 그대로 실린다(사용자 확정 2026-09-16).
                 ad_multiplier = 1.0 + (RUNAAN_BOLT_AD_RATIO
                                        * YUNARA_Q_SPLASH_BASE_RETURN * sub_targets)
@@ -3129,3 +3129,197 @@ class Azir(Champion):
         self.hit_count += 1
         self._last_botrk_onhit_raw = (0.0, 0.0, 0.0)
         return 0.0, magic_base, phys_onhit, magic_onhit, true_base, true_onhit
+
+
+class Tristana(Champion):
+    """트리스타나 — 크리 평타 캐리 + E(폭발 화약) 스택 폭발 + Q(속사) 공속 버프.
+
+    수치 출처(2026-11-19, 패치 26.23): CDragon latest `tristana.bin`(SpellDataValue·
+    CharacterRecord) · LoL Wiki(V26.21 반영) · DDragon 16.23.1 3중 교차검증.
+    DDragon 의 AD 성장 0 은 데이터 버그(베인과 같음) — bin `damagePerLevel` 3.4 · Wiki 3.4 채택.
+    Meraki 는 26.01 이전 값(E 60~100/100~140%·AD+2.5·마저 28)이라 기각.
+
+    모델 범위 (사용자 확정 2026-11-19):
+      · Q 속사 — 쿨마다 시전, 7초간 추가 공속 40/60/80/100/120%. 시전 시간 없음(평타 캔슬 안 함).
+      · E 폭발 화약 — 쿨마다 시전. 평타 온힛 적용마다 1스택(구인수 팬텀히트 포함),
+        4스택 즉시 폭발, 아니면 4초 뒤 폭발. 피해 = (기본 + 80% 추가AD + 50% AP)
+        × (1 + 25%×스택) × (1 + 0.4×치확×(치피배수−1)).
+      · **W 로켓 점프·R 대포 발사 미사용**(사용자 확정) — 이동기/마무리기로 보고 피해에서 뺀다.
+      · E 패시브(처치 시 폭발)·사거리 패시브 미모델 — 더미 단일 대상엔 뜨지 않는다.
+    """
+
+    Q_BONUS_AS = [0.40, 0.60, 0.80, 1.00, 1.20]   # bin AttackSpeedMod(랭크1~5) · Wiki V26.21
+    Q_DURATION = 7.0
+    Q_CD = [20.0, 19.0, 18.0, 17.0, 16.0]
+    Q_MANA = [15.0, 20.0, 25.0, 30.0, 35.0]       # bin manaValues · Wiki V26.12 (bin `mana` 필드 30~50 은 구값)
+
+    E_BASE = [60.0, 85.0, 110.0, 135.0, 160.0]     # bin ActiveBaseDamage · Wiki V26.01
+    E_BONUS_AD_RATIO = 0.80
+    E_AP_RATIO = 0.50
+    E_PER_STACK_AMP = 0.25
+    E_MAX_STACKS = 4
+    E_DURATION = 4.0
+    E_CRIT_RATIO = 0.40                            # bin CritChanceModifier — 치확 100% 시 +40%
+    E_CD = [16.0, 15.5, 15.0, 14.5, 14.0]
+    E_MANA = [50.0, 55.0, 60.0, 65.0, 70.0]
+    WINDUP_FRACTION = 0.14801                      # Wiki 기본 공격 윈드업 14.801%
+
+    def __init__(self, level=1, q_level=5, e_level=5, q_enabled=True, e_enabled=True):
+        """level·스킬 레벨은 코어 타이밍 표에서 받는다. q/e_enabled=False 는 검증·AB 용."""
+        super().__init__(
+            name="Tristana",
+            base_ad=60,
+            base_as=0.656,
+            as_ratio=0.694,
+            as_growth=1.5,
+            base_range=550,
+            level=level,
+            ad_growth=3.4,
+        )
+        # 방어 스탯(EHP 전용) — bin · Wiki · DDragon 16.23.1 일치
+        self.base_hp = 640; self.hp_growth = 102
+        self.base_armor = 30; self.armor_growth = 4.0
+        self.base_mr = 33; self.mr_growth = 1.1
+        # 마나 — bin primaryAbilityResource(300/+32, 초당 1.44/+0.09 = mp5 7.2/+0.45)
+        self.base_mana = 300.0
+        self.mana_growth = 32.0
+        self.base_mp5 = 7.2
+        self.mp5_growth = 0.45
+
+        self.q_level = max(1, min(5, q_level))
+        self.e_level = max(1, min(5, e_level))
+        self.q_enabled = q_enabled
+        self.e_enabled = e_enabled
+        self.mana_cost = {"q": self.Q_MANA[self.q_level - 1], "e": self.E_MANA[self.e_level - 1]}
+        self._reset_skill_state()
+
+    def _reset_skill_state(self):
+        """전투 상태 초기화(쿨·버프·화약)."""
+        self.cooldowns_remaining = {"q": 0.0, "w": float("inf"), "e": 0.0}
+        self.q_end_time = -1.0
+        self.e_active = False
+        self.e_stacks = 0
+        self.e_expire_time = float("inf")
+        self.e_detonations = 0          # 검증용 카운터
+        self.last_e_damage_raw = 0.0
+
+    # ── 스탯 ───────────────────────────────────────────────────────────────
+    def get_total_bonus_as_percent(self):
+        """Q 활성 중이면 추가 공속 가산. 평타 간격은 평타 시점 공속으로 정해진다."""
+        bonus = super().get_total_bonus_as_percent()
+        if self._combat_time < self.q_end_time - 1e-9:
+            bonus += self.Q_BONUS_AS[self.q_level - 1]
+        return bonus
+
+    def e_raw_damage(self, stacks):
+        """폭발 화약 물리 피해(증폭·경감 전). stacks = 폭발 시점 스택(0~4)."""
+        bonus_ad = max(0.0, self.total_ad - self.base_attack_ad)
+        base = (self.E_BASE[self.e_level - 1] + self.E_BONUS_AD_RATIO * bonus_ad
+                + self.E_AP_RATIO * self.total_ap)
+        stack_mult = 1.0 + self.E_PER_STACK_AMP * min(stacks, self.E_MAX_STACKS)
+        # bin ActiveDamage 배수: 1 + 치확 × 0.4 × (치명타 피해 배수 − 1). 무한(+30%) 이면 치확 100% 에 +52%.
+        crit_mult = 1.0 + self.crit_chance * self.E_CRIT_RATIO * (self.crit_damage_modifier - 1.0)
+        return base * stack_mult * crit_mult
+
+    def _damage_amp(self, target):
+        """스킬 피해 증폭(룬·도미닉 등 곱연산). C44 는 평타 전용이라 제외 — Azir 와 같은 규약."""
+        mod = 1.0
+        for item in self.inventory:
+            if hasattr(item, "get_damage_modifier") and item.name != "Hextech Scope C44":
+                mod *= (1.0 + item.get_damage_modifier(target, self))
+        if self.rune:
+            mod *= (1.0 + self.rune.get_damage_modifier(target, self))
+        if self.sub_rune:
+            mod *= (1.0 + self.sub_rune.get_damage_modifier(target, self))
+        return mod
+
+    def _consume_charge(self):
+        """화약 상태를 비우고 폭발 횟수를 센다."""
+        self.e_active = False
+        self.e_stacks = 0
+        self.e_expire_time = float("inf")
+        self.e_detonations += 1
+
+    # ── 평타: 화약 스택 → 4스택 즉시 폭발 ─────────────────────────────────────
+    def get_one_hit_damage(self, target, time=0):
+        """평타 본체는 베이스 그대로. 화약이 붙어 있으면 온힛 적용 횟수만큼 스택을 쌓고,
+        4스택이면 그 자리에서 폭발해 물리 온힛 채널에 더한다.
+
+        [H-TRIST-E-STACK] 스택 = 이번 평타의 총 온힛 적용 횟수(구인수 팬텀히트 = 2). Wiki
+        "stacks from basic attacks are applied as an on-hit effect … interact with Guinsoo's
+        Phantom Hit". 폭발 피해에는 크리·C44 가 붙지 않고(자체 치확 배수만), 대미지 증폭
+        (치명적 속도 없음 · 체력차 극복 · 도미닉)은 붙는다 — 베이스가 stash 한 같은 평타의 증폭값.
+        """
+        p_base, m_base, p_onhit, m_onhit, t_base, t_onhit = super().get_one_hit_damage(target, time)
+        if self.e_active:
+            self.e_stacks += getattr(self, "_last_onhit_applications", 1)
+            if self.e_stacks >= self.E_MAX_STACKS:
+                raw = self.e_raw_damage(self.E_MAX_STACKS) * self._last_damage_amp
+                self.last_e_damage_raw = raw
+                p_onhit += raw
+                self._consume_charge()
+        return p_base, m_base, p_onhit, m_onhit, t_base, t_onhit
+
+    def on_basic_attack(self, time):
+        """나보리: 평타마다 기본스킬 남은 쿨 ×0.85 (CogMaw 와 같은 훅). [H-NAVORI-1]"""
+        factor = 1.0
+        for it in self.inventory:
+            if getattr(it, "is_navori", False):
+                factor *= (1.0 - getattr(it, "ability_cdr_per_attack", 0.0))
+        if factor < 1.0:
+            for k in ("q", "e"):
+                self.cooldowns_remaining[k] *= factor
+
+    # ── 엔진 스킬 인터페이스 ─────────────────────────────────────────────────
+    def init_combat_state(self, skill_plan=None):
+        super().init_combat_state(skill_plan)
+        self._reset_skill_state()
+
+    def advance_combat_time(self, delta_time, current_time, target):
+        super().advance_combat_time(delta_time, current_time, target)
+        if delta_time > 0:
+            for k in ("q", "e"):
+                self.cooldowns_remaining[k] = max(0.0, self.cooldowns_remaining[k] - delta_time)
+
+    def _ready_in(self, name):
+        """name 스킬을 쓸 수 있을 때까지 남은 시간(쿨·마나 중 늦은 쪽)."""
+        return max(self.cooldowns_remaining[name], self._afford_in(self.mana_cost[name]))
+
+    def get_time_to_next_skill_event(self, current_time):
+        cands = []
+        if self.q_enabled:
+            cands.append(self._ready_in("q"))
+        if self.e_enabled:
+            if self.e_active:
+                cands.append(max(0.0, self.e_expire_time - current_time))
+            else:
+                cands.append(self._ready_in("e"))
+        return max(0.0, min(cands)) if cands else float("inf")
+
+    def pop_due_skill_events(self, current_time, target):
+        """Q → E 순. 화약 만료는 4스택 미만 폭발(스킬 피해 이벤트)로 낸다."""
+        eps = 1e-9
+        events = []
+        if self.e_active and current_time + eps >= self.e_expire_time:
+            raw = self.e_raw_damage(self.e_stacks) * self._damage_amp(target)
+            self.last_e_damage_raw = raw
+            self._consume_charge()
+            events.append(("e_detonate", raw, 0.0, True))
+        if self.q_enabled and self._ready_in("q") <= eps:
+            self.spend_mana(self.mana_cost["q"])
+            self.q_end_time = current_time + self.Q_DURATION
+            self.cooldowns_remaining["q"] = self.apply_haste_to_cooldown(self.Q_CD[self.q_level - 1])
+            self.cast_spell(current_time)
+            events.append(("q", 0.0, 0.0, False))
+        if self.e_enabled and not self.e_active and self._ready_in("e") <= eps:
+            self.spend_mana(self.mana_cost["e"])
+            self.cooldowns_remaining["e"] = self.apply_haste_to_cooldown(self.E_CD[self.e_level - 1])
+            # [H-TRIST-E-CAST] 시전 시간 = 평타 윈드업(0.14801/공속). 윈드업만큼 평타를 쏘지 못하므로
+            # 다음 평타 간격에 가산형으로 더한다(평타 캔슬 불가로 취급).
+            self.cast_delay_pending += self.WINDUP_FRACTION / max(0.2, self.current_attack_speed)
+            self.e_active = True
+            self.e_stacks = 0
+            self.e_expire_time = current_time + self.E_DURATION
+            self.cast_spell(current_time)
+            events.append(("e", 0.0, 0.0, False))
+        return events

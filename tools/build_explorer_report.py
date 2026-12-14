@@ -22,6 +22,8 @@
 
 배포: 산출된 HTML 을 Artifact 도구로 기존 URL 에 publish 한다(새로 만들지 말 것).
 """
+import base64
+import gzip
 import json
 import sys
 from pathlib import Path
@@ -34,11 +36,15 @@ TEMPLATE = REPORTS_DIR / "explorer.template.html"
 REPORTS = {
     "yunara": ("yunara_explorer.json", "yunara_curves.json", "yunara_report.html"),
     "kaisa": ("kaisa_explorer.json", None, "kaisa_report.html"),
+    "tristana": ("tristana_explorer.json", None, "tristana_report.html"),
 }
 
 CURVES_PLACEHOLDER = "__CURVES_JSON__"
 EXPLORER_PLACEHOLDER = "__EXPLORER_JSON__"
 TITLE_PLACEHOLDER = "__TITLE__"
+EXPLORER_TAG = '<script type="application/json" id="explorer">__EXPLORER_JSON__'
+EXPLORER_TAG_GZIP = '<script type="application/json" id="explorer" data-encoding="gzip-base64">__EXPLORER_JSON__'
+GZIP_THRESHOLD_BYTES = 12 * 1024 * 1024   # 이보다 크면 압축 — Artifact 페이지 한도 16MB
 
 # 템플릿은 Artifact publish 기준으로 쓴 **조각**이라 doctype·charset 이 없다
 # (Artifact 호스트가 감싸 준다). 파일로 받아 file:// 로 열면 브라우저가 인코딩을 지역
@@ -88,7 +94,15 @@ def build(champion, out_path=None):
 
     curves = _compact(REPORTS_DIR / curves_name) if curves_name else "null"
     html = template.replace(CURVES_PLACEHOLDER, curves)
-    html = html.replace(EXPLORER_PLACEHOLDER, _compact(explorer_path))
+    explorer_json = _compact(explorer_path)
+    if len(explorer_json.encode("utf-8")) > GZIP_THRESHOLD_BYTES:
+        # Artifact 페이지 한도(16MB)를 넘는 데이터는 gzip+base64 로 싣고 템플릿 로더가 푼다.
+        packed = base64.b64encode(gzip.compress(explorer_json.encode("utf-8"), 9)).decode("ascii")
+        if EXPLORER_TAG not in html:
+            raise SystemExit(f"템플릿에 {EXPLORER_TAG} 가 없다 — 압축 인코딩 속성을 붙일 수 없다")
+        html = html.replace(EXPLORER_TAG, EXPLORER_TAG_GZIP.replace(EXPLORER_PLACEHOLDER, packed))
+    else:
+        html = html.replace(EXPLORER_PLACEHOLDER, explorer_json)
     html = html.replace(TITLE_PLACEHOLDER, title)
     html = _wrap_document(html)
 

@@ -96,11 +96,11 @@ def test_runaan_return_multipliers():
     from adc_sim.champion import (
         RUNAAN_BOLT_AD_RATIO, YUNARA_Q_SPLASH_BASE_RETURN, YUNARA_Q_SPLASH_ONHIT_RETURN,
     )
-    assert RUNAAN_BOLT_AD_RATIO == 0.65        # 2026-08-11 버프(0.55→0.65). 위키 덤프는 버프 전 값
+    assert RUNAAN_BOLT_AD_RATIO == 0.60        # 26.20 너프(0.65→0.60). 그 전 2026-08-11 버프 0.55→0.65
     assert YUNARA_Q_SPLASH_BASE_RETURN == 0.30
     assert YUNARA_Q_SPLASH_ONHIT_RETURN == 0.30
-    # 서브 1명 기준 기본딜 반환 = 19.5%
-    assert RUNAAN_BOLT_AD_RATIO * YUNARA_Q_SPLASH_BASE_RETURN == pytest.approx(0.195)
+    # 서브 1명 기준 기본딜 반환 = 18% (26.20 루난 0.60 × 0.30)
+    assert RUNAAN_BOLT_AD_RATIO * YUNARA_Q_SPLASH_BASE_RETURN == pytest.approx(0.18)
 
 
 def test_runaan_uplift_only_with_two_plus_targets():
