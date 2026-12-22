@@ -241,7 +241,7 @@ def _render(tmp_path: Path, page: str, state: dict, probe: str = _PROBE) -> dict
     f = tmp_path / f"probe_{page}.html"
     f.write_text(doc, encoding="utf-8")
     cmd = [chrome, "--headless=new", "--disable-gpu", "--no-first-run", "--no-default-browser-check",
-           "--disable-background-networking", "--disable-component-update", "--disable-extensions",
+           "--disable-background-networking", "--disable-component-update",
            f"--user-data-dir={tmp_path / 'chrome-profile'}", "--virtual-time-budget=6000",
            "--dump-dom", f.as_uri()]
     try:
