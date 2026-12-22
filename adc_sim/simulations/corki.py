@@ -23,13 +23,17 @@ CORE_LEVELS = {
     5: {"level": 17},
 }
 
-# 코어별 스킬 레벨 (요청값)
+# 코어별 스킬 레벨 — 한 가지 합법 레벨업 순서(Q > E > W 선마, R 은 6/11/16).
+# 챔피언 레벨 9/11/13/15/17 의 스킬 포인트를 정확히 다 쓴다. 코치의 표준 오더
+# (coach/reco/adapter.py max_order "QEW")와 같다 — tests/test_corki_model_fixes.py 가 대조한다.
+# 사용자 승인 2026-12-22. 이전 표(Q/E/R 3/1/1 · 4/2/1 · 4/3/2 · 5/4/2 · 5/5/3, "요청값")는 9레벨에
+# 포인트 5개만 썼고 W 는 생성자 기본값 5 가 그대로 들어갔다.
 CORKI_SKILL_LEVELS = {
-    1: {"q": 3, "e": 1, "r": 1},
-    2: {"q": 4, "e": 2, "r": 1},
-    3: {"q": 4, "e": 3, "r": 2},
-    4: {"q": 5, "e": 4, "r": 2},
-    5: {"q": 5, "e": 5, "r": 3},
+    1: {"q": 5, "e": 2, "w": 1, "r": 1},
+    2: {"q": 5, "e": 3, "w": 1, "r": 2},
+    3: {"q": 5, "e": 5, "w": 1, "r": 2},
+    4: {"q": 5, "e": 5, "w": 3, "r": 2},
+    5: {"q": 5, "e": 5, "w": 4, "r": 3},
 }
 
 
@@ -114,6 +118,7 @@ def simulate_corki_core_path(full_path, shoe_key, rune_key, core_tier, include_w
         q_level=skill_cfg["q"],
         e_level=skill_cfg["e"],
         r_level=skill_cfg["r"],
+        w_level=skill_cfg["w"],
     )
     corki.set_rune(create_rune_from_key(rune_key))
     corki.set_sub_rune(CutDown())

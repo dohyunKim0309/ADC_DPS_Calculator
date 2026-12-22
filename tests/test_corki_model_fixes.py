@@ -124,3 +124,50 @@ def test_e_recast_refreshes_without_double_shred():
 def test_mana_cost_per_rank(rank, q, w, e):
     c = Corki(level=11, q_level=rank, w_level=rank, e_level=rank, r_level=min(rank, 3))
     assert c.mana_cost == {"q": q, "w": w, "e": e, "r": 35.0}
+
+
+# ── 스킬 레벨표: 한 가지 합법 순서(Q > E > W, R 6/11/16) — 사용자 승인 2026-12-22 ─────────────
+def test_corki_skill_table_spends_exactly_the_points_of_each_level():
+    """옛 표(Q/E/R 3/1/1 …)는 9레벨에 포인트 5개만 쓰고 W 는 항상 5레벨이었다."""
+    from adc_sim.simulations.corki import CORE_LEVELS, CORKI_SKILL_LEVELS
+    for tier, cfg in CORKI_SKILL_LEVELS.items():
+        level = CORE_LEVELS[tier]["level"]
+        assert cfg["q"] + cfg["w"] + cfg["e"] + cfg["r"] == level, tier
+        assert cfg["r"] == (3 if level >= 16 else 2 if level >= 11 else 1), tier
+        assert max(cfg["q"], cfg["w"], cfg["e"]) <= min(5, (level + 1) // 2), tier
+
+
+def test_corki_skill_table_is_q_then_e_then_w():
+    from adc_sim.simulations.corki import CORKI_SKILL_LEVELS
+    assert CORKI_SKILL_LEVELS == {
+        1: {"q": 5, "e": 2, "w": 1, "r": 1},
+        2: {"q": 5, "e": 3, "w": 1, "r": 2},
+        3: {"q": 5, "e": 5, "w": 1, "r": 2},
+        4: {"q": 5, "e": 5, "w": 3, "r": 2},
+        5: {"q": 5, "e": 5, "w": 4, "r": 3},
+    }
+
+
+def test_corki_skill_table_matches_coach_default_order():
+    """코치의 표준 오더(max_order "QEW")와 시뮬 표가 같은 레벨에서 같은 랭크를 낸다."""
+    from adc_sim.simulations.corki import CORE_LEVELS, CORKI_SKILL_LEVELS
+    from coach.reco.adapter import default_ability_levels
+    for tier, cfg in CORKI_SKILL_LEVELS.items():
+        ranks = default_ability_levels("Corki", CORE_LEVELS[tier]["level"])
+        assert {k.lower(): v for k, v in ranks.items()} == cfg, tier
+
+
+def test_corki_sim_passes_w_level_from_the_table(monkeypatch):
+    """시뮬이 W 랭크를 표에서 넘긴다 — 이전에는 생성자 기본값 5 가 그대로 쓰였다."""
+    import adc_sim.simulations.corki as K
+    seen = {}
+    real = K.Corki
+
+    class Spy(real):
+        def __init__(self, *args, **kwargs):
+            seen.update(kwargs)
+            super().__init__(*args, **kwargs)
+
+    monkeypatch.setattr(K, "Corki", Spy)
+    K.simulate_corki_core_path(["trinity", "muramana", "collector", "ldr"], "plated", "conq", 1)
+    assert seen["w_level"] == 1 and seen["q_level"] == 5 and seen["e_level"] == 2 and seen["r_level"] == 1
